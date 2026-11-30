@@ -19,9 +19,12 @@ import { isAbortError } from "../../lib/errors.js";
 import { QuarkError, quarkRequest, unescapeHtml } from "./client.js";
 
 const PAGE_SIZE = 50;
-/** 分享没了 / 提取码不对这类换多少次都一样的错误码（41006 分享不存在是真机见过的）；其余靠 message 认 */
-const SHARE_GONE_CODES = new Set([41006, 41007, 41008]);
-const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|已失效|not found/i;
+/**
+ * 分享没了 / 提取码不对这类换多少次都一样的错误码；其余靠 message 认。
+ * 真机见过的：41006 分享不存在；41012 分享者取消了分享（HTTP 404，原话「好友已取消了分享」——「取消」在「分享」前面）
+ */
+const SHARE_GONE_CODES = new Set([41006, 41007, 41008, 41012]);
+const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|(取消|删除)了?分享|已失效|not found/i;
 
 export class QuarkShareError extends Error {
   constructor(

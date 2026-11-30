@@ -50,6 +50,8 @@ const server = http.createServer((req, res) => {
     if (url.pathname === "/share/sharepage/token") {
       calls.token++;
       if (body.pwd_id === "gone") return json(400, { status: 400, code: 41007, message: "share not exist" });
+      // 真机（2026-11-27）：分享者取消了的分享，换 stoken 时回 HTTP 404 + 这一句
+      if (body.pwd_id === "cancelled") return json(404, { status: 404, code: 41012, message: "好友已取消了分享" });
       if (body.pwd_id === "locked" && body.passcode !== "abcd") return json(400, { status: 400, code: 41010, message: "passcode error" });
       return json(200, { status: 200, code: 0, data: { stoken: `stk-${body.pwd_id}${stokenGeneration > 1 ? `-g${stokenGeneration}` : ""}`, title: "The &amp; Show" } });
     }
@@ -134,6 +136,10 @@ test("分享不存在 / 提取码错：QuarkShareError 带错误码", async () =
   await assert.rejects(quarkShareToken(account, "gone", ""), (e: unknown) => e instanceof QuarkShareError && e.code === 41007 && /share not exist/.test(e.message));
   await assert.rejects(quarkShareToken(account, "locked", "xxxx"), (e: unknown) => e instanceof QuarkShareError && e.code === 41010);
   assert.equal((await quarkShareToken(account, "locked", "abcd")).stoken, "stk-locked");
+});
+
+test("分享者取消了分享（404 + 41012「好友已取消了分享」）：也是 QuarkShareError，追更靠它判失效", async () => {
+  await assert.rejects(quarkShareToken(account, "cancelled", ""), (e: unknown) => e instanceof QuarkShareError && e.code === 41012 && /已取消了分享/.test(e.message));
 });
 
 test("列分享目录：翻页拼齐、目录标记、名字反转义、带 share_fid_token；stoken 不对是 QuarkShareError", async () => {
