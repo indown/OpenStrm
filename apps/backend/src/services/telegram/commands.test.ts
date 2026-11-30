@@ -119,6 +119,9 @@ const oauthRequest: OAuthPendingRequest = {
   id: "r1", clientId: "c1", clientName: "Claude", clientKind: "dcr", clientHost: null, redirectHost: "claude.ai",
   redirectInsecure: false, redirectLoopback: false, passwordApproval: false, requestedScopes: [], ip: "1.2.3.4", createdAt: 0, expiresAt: 0,
 };
+/** 这个分享是哪几条追更的新一期（shareInfo 的桩带出去）；续上的结果 */
+let shareContinues: Array<{ id: string; name: string; total: number; names: string[] }> = [];
+let relinkResult = { ok: true, message: "续上 2 个：E04.mkv、E05.mkv\n目录：tv/某剧，生成 2 个 strm" };
 /** 桩追更：f1 起了名；f2 没起名（名字就是分享码）；f3 名字填的是链接；f4 名字里拿不出片名 */
 const follows: Record<string, { name: string; shareCode: string }> = {
   f1: { name: "【完结】繁花 (2023) / S1", shareCode: "swf1code001" },
@@ -158,7 +161,10 @@ const deps: Partial<CommandDeps> = {
   lifeStatus: () => ({ running: true, accounts: [{ name: "115", running: true, lastError: null }] }),
   shareInfo: async (link) => {
     calls.push({ fn: "shareInfo", args: link });
-    return { link, kind: "115", name: "剧集合集", count: 2, items: [{ id: "1", name: "S01", isDir: true, token: "t1" }, { id: "2", name: "readme.txt", isDir: false }] };
+    return {
+      link, kind: "115", name: "剧集合集", count: 2, items: [{ id: "1", name: "S01", isDir: true, token: "t1" }, { id: "2", name: "readme.txt", isDir: false }],
+      ...(shareContinues.length ? { continues: shareContinues } : {}),
+    };
   },
   receiveShare: async (input) => { calls.push({ fn: "receiveShare", args: input }); return { ok: true, message: "已转存，后台同步已启动" }; },
   listSubdirs: async (task, segments) => {
@@ -181,6 +187,14 @@ const deps: Partial<CommandDeps> = {
   },
   findOAuthByCode: (code) => (pendingCodes.has(code.toUpperCase().replace(/[\s-]/g, "")) ? oauthRequest : null),
   shareFollow: (id) => follows[id] ?? null,
+  relinkFollow: async (followId, link) => {
+    calls.push({ fn: "relinkFollow", args: { followId, link } });
+    return relinkResult;
+  },
+  resolveFollowPending: async (followId, code, action) => {
+    calls.push({ fn: "resolveFollowPending", args: { followId, code, action } });
+    return { name: follows[followId]?.name ?? "", ...(action === "accept" ? relinkResult : { ok: true, message: "好，这条链接不再提了" }) };
+  },
 };
 
 const msg = (text: string, o: { user?: number; chat?: number; type?: string } = {}): TelegramUpdate => ({
@@ -218,6 +232,8 @@ beforeEach(() => {
   searchError = null;
   searchGate = null;
   editFailure = null;
+  shareContinues = [];
+  relinkResult = { ok: true, message: "续上 2 个：E04.mkv、E05.mkv\n目录：tv/某剧，生成 2 个 strm" };
   __test_clearPending();
   setCommandDeps(deps);
 });
@@ -485,6 +501,76 @@ test("贴 115 分享链接：读分享、选任务 → 浏览子目录 → 「�
   assert.equal(args.items[0].token, "t1", "夸克转存要的 token 跟着条目一起带过去");
   assert.equal(args.subPath, "某剧");
   assert.match(edited[2].text, /✅ <b>剧集合集<\/b>\n目录：tv\/某剧\n已转存，后台同步已启动/);
+});
+
+test("贴 115 分享链接：是某条追更的新一期时，最前面多一个「续到追更」按钮，点了只走 relinkFollow；别人点不了、开关关了不做；没有没存过的只说一声", async () => {
+  settings.telegram!.allowShareReceive = true;
+  settings.telegram!.allowedUsers = [42, 43];
+  shareContinues = [
+    { id: "f1", name: "凡人修仙传 <2020>", total: 2, names: ["E04.mkv", "E05.mkv"] },
+    { id: "f9", name: "另一条", total: 0, names: [] },
+  ];
+  const LINK = "https://115cdn.com/s/swhk9bx3wwq?password=sff1";
+  await handleUpdate(bot, msg(LINK));
+  assert.match(sent[0].text, /🔁 这是追更「凡人修仙传 &lt;2020&gt;」的新一期：2 个没存过的（E04\.mkv、E05\.mkv）/);
+  assert.match(sent[0].text, /🔁 追更「另一条」已经有这条链接里的全部了/);
+  assert.match(sent[0].text, /续到追更只转存没存过的/);
+  const rows = sent[0].buttons!;
+  assert.match(rows[0][0].text, /续到追更「凡人修仙传 <2020>」（2 个）/, "排在最前面");
+  assert.equal(rows.flat().filter((b) => b.text.includes("续到追更")).length, 1, "没有没存过的那条不给按钮");
+  assert.ok(findButton("转存到 tv"), "照旧能整个转存");
+  const relink = rows[0][0].callback_data;
+  assert.ok(relink.length <= 64);
+
+  calls.length = 0;
+  await handleUpdate(bot, cb(relink, { user: 7 }));
+  await handleUpdate(bot, cb(relink, { user: 43 }));
+  assert.equal(calls.length, 0, "不在白名单的、不是发起人的都点不了");
+  settings.telegram!.allowShareReceive = false;
+  await handleUpdate(bot, cb(relink));
+  assert.equal(calls.length, 0, "点的时候开关已经关了");
+  assert.equal(answered[answered.length - 1], "分享转存功能已关闭");
+
+  settings.telegram!.allowShareReceive = true;
+  await handleUpdate(bot, cb(relink));
+  assert.deepEqual(calls, [{ fn: "relinkFollow", args: { followId: "f1", link: LINK } }]);
+  assert.match(edited[edited.length - 1].text, /✅ 追更「<b>凡人修仙传 &lt;2020&gt;<\/b>」\n续上 2 个：E04\.mkv、E05\.mkv\n目录：tv\/某剧，生成 2 个 strm/);
+  // 点过就用掉了：再点是过期
+  calls.length = 0;
+  await handleUpdate(bot, cb(relink));
+  assert.equal(calls.length, 0);
+  assert.equal(answered[answered.length - 1], "已过期，请重新发一次链接");
+
+  // 没续成：原话带回来
+  relinkResult = { ok: false, message: "这条链接已经续过这条订阅了" };
+  sent.length = 0;
+  await handleUpdate(bot, msg(LINK));
+  await handleUpdate(bot, cb(sent[0].buttons![0][0].callback_data));
+  assert.match(edited[edited.length - 1].text, /❌ 追更「<b>凡人修仙传 &lt;2020&gt;<\/b>」\n这条链接已经续过这条订阅了/);
+});
+
+test("「找到一条像是新一期的链接」通知上的按钮：转存要「允许转存分享」开着；转存 / 不是这个各走各的，结果改在原消息上", async () => {
+  await handleUpdate(bot, cb("fpa:f1:swhsc313zrk"));
+  assert.equal(calls.length, 0, "开关关着不转存");
+  assert.equal(answered[answered.length - 1], "分享转存功能已关闭");
+
+  settings.telegram!.allowShareReceive = true;
+  await handleUpdate(bot, cb("fpa:f1:swhsc313zrk"));
+  assert.deepEqual(calls, [{ fn: "resolveFollowPending", args: { followId: "f1", code: "swhsc313zrk", action: "accept" } }]);
+  assert.match(edited[edited.length - 1].text, /✅ 追更「<b>【完结】繁花 \(2023\) \/ S1<\/b>」\n续上 2 个：E04\.mkv、E05\.mkv/);
+
+  // 不是这个：不用转存的开关
+  settings.telegram!.allowShareReceive = false;
+  calls.length = 0;
+  await handleUpdate(bot, cb("fpr:f1:swhsc313zrk"));
+  assert.deepEqual(calls, [{ fn: "resolveFollowPending", args: { followId: "f1", code: "swhsc313zrk", action: "reject" } }]);
+  assert.match(edited[edited.length - 1].text, /🚫 追更「<b>【完结】繁花 \(2023\) \/ S1<\/b>」\n好，这条链接不再提了/);
+
+  // 不在白名单的人点不了；数据不全的不理
+  calls.length = 0;
+  await handleUpdate(bot, cb("fpr:f1:swhsc313zrk", { user: 7 }));
+  await handleUpdate(bot, cb("fpr:f1"));
+  assert.equal(calls.length, 0);
 });
 
 test("其它文本：不认识的链接和闲聊各有提示；/help 说明当前开关状态；/id 回 chat id", async () => {

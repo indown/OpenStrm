@@ -21,7 +21,7 @@ import { ChevronRight, FolderOpen } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { api, type DirectoryNode, type DriveKind } from "@/lib/api";
 import { DRIVE_FULL_LABEL, accountLabel } from "@/lib/drive";
-import { DEFAULT_FOLLOW_INTERVAL, FOLLOW_INTERVALS } from "@/lib/follow";
+import { DEFAULT_FOLLOW_INTERVAL, FOLLOW_INTERVALS, followCaveat } from "@/lib/follow";
 import { toast } from "sonner";
 
 export interface TaskOption {
@@ -331,6 +331,7 @@ export function SaveToDriveDialog({
                 <div>
                   <div className="text-sm font-medium">转存后追更</div>
                   <div className="text-xs text-muted-foreground">{followHint}</div>
+                  {followCaveat(kind) && <div className="mt-1 text-xs text-warning">{followCaveat(kind)}</div>}
                 </div>
               </label>
               {followChecked && (

@@ -129,10 +129,13 @@ export function markFollowed(items: ResourceHit[]): ResourceHit[] {
       kind = taskKinds.get(f.taskId);
     }
     if (!kind) continue;
-    const key = `${kind}:${f.shareCode}`;
-    // 同一个分享订了几个目录：有一个还在追就算在追
-    if (f.enabled) states.set(key, "active");
-    else if (!states.has(key)) states.set(key, "stopped");
+    // 订阅续过的每个分享码都算（115 的订阅靠新链接续，见 follow/relink.ts）
+    for (const code of f.codes) {
+      const key = `${kind}:${code}`;
+      // 同一个分享订了几个目录：有一个还在追就算在追
+      if (f.enabled) states.set(key, "active");
+      else if (!states.has(key)) states.set(key, "stopped");
+    }
   }
   return items.map((h) => {
     const followed = states.get(h.key);

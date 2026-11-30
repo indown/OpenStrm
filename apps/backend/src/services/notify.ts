@@ -49,7 +49,12 @@ export type NotifyEvent =
   /** OpenList 复制失败，detail 里说清楚在哪一步 */
   | { type: "copy-failed"; names: string[]; detail: string; source: string }
   /** 追更转存了新文件 */
-  | { type: "follow-added"; name: string; added: string[]; generated: number; target: string }
+  | { type: "follow-added"; name: string; added: string[]; generated: number; target: string; /** 从一条新链接续上的：那条链接的标题（或分享码） */ link?: string }
+  /**
+   * 按片名找到了一条像是新一期的链接，订阅设的是「找到先问」：等人点头。title 是帖子标题（第三方写的）；
+   * id + code 给「转存」「不是这个」按钮用
+   */
+  | { type: "follow-candidate"; id: string; name: string; code: string; title: string; relation: string; total: number; files: string[]; source?: string }
   /** 追更连续几次检查失败；按订阅 id 一小时只说一次 */
   | { type: "follow-failed"; id: string; name: string; detail: string }
   /** 分享已经打不开了，订阅已停；id 给「搜替代资源」按钮用 */

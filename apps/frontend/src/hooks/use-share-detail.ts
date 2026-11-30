@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, type ShareEntry, type ShareInfo } from "@/lib/api";
+import { api, type ShareContinues, type ShareEntry, type ShareInfo } from "@/lib/api";
 import { apiErrorBody, apiErrorMessage } from "@/lib/axios";
 
 /** 分享详情弹框一页多少条；115 按这个给，夸克固定 50 一页 */
@@ -37,6 +37,8 @@ export function useShareDetail() {
   const [list, setList] = useState<ShareEntry[]>([]);
   const [count, setCount] = useState(0);
   const [next, setNext] = useState<string | undefined>(undefined);
+  /** 这个分享是哪几条追更订阅的新一期（后端在根目录第一页顺手判断的；115 的分享不会更新，新集在新链接里） */
+  const [continues, setContinues] = useState<ShareContinues>([]);
   const [loading, setLoading] = useState(false);
   const [startCid, setStartCid] = useState<string | number | undefined>(undefined);
   const [startCrumbs, setStartCrumbs] = useState<ShareCrumb[] | undefined>(undefined);
@@ -54,6 +56,7 @@ export function useShareDetail() {
     setStartCid(opts.startCid);
     setStartCrumbs(opts.startCrumbs);
     setLoading(true);
+    setContinues([]);
     if (opts.openImmediately) {
       setInfo(null);
       setList([]);
@@ -76,6 +79,7 @@ export function useShareDetail() {
         setList(page.entries ?? []);
         setCount(page.total ?? page.entries?.length ?? 0);
         setNext(page.next);
+        setContinues(page.continues ?? []);
       }
       setOpen(true);
       return { ok: true };
@@ -102,6 +106,7 @@ export function useShareDetail() {
     loading,
     startCid,
     startCrumbs,
+    continues,
   };
 
   return { open, setOpen, link, setLink, loading, load, dialogProps };

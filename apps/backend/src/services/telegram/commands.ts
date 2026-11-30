@@ -33,8 +33,9 @@ import { KIND_LABEL, findShareLink, providerFor, providerForTask, shareForLink }
 import { AGENT_TOOLSETS } from "../../db/repositories/api-tokens.js";
 import { findPendingOAuthRequestByCode, getOAuthRequest, normalizePairingCode } from "../../db/repositories/oauth.js";
 import { approveOAuthRequest, denyOAuthRequest, pendingRequestInfo, presetScopes, type ApproveResult } from "../oauth/authorize.js";
-import { FOLLOW_SEARCH_ACTION, OAUTH_APPROVE_ACTION, OAUTH_DENY_ACTION, oauthRequestText } from "./notify.js";
-import type { DriveKind } from "../drive/types.js";
+import { FOLLOW_ACCEPT_ACTION, FOLLOW_REJECT_ACTION, FOLLOW_SEARCH_ACTION, OAUTH_APPROVE_ACTION, OAUTH_DENY_ACTION, oauthRequestText } from "./notify.js";
+import type { DriveKind, ShareListPage } from "../drive/types.js";
+import { applyRelink, continuedFollows, previewRelink, resolvePending, type RelinkResult } from "../follow/service.js";
 import { listWholeShareDir } from "../drive/share-walk.js";
 import { saveSelectionToTask } from "../share/receive.js";
 import { keywordFromName } from "../pansou/normalize.js";
@@ -85,6 +86,10 @@ export interface ShareSummary {
   name: string;
   count: number;
   items: Array<{ id: string; name: string; isDir: boolean; token?: string }>;
+  /**
+   * 这个分享是哪几条追更的新一期（只有 115 这种分享不会更新的网盘才有）：total 是订阅没见过的条目数，names 是前几个的名字
+   */
+  continues?: Array<{ id: string; name: string; total: number; names: string[] }>;
 }
 
 export interface AccountBrief {
@@ -147,6 +152,10 @@ export interface CommandDeps {
   libraryHasSources(): boolean;
   /** 追更订阅的名字和分享码（通知里「搜替代资源」按钮用）；订阅没了是 null */
   shareFollow(id: string): { name: string; shareCode: string } | null;
+  /** 把一条新链接续到追更订阅上：只转存没见过的，存到订阅原来的位置 */
+  relinkFollow(followId: string, link: string): Promise<{ ok: boolean; message: string }>;
+  /** 「找到一条像是新一期的链接」通知上的两个按钮：接受就续上，拒绝就不再提。name 是订阅名（订阅没了是空串） */
+  resolveFollowPending(followId: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string }>;
 }
 
 /** 后端 startTask 的 message 是固定的英文句式，这里说成人话（和任务页保持一致）；个数用结构化的 total */
@@ -217,13 +226,25 @@ const realDeps: CommandDeps = {
     const session = await share.open(ref);
     const info = await share.info(session);
     // 整个分享一起转存：根目录下的条目全部要（翻完页）
-    const list = await listWholeShareDir(share, session, "0");
+    let first: ShareListPage | undefined;
+    const list = await listWholeShareDir(share, session, "0", undefined, (page) => (first ??= page));
+    // 是不是哪条追更的新一期：对得上的（最多两条）各看一眼会续上几个
+    const continues: NonNullable<ShareSummary["continues"]> = [];
+    for (const hit of continuedFollows(provider, ref, { ...first, entries: list }).slice(0, 2)) {
+      try {
+        const preview = await previewRelink(hit.id, ref.url);
+        continues.push({ id: hit.id, name: hit.name, total: preview.total, names: preview.items.slice(0, 5).map((i) => baseOf(i.path)) });
+      } catch (err) {
+        log.debug({ err, follow: hit.id }, "看这个分享能给追更续上什么时出错，不提这一条");
+      }
+    }
     return {
       link: ref.url,
       kind: ref.kind,
       name: info.title || "分享",
       count: list.length,
       items: list.map((it) => ({ id: it.id, name: it.name, isDir: it.isDir, token: it.token })),
+      ...(continues.length ? { continues } : {}),
     };
   },
   receiveShare: async ({ task, link, items, subPath }) => {
@@ -276,7 +297,38 @@ const realDeps: CommandDeps = {
     const f = getShareFollow(id);
     return f ? { name: f.name, shareCode: f.shareCode } : null;
   },
+  relinkFollow: async (followId, link) => {
+    try {
+      // 机器人这边没有预览后再确认的一步（消息里已经列了会续上什么），只做证据够的三种关系
+      return relinkOutcome(await applyRelink(followId, link, { via: "telegram", allow: STRONG_RELATIONS }));
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  },
+  resolveFollowPending: async (followId, code, action) => {
+    const name = getShareFollow(followId)?.name ?? "";
+    try {
+      const r = await resolvePending(followId, code, action, { allow: STRONG_RELATIONS });
+      if (action === "reject" || !r.preview) return { ok: true, name, message: "好，这条链接不再提了" };
+      return { name, ...relinkOutcome({ follow: r.follow, preview: r.preview }) };
+    } catch (err) {
+      return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
+    }
+  },
 };
+
+/** 机器人上续链接只做证据够的三种关系；别的来源要人在追更页看过预览再确认 */
+const STRONG_RELATIONS: Array<"same-folder" | "same-files" | "same-sharer"> = ["same-folder", "same-files", "same-sharer"];
+const baseOf = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
+
+/** 续上的结果说成一两句：续上几个、存到哪、生成几个 strm；有没转存成的照实说 */
+function relinkOutcome(r: Pick<RelinkResult, "follow" | "preview">): { ok: boolean; message: string } {
+  const run = r.preview.run;
+  if (!run || run.added.length === 0) return { ok: !run?.error, message: run?.error ?? "这条链接里没有没存过的集" };
+  const names = run.added.slice(0, 8).map(baseOf).join("、");
+  const failed = run.error ? `\n有没转存成的：${run.error}` : "";
+  return { ok: true, message: `续上 ${run.added.length} 个：${names}${run.added.length > 8 ? " 等" : ""}\n目录：${r.preview.targets.join("、")}，生成 ${run.generated} 个 strm${failed}` };
+}
 
 let deps: CommandDeps = { ...realDeps };
 
@@ -683,16 +735,34 @@ async function beginShare(bot: BotLike, chatId: string, userId: number, link: st
     await bot.sendMessage(chatId, `没有${KIND_LABEL[info.kind]}账号的同步任务，先到首页建一个再来转存。`);
     return;
   }
-  const token = createPending(chatId, userId, { kind: "share", link: info.link, name: info.name, items: info.items });
+  const continues = info.continues ?? [];
+  const token = createPending(chatId, userId, {
+    kind: "share",
+    link: info.link,
+    name: info.name,
+    items: info.items,
+    ...(continues.length ? { continues: continues.map((c) => ({ id: c.id, name: c.name })) } : {}),
+  });
   const listing = info.items.slice(0, 10).map((i) => `${i.isDir ? "📁" : "📄"} ${esc(shortName(i.name))}`);
   if (info.count > 10) listing.push(`…共 ${info.count} 项`);
-  const buttons: InlineKeyboard = targets.slice(0, 15).map((t) => [{ text: `📁 转存到 ${shortName(t.originPath, 36)}`, callback_data: `shr:${token}:${t.id}` }]);
+  // 这个分享是某条追更的新一期：续上只存没见过的集、存到订阅原来的位置，放在最前面
+  const relink: string[] = [];
+  const buttons: InlineKeyboard = [];
+  continues.forEach((c, i) => {
+    if (c.total === 0) {
+      relink.push(`🔁 追更「${esc(shortName(c.name))}」已经有这条链接里的全部了`);
+      return;
+    }
+    const names = c.names.map((n) => esc(shortName(n))).join("、");
+    relink.push(`🔁 这是追更「${esc(shortName(c.name))}」的新一期：${c.total} 个没存过的（${names}${c.total > c.names.length ? " 等" : ""}）`);
+    buttons.push([{ text: `🔁 续到追更「${shortName(c.name, 24)}」（${c.total} 个）`, callback_data: `frl:${token}:${i}` }]);
+  });
+  buttons.push(...targets.slice(0, 15).map((t) => [{ text: `📁 转存到 ${shortName(t.originPath, 36)}`, callback_data: `shr:${token}:${t.id}` }]));
   buttons.push([{ text: "取消", callback_data: `drop:${token}` }]);
-  await bot.sendMessage(
-    chatId,
-    clamp([`📦 <b>${esc(info.name)}</b>`, ...listing, "", "整个分享转存到哪个任务的目录？选完还能进子文件夹；转存后会触发该任务的后台同步。"].join("\n")),
-    { buttons },
-  );
+  const ask = relink.length
+    ? "续到追更只转存没存过的，存到订阅原来的位置；也可以照旧把整个分享转存到某个任务的目录。"
+    : "整个分享转存到哪个任务的目录？选完还能进子文件夹；转存后会触发该任务的后台同步。";
+  await bot.sendMessage(chatId, clamp([`📦 <b>${esc(info.name)}</b>`, ...listing, "", ...relink, ask].join("\n")), { buttons });
 }
 
 async function finishShare(
@@ -1113,6 +1183,50 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         const result = approve ? `✅ 已批准（${preset === "read" ? "只读" : "日常"}），授权页会自动跳回客户端` : "❌ 已拒绝";
         await bot.answerCallback(q.id, approve ? "已批准" : "已拒绝");
         await edit(bot, chatId, messageId, original ? `${original}\n\n${result}` : result);
+        return;
+      }
+      case FOLLOW_ACCEPT_ACTION:
+      case FOLLOW_REJECT_ACTION: {
+        // 「找到一条像是新一期的链接」通知上的按钮：通知是发到聊天里的，谁在白名单里谁能点
+        const [followId, code] = arg.split(":");
+        const accept = action === FOLLOW_ACCEPT_ACTION;
+        if (!followId || !code) return;
+        if (accept) {
+          // 接受会往网盘里转存，和贴链接转存同一个开关
+          const denied = browsePerm(settings, "share");
+          if (denied) {
+            await bot.answerCallback(q.id, denied, { alert: true });
+            return;
+          }
+        }
+        await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
+        const r = await deps.resolveFollowPending(followId, code, accept ? "accept" : "reject");
+        const head = r.name ? `追更「<b>${esc(r.name)}</b>」` : "追更";
+        await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`));
+        return;
+      }
+      case "frl": {
+        // 续到追更：消息里已经列了会续上什么，点了就做
+        const [token, idx] = arg.split(":");
+        const pending = peekPending(token);
+        const target = pending?.action.kind === "share" ? pending.action.continues?.[Number(idx)] : undefined;
+        if (!pending || pending.action.kind !== "share" || !target) {
+          await bot.answerCallback(q.id, "已过期，请重新发一次链接", { alert: true });
+          return;
+        }
+        if (pending.userId !== q.from.id) {
+          await bot.answerCallback(q.id, "这不是你发起的操作", { alert: true });
+          return;
+        }
+        const denied = browsePerm(settings, "share");
+        if (denied) {
+          await bot.answerCallback(q.id, denied, { alert: true });
+          return;
+        }
+        takePending(token);
+        await bot.answerCallback(q.id, "续上中…");
+        const r = await deps.relinkFollow(target.id, pending.action.link);
+        await edit(bot, chatId, messageId, clamp(`${r.ok ? "✅" : "❌"} 追更「<b>${esc(target.name)}</b>」\n${esc(r.message)}`));
         return;
       }
       case "ofl":

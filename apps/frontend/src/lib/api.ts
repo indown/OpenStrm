@@ -55,6 +55,9 @@ import type {
   ResourceCheckResult,
   ResourceSearchResult,
   ResourceStatus,
+  FollowLinkRelation,
+  FollowRelinkPreview,
+  ShareFollowFind,
   ShareFollowRun,
   ShareFollowSummary,
   StrmAllPostersResult,
@@ -152,7 +155,17 @@ export interface ShareInfo {
   fileCount?: number;
 }
 /** 翻页游标不透明：有 next 就还有下一页 */
-export type ShareListPage = { kind: DriveKind; account: string; entries: ShareEntry[]; next?: string; total?: number };
+export type ShareListPage = {
+  kind: DriveKind;
+  account: string;
+  entries: ShareEntry[];
+  next?: string;
+  total?: number;
+  /** 根目录第一页才有：这个分享是这几条追更订阅的新一期（115 的分享不会更新，新集在新链接里） */
+  continues?: ShareContinues;
+};
+/** target：这条订阅存到哪（完整的网盘路径），同名的订阅靠它分清 */
+export type ShareContinues = Array<{ id: string; name: string; relation: FollowLinkRelation; target?: string }>;
 /**
  * parentId：条目所在的目录。夸克的 token 跟着分享会话走、会过期（影库里记下的、弹框开了很久的），
  * 带上它后端就在转存那次会话里把那一层重新列一遍换新的
@@ -582,7 +595,10 @@ export interface FollowWatcherStatus {
   /** 正在检查的订阅 id */
   checking: string[];
 }
-export type FollowListResponse = { follows: ShareFollowSummary[]; watcher: FollowWatcherStatus };
+/** searchConfigured：配了资源搜索（按片名找新链接要它） */
+export type FollowListResponse = { follows: ShareFollowSummary[]; watcher: FollowWatcherStatus; searchConfigured?: boolean };
+/** 换链接 / 接受候选的结果：preview.run 是这次转存了什么 */
+export type FollowRelinkResult = { follow: ShareFollowSummary; preview: FollowRelinkPreview };
 export type FollowCheckResult = { follow: ShareFollowSummary; run: ShareFollowRun | null };
 export type FollowCreateInput = {
   shareUrl?: string;
@@ -606,6 +622,10 @@ export type FollowPatch = Partial<{
   receiveCode: string;
   /** 不再沿用整理结果：新集交给整理时重新识别 */
   clearOrganized: boolean;
+  /** 找新链接（分享不会更新的订阅）：off / auto / ask */
+  find: ShareFollowFind;
+  /** 找新链接时搜的关键词；空串 = 自动取 */
+  keyword: string;
 }>;
 
 export type TelegramNotifyPrefs = Required<TelegramNotifySettings>;
@@ -753,6 +773,17 @@ export const api = {
     /** 立即检查：要递归列分享目录，有新增还要转存，可能要等几十秒 */
     check: (id: string) =>
       data(axiosInstance.post<FollowCheckResult>(`/api/follow/${encodeURIComponent(id)}/check`, undefined, { timeout: 180_000 })),
+    /** 换链接的预览：这条新链接和订阅是什么关系、会转存哪些、存到哪。只读 */
+    previewRelink: (id: string, link: string, dirId?: string) =>
+      data(axiosInstance.post<FollowRelinkPreview>(`/api/follow/${encodeURIComponent(id)}/relink`, { link, dirId }, { timeout: 120_000 })),
+    /** 把新链接续到订阅上：只转存没见过的 */
+    applyRelink: (id: string, link: string, opts: { dirId?: string; via?: "manual" | "share" } = {}) =>
+      data(axiosInstance.post<FollowRelinkResult>(`/api/follow/${encodeURIComponent(id)}/relink`, { link, apply: true, ...opts }, { timeout: 180_000 })),
+    /** 按片名找到、等人点头的候选：接受（照它续上）或拒绝（不再提） */
+    resolvePending: (id: string, code: string, action: "accept" | "reject") =>
+      data(
+        axiosInstance.post<{ follow: ShareFollowSummary; preview?: FollowRelinkPreview }>(`/api/follow/${encodeURIComponent(id)}/pending`, { code, action }, { timeout: 180_000 }),
+      ),
   },
 
   share: {

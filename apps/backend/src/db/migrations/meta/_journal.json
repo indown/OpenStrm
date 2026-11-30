@@ -218,6 +218,13 @@
       "when": 1794344243589,
       "tag": "0030_cd2_account",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1795799468077,
+      "tag": "0031_follow_links",
+      "breakpoints": true
     }
   ]
 }

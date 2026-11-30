@@ -10,11 +10,30 @@
  *   - 整理结果（organized）：转存来的文件整理过之后，记下分享里每个目录整理成了什么（作品 / 季 / 集偏移），
  *     以后这个目录来的新文件交给整理时带上提示照着用；整理页又动了这批文件就跟着改，撤销那次整理就退回去。
  *
+ *   - 分享建好后不再变的网盘（115，Provider 的 share.frozen）：定时重列同一个链接等不到新集，不列。新集靠新链接续：
+ *     人给的链接（previewRelink / applyRelink），或者按片名找到的；一条新链接怎么判断、挑哪些、落到哪在 relink.ts。
+ *
  * 网盘的差异全在 DriveProvider 里：订阅不存网盘类型，任务的账号是哪家就按哪家列分享和转存（建订阅时校验同类）。
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { AppSettings, OrganizeHint, ShareFollow, ShareFollowOrganized, ShareFollowRun, ShareFollowSummary, TaskDefinition } from "@openstrm/shared";
+import type {
+  AppSettings,
+  FollowLinkRelation,
+  FollowLinkVia,
+  FollowRelinkPreview,
+  OrganizeHint,
+  ResourceHit,
+  ShareFollow,
+  ShareFollowExamined,
+  ShareFollowFind,
+  ShareFollowLink,
+  ShareFollowOrganized,
+  ShareFollowPending,
+  ShareFollowRun,
+  ShareFollowSummary,
+  TaskDefinition,
+} from "@openstrm/shared";
 import { getTask } from "../../db/repositories/tasks.js";
 import { readAppSettings } from "../../db/repositories/settings.js";
 import {
@@ -33,15 +52,21 @@ import {
 import { HttpError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
-import { driveErrorToHttp } from "../drive/errors.js";
-import { assertSameKind, KIND_LABEL, parseShareRef, providerForTask } from "../drive/registry.js";
-import type { DriveProvider, ShareEntry, ShareProvider, ShareRef, ShareSession, ShareUpdateSignal, DriveKind } from "../drive/types.js";
+import { driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../drive/errors.js";
+import { assertSameKind, KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
+import { ShareGoneError, type DriveProvider, type ShareEntry, type ShareListPage, type ShareProvider, type ShareRef, type ShareSession, type ShareUpdateSignal, type DriveKind } from "../drive/types.js";
 import { ensureSaveDir, saveSelectionToTask } from "../share/receive.js";
 import { withAfterCopy, type CopyOutcome } from "../copy/service.js";
 import { scheduleEmbyRefresh } from "../media-server.js";
 import { normalizeSubPath } from "../strm/naming.js";
 import { issueFromDrive, notify, type NotifyEvent } from "../notify.js";
 import { baseName, diffShareListing, groupByParent, mergeKnown, parentOf, scopeIsWhole, type ListedEntry } from "./diff.js";
+import { FollowTooLargeError, LISTING, listAll, toEntry, walk, walkEntries, type Budget, type ShareMeta } from "./listing.js";
+import { episodeLabel, knownProgress, planRelink, quickPlan, quickRelation, videosFirst, type FollowTitleSources, type RelinkPlan } from "./relink.js";
+import { pickCandidates } from "./discover.js";
+import { isVideoName } from "../library/search-text.js";
+import { keywordFromName } from "../pansou/normalize.js";
+import { pansouConn, searchSettled } from "../pansou/search.js";
 import type { OrganizedVideo } from "../organize/hints.js";
 import { describeFileFailure } from "../download/failure.js";
 
@@ -52,9 +77,9 @@ export const FOLLOW = {
   DEFAULT_INTERVAL_MIN: 360,
   MAX_INTERVAL_MIN: 7 * 24 * 60,
   /** 递归列目录的上限：整站合集级的分享不该拿追更来盯 */
-  MAX_DEPTH: 4,
-  MAX_ENTRIES: 3000,
-  MAX_REQUESTS: 30,
+  MAX_DEPTH: LISTING.MAX_DEPTH,
+  MAX_ENTRIES: LISTING.MAX_ENTRIES,
+  MAX_REQUESTS: LISTING.MAX_REQUESTS,
   /** 分享接口连续这么多次说"不行"，就当分享没了 */
   EXPIRE_STREAK: 3,
   STALE_DAYS: 60,
@@ -73,11 +98,13 @@ interface Deps {
   now: () => number;
   /** 下次检查时间的抖动，[0,1)；测试钉成 0.5 就没有抖动 */
   random: () => number;
-  /** 一轮里两条订阅之间的间隔 */
+  /** 一轮里两条订阅之间的间隔；按片名找新链接时，看两条候选之间也隔这么久 */
   gapMs: number;
+  /** 按片名搜资源（找新链接用）：回归一化过的结果；没配、对面出错都抛 */
+  search: (keyword: string) => Promise<ResourceHit[]>;
 }
 
-const realDeps: Deps = { notify, now: () => Date.now(), random: Math.random, gapMs: 2_000 };
+const realDeps: Deps = { notify, now: () => Date.now(), random: Math.random, gapMs: 2_000, search: async (keyword) => (await searchSettled(keyword)).items };
 
 let deps: Deps = { ...realDeps };
 
@@ -145,62 +172,6 @@ function refOf(f: Pick<ShareFollow, "shareUrl" | "shareCode" | "receiveCode">, p
 
 /* ------------------------------- 列分享目录 ------------------------------- */
 
-class FollowTooLargeError extends Error {}
-
-interface Budget {
-  requests: number;
-}
-
-function toEntry(item: ShareEntry, prefix: string): ListedEntry {
-  const entry: ListedEntry = {
-    path: prefix ? `${prefix}/${item.name}` : item.name,
-    isDir: item.isDir,
-    id: String(item.id),
-  };
-  if (item.hash) entry.sha1 = item.hash;
-  if (item.size != null) entry.size = item.size;
-  if (item.token) entry.token = item.token;
-  return entry;
-}
-
-async function listAll(share: ShareProvider, session: ShareSession, dirId: string, budget: Budget): Promise<ShareEntry[]> {
-  const out: ShareEntry[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    if (++budget.requests > FOLLOW.MAX_REQUESTS) {
-      throw new FollowTooLargeError(`分享目录太大（列了 ${FOLLOW.MAX_REQUESTS} 次还没列完），追更只适合剧集级的目录`);
-    }
-    const page = await share.list(session, dirId, cursor);
-    out.push(...page.entries);
-    if (!page.next || page.entries.length === 0) return out;
-    cursor = page.next;
-  }
-}
-
-async function walk(
-  share: ShareProvider,
-  session: ShareSession,
-  dirId: string,
-  prefix: string,
-  depth: number,
-  budget: Budget,
-  out: ListedEntry[],
-): Promise<void> {
-  for (const item of await listAll(share, session, dirId, budget)) {
-    // 名字带 / 的条目没法用路径表示（会被当成子目录去找落点，每轮都失败），网盘侧的遍历同样跳过它
-    if (item.name.includes("/")) {
-      log.warn(`追更：分享里「${prefix ? `${prefix}/` : ""}${item.name}」的名字带 /，跳过`);
-      continue;
-    }
-    const entry = toEntry(item, prefix);
-    out.push(entry);
-    if (out.length > FOLLOW.MAX_ENTRIES) {
-      throw new FollowTooLargeError(`分享目录太大（超过 ${FOLLOW.MAX_ENTRIES} 项），追更只适合剧集级的目录`);
-    }
-    if (item.isDir && depth < FOLLOW.MAX_DEPTH) await walk(share, session, item.id, entry.path, depth + 1, budget, out);
-  }
-}
-
 export interface ScopeListing {
   entries: ListedEntry[];
   /** 范围里已经不在分享里的目录名 */
@@ -212,14 +183,15 @@ async function listScope(
   share: ShareProvider,
   session: ShareSession,
   f: Pick<ShareFollow, "watchCid" | "scope">,
+  meta?: ShareMeta,
 ): Promise<ScopeListing> {
   const budget: Budget = { requests: 0 };
   const entries: ListedEntry[] = [];
   if (scopeIsWhole(f.scope)) {
-    await walk(share, session, f.watchCid, "", 0, budget, entries);
+    await walk(share, session, f.watchCid, "", 0, budget, entries, meta);
     return { entries, missingScopes: [] };
   }
-  const top = await listAll(share, session, f.watchCid, budget);
+  const top = await listAll(share, session, f.watchCid, budget, meta);
   const missingScopes: string[] = [];
   for (const name of f.scope) {
     const hit = top.find((it) => it.isDir && it.name === name);
@@ -294,14 +266,23 @@ export async function createFollow(input: CreateFollowInput): Promise<ShareFollo
     known: [],
     recent: [],
     organized: [],
+    sharerId: "",
+    keyword: "",
+    // 分享不再变的网盘靠新链接续：配了资源搜索的，新建的订阅默认按片名找（老订阅升级后是关的，见迁移 0031）
+    find: share.frozen && pansouConn() ? "auto" : "off",
+    links: [],
+    examined: [],
+    pending: [],
     createdAt: sec,
     updatedAt: sec,
   };
 
   let listing: ScopeListing;
+  const meta: ShareMeta = {};
+  const ref = refOf(draft, provider);
   try {
-    const session = await share.open(refOf(draft, provider));
-    listing = await listScope(share, session, draft);
+    const session = await share.open(ref);
+    listing = await listScope(share, session, draft, meta);
   } catch (err) {
     throw driveErrorToHttp(err, "列分享目录失败");
   }
@@ -309,11 +290,13 @@ export async function createFollow(input: CreateFollowInput): Promise<ShareFollo
     throw new HttpError(400, `在分享里没找到目录：${listing.missingScopes.join("、")}`);
   }
   draft.known = mergeKnown([], listing.entries);
+  draft.sharerId = meta.ownerId ?? "";
+  draft.links = [{ code: shareCode, password: receiveCode, url: draft.shareUrl || ref.url, title: meta.title ?? "", ownerId: meta.ownerId ?? "", relation: "origin", via: "origin", at: now, added: 0 }];
   draft.nextCheckAt = nextCheckAt(draft, 0, now);
   insertShareFollow(draft);
   log.info(`新建追更「${draft.name}」：${draft.known.length} 项已记为现有，→ ${task.originPath}${draft.subPath ? `/${draft.subPath}` : ""}`);
   startFollowWatcher();
-  return toSummary(draft);
+  return present(toSummary(draft));
 }
 
 /** 两个转存接口用：转存成功后顺手建订阅，建不成只把原因带回去，不影响这次转存 */
@@ -335,6 +318,10 @@ export interface UpdateFollowInput {
   receiveCode?: string;
   /** 不再沿用整理结果：新文件交给整理时重新识别 */
   clearOrganized?: boolean;
+  /** 按片名找新链接的关键词（空串 = 自动取） */
+  keyword?: string;
+  /** 找新链接：off / auto / ask（只对分享不再变的网盘有意义） */
+  find?: ShareFollowFind;
 }
 
 export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowSummary {
@@ -357,6 +344,24 @@ export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowS
     patch.organized = [];
   }
   if (input.clearOrganized) patch.organized = [];
+  if (input.keyword !== undefined) patch.keyword = input.keyword.trim().slice(0, 100);
+  // 片名的来源变了（关键词、订阅的名字）：之前因为片名对不上记成「无关」的结论作废，下一轮重看
+  if ((patch.keyword !== undefined && patch.keyword !== f.keyword) || (patch.name !== undefined && patch.name !== f.name)) {
+    patch.examined = f.examined.filter((x) => x.verdict !== "unrelated");
+  }
+  const findChanged = input.find !== undefined && input.find !== f.find;
+  if (findChanged) {
+    // 会自己更新的分享（夸克）用不着找新链接，订阅自己会发现新增：开了也不会找，不能让人（智能体）以为开上了
+    if (input.find !== "off") {
+      const { provider, share } = resolveTask(patch.taskId ?? f.taskId);
+      if (!share.frozen) {
+        throw new HttpError(400, `${KIND_LABEL[provider.kind]}的分享会跟着文件夹更新，订阅会自己发现新增，不用找新链接`, { code: "FOLLOW_NOT_FROZEN" });
+      }
+    }
+    patch.find = input.find;
+    // 关掉：等着点头的候选不留
+    if (input.find === "off") patch.pending = [];
+  }
   if (input.subPath !== undefined) patch.subPath = normalizeSubPath(input.subPath);
   if (input.receiveCode !== undefined) patch.receiveCode = input.receiveCode.trim();
   if (input.intervalMinutes !== undefined) {
@@ -364,6 +369,8 @@ export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowS
     // 从上次检查算起：把 6 小时改成 1 小时，不该还要等满原来的 6 小时
     patch.nextCheckAt = Math.max(now, (f.lastCheckedAt ?? now) + patch.intervalMinutes * 60_000);
   }
+  // 打开「找新链接」：别等满一个间隔，尽快找一次（放在间隔后面：编辑弹框保存时总带着间隔，不能被它盖回去）
+  if (findChanged && input.find !== "off" && f.enabled) patch.nextCheckAt = now;
   if (input.enabled !== undefined) {
     patch.enabled = input.enabled;
     // 重新打开：失效 / 停更 / 出错的状态都清掉，尽快检查一次
@@ -377,7 +384,7 @@ export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowS
   const updated = updateShareFollow(id, patch);
   if (!updated) throw new HttpError(404, "追更订阅不存在");
   if (updated.enabled) startFollowWatcher();
-  return toSummary(updated);
+  return present(toSummary(updated));
 }
 
 export function deleteFollow(id: string): void {
@@ -393,8 +400,28 @@ export interface FollowWatcherStatus {
   checking: string[];
 }
 
-export function listFollows(): { follows: ShareFollowSummary[]; watcher: FollowWatcherStatus } {
-  return { follows: listShareFollowSummaries(), watcher: getFollowWatcherStatus() };
+/**
+ * 给界面和智能体的订阅带上 frozen：这条订阅的分享建好后不再变（靠新链接续）。按任务的账号现算，不落库——
+ * 任务被删了、账号没了的算不出来，当 false
+ */
+function present(f: ShareFollowSummary, cache?: Map<string, boolean>): ShareFollowSummary {
+  let frozen = cache?.get(f.taskId);
+  if (frozen === undefined) {
+    try {
+      const task = getTask(f.taskId);
+      frozen = task ? providerForTask(task, "share").share?.frozen === true : false;
+    } catch {
+      frozen = false;
+    }
+    cache?.set(f.taskId, frozen);
+  }
+  return { ...f, frozen };
+}
+
+/** searchConfigured：配了资源搜索（按片名找新链接要它） */
+export function listFollows(): { follows: ShareFollowSummary[]; watcher: FollowWatcherStatus; searchConfigured: boolean } {
+  const cache = new Map<string, boolean>();
+  return { follows: listShareFollowSummaries().map((f) => present(f, cache)), watcher: getFollowWatcherStatus(), searchConfigured: pansouConn() !== null };
 }
 
 /* ------------------------------- 检查 ------------------------------- */
@@ -426,7 +453,7 @@ export async function checkFollow(id: string): Promise<CheckResult> {
     const sink: CheckSink = {};
     const run = await runCheck(f, sink);
     const latest = getShareFollow(id) ?? f;
-    return { follow: toSummary(latest), run, ...(sink.copy ? { copy: sink.copy } : {}) };
+    return { follow: present(toSummary(latest)), run, ...(sink.copy ? { copy: sink.copy } : {}) };
   } finally {
     checking.delete(id);
     inFlight.delete(id);
@@ -495,53 +522,27 @@ function settleUnchanged(f: ShareFollow): null {
   return null;
 }
 
-/** runCheck 顺带交回的、不进订阅记录的东西 */
-interface CheckSink {
-  copy?: CopyOutcome;
+interface TransferOutcome {
+  /** 转存成功 / 失败的条目（落到订阅里的路径） */
+  received: string[];
+  failed: string[];
+  errors: string[];
+  /** 每组转存完各自登记的复制（在 saveSelectionToTask 里、生成 strm 之前登记，来源写成「追更」） */
+  copies: CopyOutcome[];
+  generated: number;
 }
 
-async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun | null> {
-  let target: Target;
-  try {
-    target = resolveTask(f.taskId);
-  } catch (err) {
-    return settleFailure(f, err instanceof HttpError && err.status === 404 ? `同步任务 ${f.taskId} 已不存在` : errMsg(err), "error");
-  }
-  const { task, provider, share } = target;
-  const ref = refOf(f, provider);
-
-  let listing: ScopeListing;
-  try {
-    const session = await share.open(ref);
-    if (await serverSaysUnchanged(f, share, session, task.account)) return settleUnchanged(f);
-    listing = await listScope(share, session, f);
-    signalSkips.delete(f.id);
-  } catch (err) {
-    const msg = errMsg(err);
-    const issue = provider.classifyError(err);
-    // cookie 失效 / 被风控是账号的问题，不该把订阅停掉：走账号告警，普通退避
-    if (issue === "auth" || issue === "blocked") {
-      void deps
-        .notify({ type: "account-alert", account: provider.account.name, reason: msg, source: `追更 ${f.name}`, issue: issueFromDrive(issue) })
-        .catch(() => {});
-      return settleFailure(f, msg, "error");
-    }
-    if (issue === "gone") return settleFailure(f, `分享不可用：${msg}`, "share");
-    return settleFailure(f, msg, "error");
-  }
-
-  const now = deps.now();
-  const diff = diffShareListing(f.known, listing.entries);
-  const settings: AppSettings = readAppSettings();
-  const received: string[] = [];
-  const failed: string[] = [];
-  const errors: string[] = [];
-  /** 每组转存完各自登记的复制（在 saveSelectionToTask 里、生成 strm 之前登记，来源写成「追更」） */
-  const copies: CopyOutcome[] = [];
+/**
+ * 把挑出来的条目按落点分组转存、生成 strm、交给整理和复制：定时检查和换链接共用。
+ * added 的路径是落到订阅里的位置（相对被盯目录），id / token 是 ref 那个分享里的；
+ * under 是同一口径路径的全部条目：目录项下面有哪些文件靠它知道
+ */
+async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, added: ListedEntry[], under: ListedEntry[], settings: AppSettings): Promise<TransferOutcome> {
+  const { task, provider } = target;
+  const out: TransferOutcome = { received: [], failed: [], errors: [], copies: [], generated: 0 };
   /** 这一轮为转存建出来的目录：后面的组落在它里面的，交给整理时也交它（前面那组的整理可能已经跑完，留下它这个空壳） */
   const createdInRound: string[] = [];
-  let generated = 0;
-  for (const group of groupByParent(diff.added)) {
+  for (const group of groupByParent(added)) {
     const subPath = normalizeSubPath(group.parent ? `${f.subPath}/${group.parent}` : f.subPath);
     try {
       // 落点不在了（整理把它挪空删了、被人删了）就一级级建出来：建出来的只装这次的条目，整个交给整理，挪空了跟着删
@@ -569,25 +570,300 @@ async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun
         ...(organizeHints.length ? { organizeHints } : {}),
         settings,
       });
-      if (r.copy) copies.push(r.copy);
-      if ("generatedCount" in r) generated += r.generatedCount;
-      received.push(...group.items.map((i) => i.path));
+      if (r.copy) out.copies.push(r.copy);
+      if ("generatedCount" in r) out.generated += r.generatedCount;
+      out.received.push(...group.items.map((i) => i.path));
       // 交给整理的那次可能比这一轮写快照还早办完：先记下这一组转存了哪些文件（目录连同里面的）
       const flying = inFlight.get(f.id) ?? new Set<string>();
       for (const i of group.items) {
         if (!i.isDir) flying.add(i.path);
-        else for (const e of listing.entries) if (!e.isDir && e.path.startsWith(`${i.path}/`)) flying.add(e.path);
+        else for (const e of under) if (!e.isDir && e.path.startsWith(`${i.path}/`)) flying.add(e.path);
       }
       inFlight.set(f.id, flying);
     } catch (err) {
       // 转存成了、strm 没生成好：复制已经登记了，照样算进去
       const copy = err instanceof HttpError ? (err.extra as { copy?: CopyOutcome } | undefined)?.copy : undefined;
-      if (copy) copies.push(copy);
-      failed.push(...group.items.map((i) => i.path));
+      if (copy) out.copies.push(copy);
+      out.failed.push(...group.items.map((i) => i.path));
       // 转存本身的错误是网盘那边的原文；落盘（写 strm / 下载附件）的错误给人话和建议
-      errors.push(`${group.parent || "."}：${describeFileFailure(err, { relPath: group.parent || "", kind: "strm", provider })}`);
+      out.errors.push(`${group.parent || "."}：${describeFileFailure(err, { relPath: group.parent || "", kind: "strm", provider })}`);
     }
   }
+  return out;
+}
+
+/**
+ * 分享不再变的订阅到期了：旧链接不列（列了也是原样）。
+ *   - 老订阅补上分享者是谁（认「同一个人发的新一期」要它）；
+ *   - 开了「找新链接」、又配了资源搜索的：按片名搜一次，挑几条没看过的去看（examineCandidates）；
+ *   - 很久没有新增的照旧自动停下。
+ */
+async function runFrozenCheck(f0: ShareFollow, target: Target, sink: CheckSink): Promise<ShareFollowRun | null> {
+  let f = dropExpiredPending(await ensureSharer(f0, target), deps.now());
+  let run: ShareFollowRun | null = null;
+  /** 不算出错、但要人知道的事（拿不出片名）：写在 lastError 里，状态还是正常 */
+  let note = "";
+  /** 续的时候没转存成的（每条候选一句） */
+  let errors: string[] = [];
+  if (f.find !== "off" && pansouConn()) {
+    const keyword = searchKeywordOf(f);
+    if (!keyword) note = "找新链接要一个片名：这条订阅的名字里拿不出来，到追更页给它填上搜索关键词";
+    // 先问的：等人点头的攒满了就先不找（不搜、不打开分享）。再找只能把没人看过的候选挤掉，挤掉的下一轮又被找到、又通知一遍
+    else if (f.find === "ask" && f.pending.length >= DISCOVER.PENDING_KEEP) note = `等你确认的链接已有 ${DISCOVER.PENDING_KEEP} 条，先不找新的：处理掉几条再接着找`;
+    else {
+      let hits: ResourceHit[];
+      try {
+        hits = await deps.search(keyword);
+      } catch (err) {
+        return settleFailure(f, `按片名找新链接时资源搜索出错：${errMsg(err)}`, "error");
+      }
+      const outcome = await examineCandidates(f, target, hits, sink);
+      f = getShareFollow(f.id) ?? f;
+      // 连续失败从这一轮开始前的数往上加：前面的候选续的时候已经动过订阅上的计数
+      if (outcome.failure) return settleFailure({ ...f, errorStreak: f0.errorStreak }, outcome.failure, "error");
+      run = outcome.run;
+      errors = outcome.errors;
+    }
+  }
+  const now = deps.now();
+  const failed = errors.length > 0;
+  // 续的时候有条目没转存成：这一轮算出错，和会自己更新的订阅一个口径（连续失败加一、退避、到第三次通知）。
+  // 一轮可能续好几条，settleRelink 是按单条记的——后一条成了会把前一条的错误清掉，两条都不成又各加一次，所以这一轮的结论在这里统一记
+  const streak = failed ? f0.errorStreak + 1 : 0;
+  const detail = [...new Set(errors)].join("；");
+  const lastChange = f.lastChangeAt ?? f.createdAt * 1000;
+  const stale = !failed && now - lastChange > STALE_MS;
+  updateShareFollow(f.id, {
+    ...(failed ? { status: "error", lastError: detail, errorStreak: streak } : { status: stale ? "stale" : "idle", lastError: note, errorStreak: 0 }),
+    ...(stale ? { enabled: false } : {}),
+    lastCheckedAt: now,
+    nextCheckAt: nextCheckAt(f, streak, now),
+  });
+  if (failed && streak >= FOLLOW.EXPIRE_STREAK) void deps.notify({ type: "follow-failed", id: f.id, name: f.name, detail }).catch(() => {});
+  if (stale) {
+    log.info(`追更「${f.name}」${FOLLOW.STALE_DAYS} 天没有更新，自动暂停`);
+    void deps.notify({ type: "follow-stale", id: f.id, name: f.name, days: FOLLOW.STALE_DAYS }).catch(() => {});
+  }
+  return run;
+}
+
+/* ---- 按片名找新链接 ---- */
+
+const DISCOVER = {
+  /** 每轮最多看几条候选：打开一个分享至少一次请求，分享接口打得太密会被封 IP */
+  MAX_PER_ROUND: 5,
+  /** 看过没用上的分享码留多少条 */
+  EXAMINED_KEEP: 500,
+  /** 等人点头的候选最多攒几条：攒满了先不找新的，人处理掉几条再接着找（候选不挤、不丢） */
+  PENDING_KEEP: 10,
+  PENDING_FILES: 20,
+} as const;
+
+/** 把这几条等人点头的候选收起、记成失效（分享没了、过了有效期：再点也存不了）。按库里现在的算，回最新的订阅 */
+function retirePending(id: string, codes: string[], now: number): ShareFollow | null {
+  const latest = getShareFollow(id);
+  if (!latest) return null;
+  const gone = latest.pending.filter((p) => codes.includes(p.code));
+  if (gone.length === 0) return latest;
+  return updateShareFollow(id, {
+    pending: latest.pending.filter((p) => !codes.includes(p.code)),
+    examined: [...gone.map((p) => ({ code: p.code, verdict: "gone" as const, at: now })), ...latest.examined.filter((x) => !codes.includes(x.code))].slice(0, DISCOVER.EXAMINED_KEEP),
+  });
+}
+
+/**
+ * 等人点头的候选里过了有效期的：收起。靠找到时记下的到期时间，不用再打开它。
+ * 资源频道常发 15 天有效期的分享（2026-11-29 真机）；不收的话存不了的候选会一直占着位置，攒满了订阅就不找新的了
+ */
+function dropExpiredPending(f: ShareFollow, now: number): ShareFollow {
+  const expired = f.pending.filter((p) => p.expiresAt !== undefined && p.expiresAt <= now).map((p) => p.code);
+  if (expired.length === 0) return f;
+  log.info(`追更「${f.name}」有 ${expired.length} 条等确认的链接过了有效期，收起了`);
+  return retirePending(f.id, expired, now) ?? f;
+}
+
+/** 搜什么：订阅上填的；没填从订阅名取（分享码、链接当名字的取不出）；再没有用整理记录里的作品名 */
+function searchKeywordOf(f: ShareFollow): string {
+  return f.keyword.trim() || keywordFromName(f.name).trim() || f.organized.find((o) => o.title)?.title || "";
+}
+
+interface ExamineOutcome {
+  /** 这一轮最后一次续上的结果；什么都没续上是 null */
+  run: ShareFollowRun | null;
+  /** 续的时候有条目没转存成的候选，各自的错误 */
+  errors: string[];
+  /** 账号的问题（cookie 失效、被风控）：这一轮到此为止，整轮按失败退避 */
+  failure?: string;
+}
+
+/**
+ * 从搜索结果里挑几条没看过的，逐条：打开（一次请求）→ 只凭根目录看一眼关系，别的来源和无关的到此为止 →
+ * 像是这部剧的才整棵列出来、做计划 → 有没见过的集就续上（find 是 ask 的记成待确认、发通知）。
+ * 看过的连同结论记在订阅上：分享不再变，同一个码不看第二次（结论依据的东西变了才作废：分享者换了见 examinedForSharer，
+ * 关键词、订阅名改了见 updateFollow）。一时没连上的不记，下一轮再来。
+ * 先问的：等人点头的最多攒 PENDING_KEEP 条，补满就停——候选不挤、不丢，也就不会被重复找到、重复通知
+ */
+async function examineCandidates(f0: ShareFollow, target: Target, hits: ResourceHit[], sink: CheckSink): Promise<ExamineOutcome> {
+  const { share, provider } = target;
+  let f = f0;
+  const seen = new Set([f.shareCode, ...f.links.map((l) => l.code), ...f.examined.map((x) => x.code), ...f.pending.map((x) => x.code)]);
+  const candidates = pickCandidates({
+    hits,
+    kind: provider.kind,
+    seen,
+    lastCode: f.links[0]?.code ?? f.shareCode,
+    ...knownProgress(f.known, titleSourcesOf(f)),
+    limit: DISCOVER.MAX_PER_ROUND,
+  });
+  const out: ExamineOutcome = { run: null, errors: [] };
+  const verdicts: ShareFollowExamined[] = [];
+  const found: ShareFollowPending[] = [];
+  const copies: CopyOutcome[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    // 先问的：补满就停，剩下的下一轮再说
+    if (f.find === "ask" && f0.pending.length + found.length >= DISCOVER.PENDING_KEEP) break;
+    if (i > 0 && deps.gapMs > 0) await sleep(deps.gapMs);
+    const now = deps.now();
+    // 别的来源的记下是谁发的：订阅的分享者后来换成这个人，结论作废（examinedForSharer）
+    const verdict = (v: ShareFollowExamined["verdict"], ownerId?: string) =>
+      verdicts.push({ code: c.code, verdict: v, at: now, ...(v === "other-source" && ownerId ? { ownerId } : {}) });
+    const parsed = share.parseLink(c.url) ?? parseShareRef(c.url);
+    if (!parsed || parsed.kind !== provider.kind) {
+      verdict("unrelated");
+      continue;
+    }
+    const ref = withPassword(parsed, c.password);
+    let ins: Inspected;
+    try {
+      const opened = await openLink(share, ref);
+      // 过了有效期的分享还列得出来，但已经存不了了：和打不开的一样记成失效，不往下看
+      if (opened.meta.forbidden) throw new ShareGoneError(opened.meta.forbidden);
+      const quick = quickRelation({
+        known: f.known,
+        sharerId: f.sharerId,
+        sources: titleSourcesOf(f),
+        link: { ownerId: opened.meta.ownerId, title: opened.meta.title ?? "", hintTitle: c.title },
+        rootEntries: opened.root.filter((e) => !e.name.includes("/")).map((e) => toEntry(e, "")),
+        watchId: watchIdOf(f),
+      });
+      if (quick === "other-source" || quick === "unrelated") {
+        verdict(quick, opened.meta.ownerId);
+        continue;
+      }
+      // 按片名找到的链接不回头补：没人看过预览，订阅开始之前的集不要（订在单集分享上的订阅，分享者以前发的整包不能整个搬进来）
+      ins = await inspectLink(f, target, ref, { hintTitle: c.title, opened, noBackfill: true });
+    } catch (err) {
+      if (err instanceof FollowTooLargeError) {
+        verdict("too-large");
+        continue;
+      }
+      const issue = provider.classifyError(err);
+      if (issue === "auth" || issue === "blocked") {
+        void deps
+          .notify({ type: "account-alert", account: provider.account.name, reason: errMsg(err), source: `追更 ${f.name}`, issue: issueFromDrive(issue) })
+          .catch(() => {});
+        out.failure = errMsg(err);
+        break;
+      }
+      if (issue === "gone") verdict(SHARE_PASSWORD_PROBLEM.test(errMsg(err)) ? "locked" : "gone");
+      else log.debug({ err, code: c.code }, `追更「${f.name}」看候选链接时没连上，这一轮先不看它`);
+      continue;
+    }
+    const { plan } = ins;
+    if (plan.relation === "other-source" || plan.relation === "unrelated") {
+      verdict(plan.relation, ins.meta.ownerId);
+      continue;
+    }
+    // 要有新的视频才算新一期：只多了几张图、几个 nfo 的（真机：同一个文件夹更早的快照里比现在多两张图）不转存，也不拿去问人
+    if (![...plan.added, ...plan.covered].some((e) => !e.isDir && isVideoName(baseName(e.path)))) {
+      verdict(plan.skipped.older ? "older" : "nothing-new");
+      continue;
+    }
+    if (f.find === "ask") {
+      found.push({
+        code: c.code,
+        password: ref.password,
+        url: ref.url,
+        title: c.title || ins.meta.title || "",
+        relation: plan.relation,
+        ownerId: ins.meta.ownerId ?? "",
+        ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}),
+        ...(c.source ? { source: c.source } : {}),
+        files: videosFirst(plan.added, (e) => e.path)
+          .slice(0, DISCOVER.PENDING_FILES)
+          .map((e) => baseName(e.path)),
+        total: plan.added.length,
+        at: now,
+        ...(ins.meta.expiresAt ? { expiresAt: ins.meta.expiresAt } : {}),
+      });
+      continue;
+    }
+    const settled = await settleRelink(f, target, ins, "search");
+    if (settled.run) out.run = settled.run;
+    if (settled.run?.error) out.errors.push(settled.run.error);
+    if (settled.copy) copies.push(settled.copy);
+    // 续上之后订阅见过的东西变了：后面的候选照新的算
+    f = getShareFollow(f.id) ?? f;
+  }
+  if (verdicts.length || found.length) {
+    const latest = getShareFollow(f.id) ?? f;
+    updateShareFollow(f.id, {
+      examined: [...verdicts, ...latest.examined].slice(0, DISCOVER.EXAMINED_KEEP),
+      pending: [...found, ...latest.pending],
+    });
+  }
+  for (const p of found) {
+    log.info(`追更「${f.name}」找到一条像是新一期的链接 ${p.code}（${p.total} 个没见过的），等人确认`);
+    void deps
+      .notify({ type: "follow-candidate", id: f.id, name: f.name, code: p.code, title: p.title, relation: p.relation, total: p.total, files: p.files.slice(0, 8), ...(p.source ? { source: p.source } : {}) })
+      .catch(() => {});
+  }
+  const copy = mergeCopyOutcomes(copies);
+  if (copy) sink.copy = copy;
+  return out;
+}
+
+/** runCheck 顺带交回的、不进订阅记录的东西 */
+interface CheckSink {
+  copy?: CopyOutcome;
+}
+
+async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun | null> {
+  let target: Target;
+  try {
+    target = resolveTask(f.taskId);
+  } catch (err) {
+    return settleFailure(f, err instanceof HttpError && err.status === 404 ? `同步任务 ${f.taskId} 已不存在` : errMsg(err), "error");
+  }
+  const { task, provider, share } = target;
+  // 分享建好后不再变（115）：重列同一个链接等不到新集。新集靠新链接续（人给的、按片名找到的）
+  if (share.frozen) return runFrozenCheck(f, target, sink);
+  const ref = refOf(f, provider);
+
+  let listing: ScopeListing;
+  try {
+    const session = await share.open(ref);
+    if (await serverSaysUnchanged(f, share, session, task.account)) return settleUnchanged(f);
+    listing = await listScope(share, session, f);
+    signalSkips.delete(f.id);
+  } catch (err) {
+    const msg = errMsg(err);
+    const issue = provider.classifyError(err);
+    // cookie 失效 / 被风控是账号的问题，不该把订阅停掉：走账号告警，普通退避
+    if (issue === "auth" || issue === "blocked") {
+      void deps
+        .notify({ type: "account-alert", account: provider.account.name, reason: msg, source: `追更 ${f.name}`, issue: issueFromDrive(issue) })
+        .catch(() => {});
+      return settleFailure(f, msg, "error");
+    }
+    if (issue === "gone") return settleFailure(f, `分享不可用：${msg}`, "share");
+    return settleFailure(f, msg, "error");
+  }
+
+  const now = deps.now();
+  const diff = diffShareListing(f.known, listing.entries);
+  const { received, failed, errors, copies, generated } = await transferAdded(f, target, ref, diff.added, listing.entries, readAppSettings());
 
   const skipped = [
     ...diff.replaced.map((e) => `${e.path}：分享里的文件被替换了，网盘里的那份没动`),
@@ -649,6 +925,350 @@ function mergeCopyOutcomes(list: CopyOutcome[]): CopyOutcome | undefined {
     ...withAfterCopy(list.find((c) => c.afterCopy !== "keep")?.afterCopy ?? "keep"),
     ...(reason ? { reason } : {}),
   };
+}
+
+/* ------------------------------- 换链接（分享不再变的网盘） ------------------------------- */
+
+/** 订阅上留几条用过的链接 */
+const LINKS_KEEP = 30;
+/** 预览 / 结果里最多回几条 */
+const RELINK_ITEMS = 200;
+
+const sharerKnown = (id: string): boolean => id !== "" && id !== "-";
+const linkUsed = (f: ShareFollow, code: string): boolean => f.shareCode === code || f.links.some((l) => l.code === code);
+/** 订阅盯的那个目录自己的 id；盯分享根的没有 */
+const watchIdOf = (f: Pick<ShareFollow, "watchCid">): string | undefined => (f.watchCid !== "0" ? f.watchCid : undefined);
+
+/**
+ * 订阅的分享者定下来 / 换了之后（人手动续了别人的链接、老订阅补上了分享者），看过的结论里哪些还作数：
+ * 这个人之前被记成「别的来源」的链接现在是「同一个分享者」了，结论作废、下一轮重看；别人的不动
+ */
+function examinedForSharer(examined: ShareFollowExamined[], sharerId: string): ShareFollowExamined[] {
+  return sharerKnown(sharerId) ? examined.filter((x) => !(x.verdict === "other-source" && x.ownerId === sharerId)) : examined;
+}
+
+/** 订阅的片名从哪来：关键词、整理记录里的作品名是干净的片名；订阅名、被盯目录、用过的链接的标题要解析 */
+function titleSourcesOf(f: ShareFollow): FollowTitleSources {
+  return {
+    titles: [f.keyword, ...f.organized.flatMap((o) => [o.title, ...o.titles])].filter(Boolean),
+    names: [keywordFromName(f.name), baseName(f.watchPath), ...f.links.map((l) => l.title)].filter(Boolean),
+  };
+}
+
+/**
+ * 老订阅（迁移 0031 之前建的）不知道分享者是谁：对原链接打一次请求补上。原链接已经没了的记成 `-`，不再问；
+ * 一时没连上的留着空，下次再试
+ */
+async function ensureSharer(f: ShareFollow, target: Target): Promise<ShareFollow> {
+  if (f.sharerId !== "") return f;
+  let sharerId: string;
+  try {
+    const session = await target.share.open(refOf(f, target.provider));
+    sharerId = (await target.share.list(session, "0")).ownerId ?? "-";
+  } catch (err) {
+    if (target.provider.classifyError(err) !== "gone") return f;
+    sharerId = "-";
+  }
+  // 看过的结论按库里现在的算：问原链接的这段时间里订阅可能被别处动过
+  const latest = getShareFollow(f.id) ?? f;
+  return updateShareFollow(f.id, { sharerId, examined: examinedForSharer(latest.examined, sharerId) }) ?? f;
+}
+
+interface Inspected {
+  ref: ShareRef;
+  meta: ShareMeta;
+  plan: RelinkPlan;
+}
+
+/** 打开了、根目录列出来了的一条链接 */
+interface Opened {
+  session: ShareSession;
+  budget: Budget;
+  meta: ShareMeta;
+  root: ShareEntry[];
+}
+
+async function openLink(share: ShareProvider, ref: ShareRef): Promise<Opened> {
+  const session = await share.open(ref);
+  const budget: Budget = { requests: 0 };
+  const meta: ShareMeta = {};
+  return { session, budget, meta, root: await listAll(share, session, "0", budget, meta) };
+}
+
+/**
+ * 把一条新链接看一遍、对这条订阅做计划。从哪里往下列：
+ *   - 调用方已经进到某个目录里了（分享弹框里点的）：就从那里；
+ *   - 根下有订阅见过的条目（或者就是被盯的那个目录）：从根；
+ *   - 都没有、根下又有目录（被盯的目录可能在更里面）：拿被盯目录的 id 去新链接里列一次，列得出来就是同一个文件夹，从它开始；
+ *   - 再不行从根（只装新一集的分享、换了文件夹重发的）。
+ */
+async function inspectLink(
+  f: ShareFollow,
+  target: Target,
+  ref: ShareRef,
+  opts: { dirId?: string; hintTitle?: string; opened?: Opened; /** 不回头补订阅之前的集（按片名找到的链接）：见 RelinkInput.noBackfill */ noBackfill?: boolean },
+): Promise<Inspected> {
+  const { share } = target;
+  const entries: ListedEntry[] = [];
+  let rootIsWatched: boolean;
+  let meta: ShareMeta;
+  const start = normalizeCid(opts.dirId);
+  if (start !== "0") {
+    const session = await share.open(ref);
+    rootIsWatched = start === f.watchCid;
+    meta = {};
+    await walk(share, session, start, "", 0, { requests: 0 }, entries, meta);
+  } else {
+    // 根目录已经列过的（按片名找时先看了一眼）不再列一次
+    const { session, budget, root, meta: rootMeta } = opts.opened ?? (await openLink(share, ref));
+    meta = rootMeta;
+    const seen = new Set([f.watchCid, ...f.known.map((e) => e.id)].filter((id) => id && id !== "0"));
+    const mayNest = f.watchCid !== "0" && root.some((e) => e.isDir) && !root.some((e) => seen.has(String(e.id)));
+    const probe = mayNest ? await listAll(share, session, f.watchCid, budget, meta) : [];
+    rootIsWatched = probe.length > 0;
+    await walkEntries(share, session, rootIsWatched ? probe : root, "", 0, budget, entries, meta);
+  }
+  // 列得出来、但已经存不了了（过了有效期）：别给人一份存不进去的预览，照分享没了报
+  if (meta.forbidden) throw new ShareGoneError(meta.forbidden);
+  const plan = planRelink({
+    known: f.known,
+    scope: f.scope,
+    sharerId: f.sharerId,
+    sources: titleSourcesOf(f),
+    link: { ownerId: meta.ownerId, title: meta.title ?? "", hintTitle: opts.hintTitle },
+    entries,
+    rootIsWatched,
+    watchId: watchIdOf(f),
+    ...(opts.noBackfill ? { noBackfill: true } : {}),
+  });
+  return { ref, meta, plan };
+}
+
+/** inspectLink + 把网盘的错误翻成 HTTP 的；分享太大的给一条能照着做的出路 */
+async function inspect(f: ShareFollow, target: Target, ref: ShareRef, opts: { dirId?: string; hintTitle?: string; noBackfill?: boolean }): Promise<Inspected> {
+  try {
+    return await inspectLink(f, target, ref, opts);
+  } catch (err) {
+    if (err instanceof FollowTooLargeError) {
+      throw new HttpError(400, `${err.message}。打开这个分享，进到这部剧的目录里，再从那里续到这条追更`, { code: "LINK_TOO_LARGE" }, { cause: err });
+    }
+    throw driveErrorToHttp(err, "读取新链接失败");
+  }
+}
+
+function relinkTarget(id: string, link: string): { f: ShareFollow; target: Target; ref: ShareRef } {
+  const f = getShareFollow(id);
+  if (!f) throw new HttpError(404, "追更订阅不存在");
+  const target = resolveTask(f.taskId);
+  if (!target.share.frozen) {
+    throw new HttpError(400, `${KIND_LABEL[target.provider.kind]}的分享会跟着文件夹更新，订阅会自己发现新增，不用换链接`, { code: "FOLLOW_NOT_FROZEN" });
+  }
+  const text = link.trim();
+  const parsed = parseShareRef(text);
+  if (parsed) assertSameKind(parsed, target.provider);
+  const ref = target.share.parseLink(text) ?? parsed;
+  if (!ref) throw new HttpError(400, `认不出这个链接：要一个${KIND_LABEL[target.provider.kind]}的分享链接`, { code: "INVALID_SHARE_LINK" });
+  // 链接没带提取码、而这个分享码订阅上记着（等人点头的候选、用过的链接）：用记着的。给智能体看的链接是去掉提取码的
+  const remembered = ref.password ? undefined : (f.pending.find((x) => x.code === ref.code) ?? f.links.find((l) => l.code === ref.code));
+  return { f, target, ref: remembered?.password ? withPassword(ref, remembered.password) : ref };
+}
+
+function toPreview(f: ShareFollow, task: TaskDefinition, ins: Inspected, used: boolean): FollowRelinkPreview {
+  const { plan, ref, meta } = ins;
+  const base = `${task.originPath}${f.subPath ? `/${f.subPath}` : ""}`;
+  return {
+    url: ref.url,
+    code: ref.code,
+    title: meta.title ?? "",
+    base,
+    relation: plan.relation,
+    evidence: plan.evidence,
+    items: plan.added.slice(0, RELINK_ITEMS).map((e) => {
+      const ep = plan.episodes.get(e.path);
+      return { path: e.path, isDir: e.isDir, ...(e.size != null ? { size: e.size } : {}), ...(ep ? { episode: episodeLabel(ep) } : {}) };
+    }),
+    total: plan.added.length,
+    targets: [...new Set(plan.added.map((e) => (parentOf(e.path) ? `${base}/${parentOf(e.path)}` : base)))],
+    skipped: plan.skipped,
+    ...(used ? { used: true } : {}),
+  };
+}
+
+export interface RelinkOptions {
+  /** 从新链接里的哪个目录看起；不给从根 */
+  dirId?: string;
+  /** 搜到这条链接的帖子标题：文件名和分享标题里都没有片名时靠它 */
+  hintTitle?: string;
+}
+
+/** 一条新链接对这条订阅意味着什么：是什么关系、会转存哪些、存到哪、跳过了什么。只读 */
+export async function previewRelink(id: string, link: string, opts: RelinkOptions = {}): Promise<FollowRelinkPreview> {
+  const { f: f0, target, ref } = relinkTarget(id, link);
+  const f = await ensureSharer(f0, target);
+  return toPreview(f, target.task, await inspect(f, target, ref, opts), linkUsed(f, ref.code));
+}
+
+export interface RelinkResult {
+  follow: ShareFollowSummary;
+  preview: FollowRelinkPreview;
+  copy?: CopyOutcome;
+}
+
+/**
+ * 把一条新链接续到订阅上：只转存没见过的，落到原来的位置；之后生成 strm、交给整理、复制、通知和定时检查一样。
+ * allow：只在这几种关系下才做（令牌只许证据确定的；人在界面上确认过的不限）。片名对不上的谁都不做
+ */
+export async function applyRelink(id: string, link: string, opts: RelinkOptions & { via: FollowLinkVia; allow?: FollowLinkRelation[] }): Promise<RelinkResult> {
+  const { f: f0, target, ref } = relinkTarget(id, link);
+  if (checking.has(id)) throw new HttpError(409, "这条订阅正在检查，稍后再试");
+  checking.add(id);
+  try {
+    const f = await ensureSharer(f0, target);
+    if (linkUsed(f, ref.code)) throw new HttpError(409, "这条链接已经续过这条订阅了", { code: "LINK_USED" });
+    // 搜到的候选点了接受：和提出来时一个口径，不回头补
+    const ins = await inspect(f, target, ref, { dirId: opts.dirId, hintTitle: opts.hintTitle, noBackfill: opts.via === "search" });
+    const preview = toPreview(f, target.task, ins, false);
+    if (ins.plan.relation === "unrelated") throw new HttpError(400, `${ins.plan.evidence}，没有转存`, { code: "LINK_UNRELATED" });
+    if (opts.allow && !opts.allow.includes(ins.plan.relation)) {
+      throw new HttpError(403, `${ins.plan.evidence}。这种情况要人在追更页上看过预览再确认`, { code: "LINK_NEEDS_CONFIRM", relation: ins.plan.relation });
+    }
+    const { run, copy } = await settleRelink(f, target, ins, opts.via);
+    return { follow: present(toSummary(getShareFollow(id) ?? f)), preview: { ...preview, ...(run ? { run } : {}) }, ...(copy ? { copy } : {}) };
+  } finally {
+    checking.delete(id);
+    inFlight.delete(id);
+  }
+}
+
+/** 转存计划里的条目，然后记账：快照、链接历史、分享者、动态、通知 */
+async function settleRelink(f: ShareFollow, target: Target, ins: Inspected, via: FollowLinkVia): Promise<{ run: ShareFollowRun | null; copy?: CopyOutcome }> {
+  const { plan, ref, meta } = ins;
+  const { task } = target;
+  const now = deps.now();
+  const all = [...plan.added, ...plan.covered];
+  const out: TransferOutcome = plan.added.length
+    ? await transferAdded(f, target, ref, plan.added, all, readAppSettings())
+    : { received: [], failed: [], errors: [], copies: [], generated: 0 };
+  const { received, failed, errors, generated } = out;
+  // 动态和通知里先说视频：前几个名字就看得出续上了哪几集
+  const shown = videosFirst(received, (p) => p);
+  const skipped = [
+    ...(plan.skipped.versions ? [`${plan.skipped.versions} 个见过的集换了版本，没有再转存`] : []),
+    ...plan.skipped.unknown.map((n) => `${n}：认不出是哪一集，没有转存`),
+    ...(plan.skipped.otherTitles ? [`${plan.skipped.otherTitles} 个文件写着别的片名，没有转存`] : []),
+    ...(plan.skipped.older ? [`${plan.skipped.older} 个订阅开始之前的集没有转存（要补的话用「换链接」贴这条链接）`] : []),
+  ];
+  const run: ShareFollowRun | null =
+    received.length || errors.length || skipped.length ? { at: now, added: shown, skipped, generated, ...(errors.length ? { error: errors.join("；") } : {}) } : null;
+  // 有没转存成的就不算用过：这条链接还能再续一次（分享不变，成了的已经在快照里，下次只剩没成的）
+  const used: ShareFollowLink[] =
+    failed.length === 0
+      ? [{ code: ref.code, password: ref.password, url: ref.url, title: meta.title ?? "", ownerId: meta.ownerId ?? "", relation: plan.relation, via, at: now, added: received.length }]
+      : [];
+  // 因为分享失效、很久没更新停掉的订阅，续上了新集就接着追；人手动暂停的不动
+  const revive = !f.enabled && (f.status === "stale" || f.status === "expired") && received.length > 0;
+  // 分享者跟着链接走：续上了东西的换成这条链接的；原来不知道是谁的，认上了也记下
+  const sharerId = meta.ownerId && (received.length > 0 || !sharerKnown(f.sharerId)) ? meta.ownerId : f.sharerId;
+  // 转存的这段时间里订阅可能被别处动过（人在界面上拒了另一条候选）：这几样列表按库里现在的算，别拿转存前读的盖回去
+  const latest = getShareFollow(f.id) ?? f;
+  const patch: Partial<ShareFollow> = {
+    known: mergeKnown(f.known, all, failed),
+    links: [...used, ...latest.links.filter((l) => l.code !== ref.code)].slice(0, LINKS_KEEP),
+    examined: examinedForSharer(latest.examined.filter((x) => x.code !== ref.code), sharerId),
+    pending: latest.pending.filter((x) => x.code !== ref.code),
+    sharerId,
+    status: errors.length ? "error" : revive || f.status === "error" ? "idle" : f.status,
+    lastError: errors.join("；"),
+    errorStreak: errors.length ? f.errorStreak + 1 : 0,
+    ...(run ? { recent: pushRecent(latest.recent, run) } : {}),
+    ...(received.length ? { lastChangeAt: now } : {}),
+    ...(revive ? { enabled: true, nextCheckAt: nextCheckAt(f, 0, now) } : {}),
+  };
+  updateShareFollow(f.id, patch);
+  if (revive) startFollowWatcher();
+
+  const where = `${task.originPath}${f.subPath ? `/${f.subPath}` : ""}`;
+  if (received.length) {
+    log.info(`追更「${f.name}」从新链接 ${ref.code} 续上 ${received.length} 项 → ${where}，生成 ${generated} 个 strm`);
+    if (generated > 0) scheduleEmbyRefresh();
+    void deps.notify({ type: "follow-added", name: f.name, added: shown.map(baseName), generated, target: where, link: meta.title || ref.code }).catch(() => {});
+  }
+  if (errors.length) log.warn(`追更「${f.name}」从新链接 ${ref.code} 续的时候有条目转存失败：${errors.join("；")}`);
+  const copy = mergeCopyOutcomes(out.copies);
+  return { run, ...(copy ? { copy } : {}) };
+}
+
+/**
+ * 找到了、等人点头的候选：接受就照它续上（和人给链接一样，只是来路记成「搜到的」），拒绝就记成看过、不再提。
+ * allow 同 applyRelink
+ */
+export async function resolvePending(
+  id: string,
+  code: string,
+  action: "accept" | "reject",
+  opts: { allow?: FollowLinkRelation[] } = {},
+): Promise<{ follow: ShareFollowSummary; preview?: FollowRelinkPreview; copy?: CopyOutcome }> {
+  const f = getShareFollow(id);
+  if (!f) throw new HttpError(404, "追更订阅不存在");
+  const hit = f.pending.find((x) => x.code === code);
+  if (!hit) throw new HttpError(404, "这个候选已经不在了（已经处理过）", { code: "PENDING_NOT_FOUND" });
+  if (action === "accept") {
+    try {
+      return await applyRelink(id, hit.url, { via: "search", hintTitle: hit.title, ...(opts.allow ? { allow: opts.allow } : {}) });
+    } catch (err) {
+      // 等着点头的这段时间里分享没了（取消了、过了有效期）：再点也存不了，收起、记成失效。提取码的问题不算，那种分享还在
+      const extra = err instanceof HttpError ? (err.extra as { code?: string; reason?: string } | undefined) : undefined;
+      if (extra?.code === "SHARE_GONE" && extra.reason !== "password") retirePending(id, [code], deps.now());
+      throw err;
+    }
+  }
+  const updated = updateShareFollow(id, {
+    pending: f.pending.filter((x) => x.code !== code),
+    examined: [{ code, verdict: "rejected" as const, at: deps.now() }, ...f.examined.filter((x) => x.code !== code)].slice(0, DISCOVER.EXAMINED_KEEP),
+  });
+  return { follow: present(toSummary(updated ?? f)) };
+}
+
+export interface ContinuedFollow {
+  id: string;
+  name: string;
+  relation: FollowLinkRelation;
+  /** 这条订阅存到哪（完整的网盘路径）：同一部剧订了两条（存到不同目录）时名字一样，靠它分清 */
+  target: string;
+}
+
+/**
+ * 打开一个分享时顺手看：它是不是哪条订阅的新一期。只凭已经列出来的根目录那一页判断，不多打请求；
+ * 只有分享不再变的网盘才看（夸克的订阅自己会发现新增）。只回证据够的三种关系，别的来源不提
+ */
+export function continuedFollows(provider: DriveProvider, ref: ShareRef, page: ShareListPage): ContinuedFollow[] {
+  if (!provider.share?.frozen) return [];
+  // 列得出来、但已经存不了了（过了有效期）：续不上，不提
+  if (page.forbidden) return [];
+  const rootEntries = page.entries.filter((e) => !e.name.includes("/")).map((e) => toEntry(e, ""));
+  const rootIds = new Set(rootEntries.map((e) => e.id));
+  const rootDirIds = new Set(rootEntries.flatMap((e) => (e.isDir ? [e.id] : [])));
+  const rootShas = new Set(rootEntries.flatMap((e) => (!e.isDir && e.sha1 ? [e.sha1] : [])));
+  const out: ContinuedFollow[] = [];
+  for (const f of listShareFollows()) {
+    if (linkUsed(f, ref.code)) continue;
+    const task = getTask(f.taskId);
+    // 订阅的任务得是同一家网盘的：分享转不进别家
+    if (!task || task.accountType !== provider.kind) continue;
+    // 先粗筛：要回的三种关系，前提分别是根下有条目的 id 订阅见过（或者就是被盯的那个目录）、有文件的 sha1 订阅见过、分享者是同一个人。
+    // 一样都不占的不用往下算——替一条订阅认片名和季集是这里最贵的一步，而打开一个不相干的分享时每条订阅都是这种
+    const watchId = watchIdOf(f);
+    const sameSharer = sharerKnown(f.sharerId) && page.ownerId === f.sharerId;
+    const sameFolder = watchId !== undefined && rootDirIds.has(watchId);
+    if (!sameSharer && !sameFolder && !f.known.some((k) => (k.id && rootIds.has(k.id)) || (!k.isDir && k.sha1 && rootShas.has(k.sha1)))) continue;
+    const plan = quickPlan({ known: f.known, sharerId: f.sharerId, sources: titleSourcesOf(f), link: { ownerId: page.ownerId, title: page.title ?? "" }, rootEntries, watchId });
+    const { relation } = plan;
+    if (relation !== "same-folder" && relation !== "same-files" && relation !== "same-sharer") continue;
+    // 根下只有文件、又一个新的都没有（那一集已经从别的链接续上了）：不是「新一期」，不提。根下有目录的往下列才知道，照提
+    if (rootEntries.length > 0 && rootEntries.every((e) => !e.isDir) && plan.added.length === 0) continue;
+    out.push({ id: f.id, name: f.name, relation, target: `${task.originPath}${f.subPath ? `/${f.subPath}` : ""}` });
+  }
+  return out;
 }
 
 /* ------------------------------- 循环 ------------------------------- */

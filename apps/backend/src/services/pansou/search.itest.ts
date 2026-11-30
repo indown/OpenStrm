@@ -414,6 +414,7 @@ const follow = (over: Partial<ShareFollow>): ShareFollow => ({
   known: [],
   recent: [],
   organized: [],
+  sharerId: "", keyword: "", find: "off", links: [], examined: [], pending: [],
   createdAt: 0,
   updatedAt: 0,
   ...over,
@@ -423,7 +424,7 @@ test("订过追更的分享标 followed：按网盘 + 分享码对追更表（�
   replaceTasks([{ id: "t115", account: "a", accountType: "115", originPath: "tv", targetPath: "pansou-itest", strmPrefix: "/m" }]);
   replaceShareFollows([follow({ id: "f1", shareCode: "swabc123xyz" })]);
   // 标「已在追更」只读认分享的这几列，不把每条几百项的快照读出来
-  assert.deepEqual(listShareFollowRefs(), [{ shareUrl: "", shareCode: "swabc123xyz", taskId: "t115", enabled: true }]);
+  assert.deepEqual(listShareFollowRefs(), [{ shareUrl: "", shareCode: "swabc123xyz", taskId: "t115", enabled: true, codes: ["swabc123xyz"] }]);
   try {
     fake.onSearch = () => ({ "115": [SAMPLE.l115, SAMPLE.l115b], quark: [SAMPLE.quark] });
     const web = await searchPhase("沙丘2", "more");
@@ -450,6 +451,15 @@ test("订过追更的分享标 followed：按网盘 + 分享码对追更表（�
         ["115:swabc123xyz", "stopped"],
         ["115:swdef456uvw", "active"],
       ],
+    );
+
+    // 115 的订阅靠新链接续：它续过的每一条链接都算「在追」，不只是订阅时的那条
+    const link = (code: string) => ({ code, password: "", url: "", title: "", ownerId: "", relation: "same-sharer" as const, via: "manual" as const, at: 1, added: 1 });
+    replaceShareFollows([follow({ id: "f7", shareCode: "swold000000", links: [link("swdef456uvw"), { ...link("swold000000"), relation: "origin", via: "origin" }] })]);
+    const relinked = await searchPhase("沙丘2", "more");
+    assert.deepEqual(
+      relinked.items.filter((h) => h.followed).map((h) => [h.key, h.followed]),
+      [["115:swdef456uvw", "active"]],
     );
 
     // 订阅自己的分享链接说了是哪家网盘，就不看任务的 accountType（换账号时它不一定跟着改）

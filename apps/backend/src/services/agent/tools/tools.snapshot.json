@@ -1088,10 +1088,60 @@
         "clearOrganized": {
           "type": "boolean",
           "const": true
+        },
+        "find": {
+          "type": "string",
+          "enum": [
+            "off",
+            "auto",
+            "ask"
+          ]
+        },
+        "keyword": {
+          "type": "string",
+          "maxLength": 100
         }
       },
       "required": [
         "follow"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "follow_relink",
+    "scope": "write",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": true
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "follow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "link": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "dirId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "dryRun": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "follow",
+        "link"
       ],
       "additionalProperties": false
     }

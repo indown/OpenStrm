@@ -108,6 +108,24 @@ export const shareFollowPatchSchema = z.object({
   receiveCode: z.string().optional(),
   /** 不再沿用整理结果 */
   clearOrganized: z.boolean().optional(),
+  /** 按片名找新链接的关键词；空串 = 自动取 */
+  keyword: z.string().max(100).optional(),
+  /** 找新链接（分享不再变的网盘才有意义） */
+  find: z.enum(["off", "auto", "ask"]).optional(),
+});
+
+/** 找到了、等人点头的候选：接受（照它续上）或拒绝（不再提） */
+export const shareFollowPendingSchema = z.object({
+  code: z.string().trim().min(1, "code is required").max(64),
+  action: z.enum(["accept", "reject"]),
+});
+
+/** 换链接：apply 不给只回预览；dirId 从新链接里的哪个目录看起；via 记这条链接是从哪个入口来的 */
+export const shareFollowRelinkSchema = z.object({
+  link: z.string().trim().min(1, "link is required").max(2000),
+  dirId: z.string().max(100).optional(),
+  apply: z.boolean().optional(),
+  via: z.enum(["manual", "share"]).optional(),
 });
 
 const account115Schema = z.looseObject({

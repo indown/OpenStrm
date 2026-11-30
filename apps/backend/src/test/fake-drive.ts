@@ -201,6 +201,14 @@ export interface FakeShareDef {
   tree: FakeTree;
   /** 设为 true 模拟分享失效 */
   gone?: boolean;
+  /** 分享者 id：给了，每个列表响应都带（115 的样子） */
+  ownerId?: string;
+  /** 分享的创建时间（ms） */
+  createdAt?: number;
+  /** 列得出来、但已经存不了了（115 过了有效期的分享的样子）：原因的原话。列表照给，转存报分享没了 */
+  forbidden?: string;
+  /** 到期时间（ms） */
+  expiresAt?: number;
 }
 
 export class FakeShare implements ShareProvider {
@@ -216,6 +224,11 @@ export class FakeShare implements ShareProvider {
   listHook: ((dirId: string, entries: ShareEntry[]) => ShareEntry[]) | null = null;
   /** 列根目录第一页时顺带给标题（真的两家都给）；关掉测「列表里没有标题、再调 info」那条路 */
   titleInList = true;
+  /**
+   * 分享建好后内容不再变（115 的样子）：追更不定时重列，靠新链接续。默认 false——老用例里叫 "115" 的假网盘
+   * 是往同一个分享里加文件来模拟更新的，那是夸克的样子
+   */
+  frozen = false;
   readonly updates: ShareUpdates = {
     check: async (s: ShareSession) => {
       this.calls.updates++;
@@ -291,8 +304,15 @@ export class FakeShare implements ShareProvider {
     const start = page * this.pageSize;
     const entries = all.slice(start, start + this.pageSize);
     const hasMore = start + entries.length < all.length;
-    const title = this.titleInList && (dirId || "0") === "0" && !cursor ? { title: def.title } : {};
-    return { entries, next: hasMore ? String(page + 1) : undefined, total: all.length, ...title };
+    // 115 的每个列表响应都带分享标题（frozen 就是 115 的样子）；夸克只在根的第一页顺路给
+    const title = this.titleInList && (this.frozen || ((dirId || "0") === "0" && !cursor)) ? { title: def.title } : {};
+    const owner = {
+      ...(def.ownerId ? { ownerId: def.ownerId } : {}),
+      ...(def.createdAt ? { createdAt: def.createdAt } : {}),
+      ...(def.forbidden ? { forbidden: def.forbidden } : {}),
+      ...(def.expiresAt ? { expiresAt: def.expiresAt } : {}),
+    };
+    return { entries, next: hasMore ? String(page + 1) : undefined, total: all.length, ...title, ...owner };
   }
 
   async resolvePath(s: ShareSession, path: string): Promise<ShareEntry | null> {
@@ -308,6 +328,7 @@ export class FakeShare implements ShareProvider {
     this.calls.receive++;
     this.log.push(`receive ${items.map((i) => i.id).join(",")} -> ${toDirId}`);
     const def = this.def(s.ref);
+    if (def.forbidden) throw new ShareGoneError(def.forbidden, 4100018);
     const target = this.drive.tree.pathOf(toDirId);
     if (target === null) throw new Error(`fake receive: unknown target dir ${toDirId}`);
     const topIds: string[] = [];

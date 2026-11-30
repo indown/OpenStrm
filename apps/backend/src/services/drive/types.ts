@@ -216,9 +216,25 @@ export interface ShareListPage {
   total?: number;
   /** 分享的标题：顺路拿得到才给（夸克在 stoken 里，115 在同一个响应里），拿不到的调用方再调 info */
   title?: string;
+  /** 分享者的 id：顺路拿得到才给（115 的每个列表响应都带）。同一个人的几次分享一致，追更靠它认「同一个人发的新一期」 */
+  ownerId?: string;
+  /** 分享是什么时候建的（ms）：顺路拿得到才给 */
+  createdAt?: number;
+  /**
+   * 这个分享还列得出来、但已经存不了了：原因的原话（115 过了有效期的分享照样能列，转存才被拒；2026-11-29 真机，见 drive-notes）。
+   * 能存的不带这一项。要转存、要拿它续追更的地方先看它
+   */
+  forbidden?: string;
+  /** 分享什么时候到期（ms）：设了有效期的才有 */
+  expiresAt?: number;
 }
 
 export interface ShareProvider {
+  /**
+   * 分享建好之后内容不再变（115：分享是那一刻的快照，之后往文件夹里加的文件不会出现在这个链接里；
+   * 2026-11-27 真机核实，见 .claude/plans/drive-notes.md）。追更对这种分享不定时重列，新集靠新链接续
+   */
+  readonly frozen?: boolean;
   /** 只认自家的链接；认不出返回 null，registry 据此挑账号 */
   parseLink(text: string): ShareRef | null;
   /** 夸克换 stoken（按 pwd_id + 提取码缓存）；115 空操作 */

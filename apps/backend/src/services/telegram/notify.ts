@@ -78,6 +78,13 @@ function embyNewLine(g: EmbyNewGroup): string {
   return `《${esc(g.name)}》${g.year != null ? `(${g.year})` : ""}`;
 }
 
+/** 新链接和订阅的关系，给人看的 */
+const FOLLOW_RELATION_TEXT: Record<string, string> = {
+  "same-folder": "是同一个文件夹的新快照",
+  "same-files": "和订阅里的是同一批文件",
+  "same-sharer": "和上一条链接是同一个分享者",
+};
+
 function render(event: NotifyEvent): string {
   switch (event.type) {
     case "task-start":
@@ -124,7 +131,15 @@ function render(event: NotifyEvent): string {
     case "follow-added": {
       const shown = event.added.slice(0, 8).map(esc).join("、");
       const more = event.added.length > 8 ? ` 等 ${event.added.length} 个` : "";
-      return `📺 <b>追更：新增 ${event.added.length} 个</b>\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm`;
+      const from = event.link ? `\n来自新链接：${esc(event.link)}` : "";
+      return `📺 <b>追更：新增 ${event.added.length} 个</b>\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm${from}`;
+    }
+    case "follow-candidate": {
+      const shown = event.files.map(esc).join("、");
+      const more = event.total > event.files.length ? ` 等 ${event.total} 个` : "";
+      const why = FOLLOW_RELATION_TEXT[event.relation] ?? event.relation;
+      const from = event.source ? `（${esc(event.source)}）` : "";
+      return `🔎 <b>追更：找到一条像是新一期的链接</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${why}，有 ${event.total} 个没存过的：${shown}${more}\n要转存吗？只存没存过的，存到订阅原来的位置。`;
     }
     case "follow-failed":
       return `❌ <b>追更检查失败</b>\n${esc(event.name)}\n${esc(event.detail)}`;
@@ -211,6 +226,9 @@ export const OAUTH_APPROVE_ACTION = "oaa";
 export const OAUTH_DENY_ACTION = "oad";
 /** 追更通知里「搜替代资源」按钮：`fsr:<订阅 id>` */
 export const FOLLOW_SEARCH_ACTION = "fsr";
+/** 「找到一条像是新一期的链接」通知里的两个按钮：`fpa:<订阅 id>:<分享码>` 转存、`fpr:<订阅 id>:<分享码>` 不是这个 */
+export const FOLLOW_ACCEPT_ACTION = "fpa";
+export const FOLLOW_REJECT_ACTION = "fpr";
 
 const SCOPE_TEXT: Record<string, string> = { read: "查看", run: "运行", write: "改网盘", danger: "危险操作" };
 
@@ -321,6 +339,21 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
           return true;
         }
         break;
+      }
+      case "follow-candidate": {
+        if (!prefs.follow) return false;
+        text = render(event);
+        if (!text) break;
+        const data = `${event.id}:${event.code}`;
+        // 回调数据最多 64 字节：订阅 id（uuid）加分享码放得下；放不下的只发文字，让人去追更页点
+        if (data.length + 4 > 64) break;
+        await buttonSender(telegram.chatId, text, [
+          [
+            { text: `✅ 转存这 ${event.total} 个`, callback_data: `${FOLLOW_ACCEPT_ACTION}:${data}` },
+            { text: "不是这个", callback_data: `${FOLLOW_REJECT_ACTION}:${data}` },
+          ],
+        ]);
+        return true;
       }
       case "follow-failed":
         if (!prefs.follow) return false;

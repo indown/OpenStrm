@@ -70,6 +70,14 @@ export type {
   ShareFollowRun,
   ShareFollowStatus,
   ShareFollowSummary,
+  ShareFollowFind,
+  ShareFollowLink,
+  ShareFollowExamined,
+  ShareFollowPending,
+  FollowLinkRelation,
+  FollowLinkVia,
+  FollowRelinkItem,
+  FollowRelinkPreview,
 } from "./follow.js";
 export type {
   OrganizeAction,

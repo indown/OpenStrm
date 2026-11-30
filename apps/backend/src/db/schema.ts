@@ -359,6 +359,18 @@ export const shareFollows = sqliteTable(
     recent: text("recent").notNull().default("[]"),
     /** 整理结果（JSON，ShareFollowOrganized[]）：新文件交给整理时照着用 */
     organized: text("organized").notNull().default("[]"),
+    /** 上一条链接的分享者 id（115）；空 = 还没拿到，`-` = 问过原链接、它已经没了 */
+    sharerId: text("sharer_id").notNull().default(""),
+    /** 按片名找新链接的关键词；空着自动取 */
+    keyword: text("keyword").notNull().default(""),
+    /** 找新链接：off / auto / ask。老订阅升级后是 off（开了会开始按片名搜并自动转存，要用户自己打开） */
+    find: text("find").notNull().default("off"),
+    /** 用过的链接（JSON，ShareFollowLink[]，新的在前） */
+    links: text("links").notNull().default("[]"),
+    /** 找的时候看过没用上的分享码（JSON，ShareFollowExamined[]，新的在前） */
+    examined: text("examined").notNull().default("[]"),
+    /** 等人点头的候选（JSON，ShareFollowPending[]） */
+    pending: text("pending").notNull().default("[]"),
     createdAt: integer("created_at").notNull().default(sql`(unixepoch())`),
     updatedAt: integer("updated_at").notNull().default(sql`(unixepoch())`),
   },

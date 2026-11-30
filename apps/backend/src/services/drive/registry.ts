@@ -51,6 +51,10 @@ function observeShare(share: ShareProvider, obs: ShareObserver): ShareProvider {
     }
   };
   return {
+    // 能力标记原样透出去（现读：别在包装的那一刻定死）。漏了的话追更会把 115 的订阅当成会自己更新的
+    get frozen() {
+      return share.frozen === true;
+    },
     parseLink: (text) => share.parseLink(text),
     open: (ref, signal) => watch(ref, "", () => share.open(ref, signal), false),
     info: (s, signal) => watch(s.ref, "", () => share.info(s, signal)),

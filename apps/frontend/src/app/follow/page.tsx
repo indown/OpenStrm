@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Loader2, Pause, Pencil, Play, RefreshCw, Rss, Telescope, Trash2 } from "lucide-react";
+import { Link2, Loader2, Pause, Pencil, Play, RefreshCw, Rss, Telescope, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -39,7 +39,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import type { ShareFollowRun, ShareFollowSummary } from "@openstrm/shared";
+import type { ShareFollowFind, ShareFollowPending, ShareFollowRun, ShareFollowSummary } from "@openstrm/shared";
+import { FollowRelinkDialog } from "@/components/FollowRelinkDialog";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { EmptyState } from "@/components/empty-state";
@@ -47,11 +48,27 @@ import { TableSkeleton } from "@/components/loading";
 import { api, type FollowListResponse } from "@/lib/api";
 import { usePolling } from "@/hooks/use-polling";
 import { apiErrorMessage } from "@/lib/axios";
-import { FOLLOW_INTERVALS, intervalLabel, organizedLabel, organizedParts, scopeLabel } from "@/lib/follow";
+import {
+  DUE_SOON_MS,
+  FIND_OPTIONS,
+  FOLLOW_INTERVALS,
+  RELATION_META,
+  VIA_LABEL,
+  checkOutcome,
+  dueSoon,
+  intervalLabel,
+  linkModeOf,
+  msUntilDue,
+  organizedLabel,
+  organizedParts,
+  scopeLabel,
+} from "@/lib/follow";
 import { keywordFromName, searchHref } from "@/lib/resource";
 
 /** 有订阅正在检查时的刷新间隔 */
 const POLL_INTERVAL_MS = 5000;
+/** setTimeout 最长能定这么久（32 位有符号毫秒，约 24.8 天），再长会立刻响 */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function fmtTime(ms: number | null): string {
   if (!ms) return "-";
@@ -69,7 +86,7 @@ function relativePast(ms: number | null): string {
 
 function relativeFuture(ms: number): string {
   const d = Math.floor((ms - Date.now()) / 1000);
-  if (d <= 30) return "即将";
+  if (d * 1000 <= DUE_SOON_MS) return "即将";
   if (d < 3600) return `${Math.max(1, Math.round(d / 60))} 分钟后`;
   if (d < 86400) return `${Math.round(d / 3600)} 小时后`;
   return `${Math.round(d / 86400)} 天后`;
@@ -95,6 +112,7 @@ export default function FollowPage() {
   const [taskPaths, setTaskPaths] = useState<Record<string, string> | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [editTarget, setEditTarget] = useState<ShareFollowSummary | null>(null);
+  const [relinkTarget, setRelinkTarget] = useState<ShareFollowSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ShareFollowSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   // 刷新和「立即检查」的响应可能交错，慢的旧列表不能盖掉新的
@@ -132,11 +150,30 @@ export default function FollowPage() {
     void load();
   }, [load]);
 
-  // 有订阅在检查时每 5 秒刷一次；页面切到后台不刷
-  const active = useMemo(
-    () => Boolean(data?.follows.some((f) => f.status === "checking") || (data?.watcher.checking.length ?? 0) > 0),
-    [data],
-  );
+  // 「到点」是时间走出来的，列表数据不会跟着变：给最近一条开着的订阅到点的那一刻定个闹钟，响了再算一次要不要盯。
+  // 不定的话，打开时离到点还远的页面一直不知道后台已经查过了。alarm 记的是闹钟响的时刻（没响过是 0）
+  const [alarm, setAlarm] = useState(0);
+  useEffect(() => {
+    if (!data?.watcher.running) return;
+    const wait = msUntilDue(data.follows, Date.now());
+    if (wait === null || wait === 0) return;
+    const delay = Math.min(wait, MAX_TIMER_MS);
+    const at = Date.now() + delay;
+    const timer = setTimeout(() => setAlarm(at), delay);
+    return () => clearTimeout(timer);
+  }, [data, alarm]);
+
+  // 有订阅在检查、或者到点了后台循环马上要查（行上写着「下次 即将」）时每 5 秒刷一次；页面切到后台不刷。
+  // 到点的也盯着：不然查到的新增、找到的候选要手动刷新才看得到。循环没在跑就没人查，不盯
+  const active = useMemo(() => {
+    // 闹钟和 Date.now() 不是同一只钟，早响一两毫秒也算到点了
+    const now = Math.max(Date.now(), alarm);
+    return Boolean(
+      data?.follows.some((f) => f.status === "checking") ||
+        (data?.watcher.checking.length ?? 0) > 0 ||
+        (data?.watcher.running && data.follows.some((f) => dueSoon(f, now))),
+    );
+  }, [data, alarm]);
   usePolling(() => load(true), POLL_INTERVAL_MS, { enabled: active });
 
   const mergeFollow = (next: ShareFollowSummary) =>
@@ -161,15 +198,8 @@ export default function FollowPage() {
       try {
         const r = await api.follow.check(f.id);
         mergeFollow(r.follow);
-        if (r.run?.added.length) {
-          toast.success(`「${f.name}」新增 ${r.run.added.length} 个，生成 ${r.run.generated} 个 strm`);
-        } else if (r.run?.error) {
-          toast.error(`「${f.name}」检查出错：${r.run.error}`);
-        } else if (r.run?.skipped.length) {
-          toast.info(`「${f.name}」有 ${r.run.skipped.length} 项变化被跳过，详情见最近动态`);
-        } else {
-          toast.info(`「${f.name}」没有新增`);
-        }
+        const said = checkOutcome(f, r.follow, r.run);
+        toast[said.tone](said.text);
       } catch (err) {
         toast.error(apiErrorMessage(err, "检查失败"));
         void load(true);
@@ -183,6 +213,23 @@ export default function FollowPage() {
         toast.success(f.enabled ? `已暂停「${f.name}」` : `已继续「${f.name}」，稍后就会检查一次`);
       } catch (err) {
         toast.error(apiErrorMessage(err, "操作失败"));
+      }
+    });
+
+  /** 按片名找到、等人点头的候选：转存（照它续上）或者不是这个（不再提） */
+  const doPending = (f: ShareFollowSummary, code: string, action: "accept" | "reject") =>
+    withBusy(f.id, async () => {
+      try {
+        const r = await api.follow.resolvePending(f.id, code, action);
+        mergeFollow(r.follow);
+        const run = r.preview?.run;
+        if (action === "reject") toast.info("好，这条链接不再提了");
+        else if (run?.error) toast.error(`「${f.name}」有条目没转存成：${run.error}`);
+        else if (run?.added.length) toast.success(`「${f.name}」续上 ${run.added.length} 个，生成 ${run.generated} 个 strm`);
+        else toast.info(`「${f.name}」这条链接里没有没存过的集`);
+      } catch (err) {
+        toast.error(apiErrorMessage(err, "操作失败"));
+        void load(true);
       }
     });
 
@@ -205,13 +252,17 @@ export default function FollowPage() {
   const activeCount = follows.filter((f) => f.enabled).length;
 
   /** 表格行和手机卡片吃同一份 props，操作走同一套处理函数 */
+  const searchConfigured = data?.searchConfigured === true;
   const itemProps = (f: ShareFollowSummary): FollowItemProps => ({
     follow: f,
     originPath: taskPaths ? (taskPaths[f.taskId] ?? null) : undefined,
     busy: busyIds.has(f.id),
+    searchConfigured,
     onCheck: () => void doCheck(f),
     onToggle: () => void doToggle(f),
     onEdit: () => setEditTarget(f),
+    onRelink: () => setRelinkTarget(f),
+    onPending: (code, action) => void doPending(f, code, action),
     onDelete: () => setDeleteTarget(f),
   });
 
@@ -279,7 +330,7 @@ export default function FollowPage() {
                   <TableHead className="w-36">检查</TableHead>
                   <TableHead className="min-w-[160px]">最近动态</TableHead>
                   <TableHead className="w-24">状态</TableHead>
-                  <TableHead className="w-36 text-right">操作</TableHead>
+                  <TableHead className="w-44 text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -294,12 +345,15 @@ export default function FollowPage() {
 
       <EditFollowDialog
         target={editTarget}
+        searchConfigured={searchConfigured}
         onOpenChange={(open) => !open && setEditTarget(null)}
         onSaved={(next) => {
           mergeFollow(next);
           setEditTarget(null);
         }}
       />
+
+      <FollowRelinkDialog follow={relinkTarget} via="manual" onOpenChange={(open) => !open && setRelinkTarget(null)} onDone={mergeFollow} />
 
       <AlertDialog open={deleteTarget != null} onOpenChange={(o) => !o && setDeleteTarget(null)}>
         <AlertDialogContent>
@@ -332,14 +386,19 @@ type FollowItemProps = {
   /** undefined = 任务列表还没拿到；null = 任务已删除 */
   originPath: string | null | undefined;
   busy: boolean;
+  /** 配了资源搜索：分享不会更新的订阅才可能自己按片名找新链接 */
+  searchConfigured: boolean;
   onCheck: () => void;
   onToggle: () => void;
   onEdit: () => void;
+  /** 换链接（只有分享不会更新的订阅有） */
+  onRelink: () => void;
+  onPending: (code: string, action: "accept" | "reject") => void;
   onDelete: () => void;
 };
 
 /** 表格行和手机卡片都要算的展示字段 */
-function followView(f: ShareFollowSummary, originPath: string | null | undefined) {
+function followView(f: ShareFollowSummary, originPath: string | null | undefined, searchConfigured: boolean) {
   const target =
     originPath === undefined
       ? "…"
@@ -350,7 +409,74 @@ function followView(f: ShareFollowSummary, originPath: string | null | undefined
     target,
     last: f.recent[0] as ShareFollowRun | undefined,
     checking: f.status === "checking",
+    /** 分享不会更新的订阅靠什么拿新集；会自己更新的是 null */
+    mode: linkModeOf(f, searchConfigured),
   };
+}
+
+/** 「检查」那一栏：会自己更新的订阅写检查间隔；分享不会更新的写它在等新链接还是自己在找 */
+function CheckInfo({ follow: f, mode, checking }: { follow: ShareFollowSummary; mode: ReturnType<typeof linkModeOf>; checking: boolean }) {
+  const timing = (
+    <>
+      <div title={`上次：${fmtTime(f.lastCheckedAt)}`}>上次 {relativePast(f.lastCheckedAt)}</div>
+      {f.enabled && !checking && <div title={fmtTime(f.nextCheckAt)}>下次 {relativeFuture(f.nextCheckAt)}</div>}
+    </>
+  );
+  if (!mode) {
+    return (
+      <>
+        <div>{intervalLabel(f.intervalMinutes)}</div>
+        {timing}
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="whitespace-normal" title={mode.hint}>
+        {mode.label}
+      </div>
+      {mode.searching && (
+        <>
+          <div>{intervalLabel(f.intervalMinutes)}</div>
+          {timing}
+        </>
+      )}
+    </>
+  );
+}
+
+/** 按片名找到、等人点头的候选（订阅设的是「找到先问」）：标题、凭什么、几个没存过的，转存或者不是这个 */
+function PendingCandidates({
+  follow: f,
+  busy,
+  onPending,
+}: {
+  follow: ShareFollowSummary;
+  busy: boolean;
+  onPending: (code: string, action: "accept" | "reject") => void;
+}) {
+  if (f.pending.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-2">
+      {f.pending.map((p: ShareFollowPending) => (
+        <li key={p.code} className="rounded-md border border-brand/20 bg-brand/5 p-2 text-xs">
+          <div className="break-all font-medium">找到一条像是新一期的链接</div>
+          <div className="break-all text-muted-foreground" title={p.files.join("\n")}>
+            {p.title || p.code}
+            {p.source ? `（${p.source}）` : ""} · {RELATION_META[p.relation].label} · {p.total} 个没存过的
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <Button size="sm" className="h-7" onClick={() => onPending(p.code, "accept")} disabled={busy}>
+              转存这 {p.total} 个
+            </Button>
+            <Button size="sm" variant="outline" className="h-7" onClick={() => onPending(p.code, "reject")} disabled={busy}>
+              不是这个
+            </Button>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** 分享失效、长期没更新而停掉的订阅：给个按订阅名去资源搜索的入口，找一个还在更的分享 */
@@ -423,21 +549,34 @@ function FollowRecent({ last }: { last: ShareFollowRun | undefined }) {
 function FollowActions({
   follow: f,
   busy,
+  searchConfigured,
   onCheck,
   onToggle,
   onEdit,
+  onRelink,
   onDelete,
   variant,
 }: FollowItemProps & { variant: "row" | "card" }) {
   const checking = f.status === "checking";
   const checkIcon = busy || checking ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />;
   const toggleIcon = f.enabled ? <Pause className="size-4" /> : <Play className="size-4" />;
+  // 分享不会更新的订阅：重列旧链接没有意义，「检查」只在它会自己按片名找新链接时才有；换链接一直在
+  const mode = linkModeOf(f, searchConfigured);
+  const canCheck = !mode || mode.searching;
+  const checkTitle = mode ? "立即找一次新链接" : "立即检查";
   if (variant === "row") {
     return (
       <div className="flex justify-end gap-0.5">
-        <Button variant="ghost" size="icon" className="size-8" title="立即检查" onClick={onCheck} disabled={busy || checking}>
-          {checkIcon}
-        </Button>
+        {mode && (
+          <Button variant="ghost" size="icon" className="size-8" title="换链接：贴一条新的分享链接，只转存没存过的集" onClick={onRelink} disabled={busy || checking}>
+            <Link2 className="size-4" />
+          </Button>
+        )}
+        {canCheck && (
+          <Button variant="ghost" size="icon" className="size-8" title={checkTitle} onClick={onCheck} disabled={busy || checking}>
+            {checkIcon}
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon"
@@ -466,10 +605,18 @@ function FollowActions({
   }
   return (
     <>
-      <Button variant="outline" size="sm" className="h-9 flex-1" onClick={onCheck} disabled={busy || checking}>
-        {checkIcon}
-        检查
-      </Button>
+      {mode && (
+        <Button variant="outline" size="sm" className="h-9 flex-1" onClick={onRelink} disabled={busy || checking}>
+          <Link2 className="size-4" />
+          换链接
+        </Button>
+      )}
+      {canCheck && (
+        <Button variant="outline" size="sm" className="h-9 flex-1" onClick={onCheck} disabled={busy || checking}>
+          {checkIcon}
+          {mode ? "找一次" : "检查"}
+        </Button>
+      )}
       <Button variant="outline" size="sm" className="h-9 flex-1" onClick={onToggle} disabled={busy || checking}>
         {toggleIcon}
         {f.enabled ? "暂停" : "继续"}
@@ -494,7 +641,7 @@ function FollowActions({
 
 function FollowRow(props: FollowItemProps) {
   const { follow: f, originPath } = props;
-  const { meta, scope, target, last, checking } = followView(f, originPath);
+  const { meta, scope, target, last, checking, mode } = followView(f, originPath, props.searchConfigured);
   return (
     <TableRow>
       <TableCell className="min-w-[180px]">
@@ -509,19 +656,20 @@ function FollowRow(props: FollowItemProps) {
         <OrganizedLine follow={f} />
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-        <div>{intervalLabel(f.intervalMinutes)}</div>
-        <div title={`上次：${fmtTime(f.lastCheckedAt)}`}>上次 {relativePast(f.lastCheckedAt)}</div>
-        {f.enabled && !checking && <div title={fmtTime(f.nextCheckAt)}>下次 {relativeFuture(f.nextCheckAt)}</div>}
+        <CheckInfo follow={f} mode={mode} checking={checking} />
       </TableCell>
-      <TableCell>
+      {/* 单元格默认不换行：这一栏的文件名、候选都可能很长，自己换行、限个宽度，别把整张表撑到要横向滚动 */}
+      <TableCell className="max-w-sm whitespace-normal">
         <FollowRecent last={last} />
+        <PendingCandidates follow={f} busy={props.busy} onPending={props.onPending} />
       </TableCell>
       <TableCell>
         <StatusBadge tone={meta.tone} pulse={meta.pulse}>
           {meta.label}
         </StatusBadge>
+        {/* 单元格默认不换行：这句话可能有几十个字，自己换行、限个宽度，别把旁边的「最近动态」挤窄 */}
         {f.lastError && f.status !== "checking" && (
-          <div className="mt-1 break-all text-xs text-muted-foreground" title={f.lastError}>
+          <div className="mt-1 max-w-48 whitespace-normal break-all text-xs text-muted-foreground" title={f.lastError}>
             {f.lastError.length > 60 ? `${f.lastError.slice(0, 60)}…` : f.lastError}
           </div>
         )}
@@ -537,7 +685,7 @@ function FollowRow(props: FollowItemProps) {
 /** 手机上的一条订阅：状态在右上角，检查节奏和最近动态在中间，底部一排大按钮 */
 function FollowCard(props: FollowItemProps) {
   const { follow: f, originPath } = props;
-  const { meta, scope, target, last, checking } = followView(f, originPath);
+  const { meta, scope, target, last, checking, mode } = followView(f, originPath, props.searchConfigured);
   return (
     <div className="rounded-xl border bg-card p-4">
       <div className="flex items-start justify-between gap-3">
@@ -555,15 +703,29 @@ function FollowCard(props: FollowItemProps) {
         </StatusBadge>
       </div>
       <div className="mt-3 space-y-1 text-xs text-muted-foreground">
-        <div>
-          {intervalLabel(f.intervalMinutes)} · 上次 {relativePast(f.lastCheckedAt)}
-          {f.enabled && !checking && ` · 下次 ${relativeFuture(f.nextCheckAt)}`}
-        </div>
+        {mode && (
+          <div title={mode.hint}>
+            {mode.label}
+            {/* 手机上没有悬停：等新链接的把怎么办直接写出来 */}
+            {mode.note && <span className="block">{mode.note}</span>}
+          </div>
+        )}
+        {(!mode || mode.searching) && (
+          <div>
+            {intervalLabel(f.intervalMinutes)} · 上次 {relativePast(f.lastCheckedAt)}
+            {f.enabled && !checking && ` · 下次 ${relativeFuture(f.nextCheckAt)}`}
+          </div>
+        )}
         <FollowRecent last={last} />
-        {f.lastError && f.status !== "checking" && <div className="break-all text-destructive">{f.lastError}</div>}
+        <PendingCandidates follow={f} busy={props.busy} onPending={props.onPending} />
+        {/* 出错、分享失效的才用红色；状态正常时这里是一句说明（等确认的攒满了先不找、名字里拿不出片名） */}
+        {f.lastError && f.status !== "checking" && (
+          <div className={`break-all ${f.status === "error" || f.status === "expired" ? "text-destructive" : "text-muted-foreground"}`}>{f.lastError}</div>
+        )}
         <AltSearchLink follow={f} />
       </div>
-      <div className="mt-3 flex items-center gap-2 border-t pt-3">
+      {/* 分享不会更新的订阅多出「换链接」「找一次」，一行放不下就折到下一行 */}
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
         <FollowActions {...props} variant="card" />
       </div>
     </div>
@@ -572,16 +734,20 @@ function FollowCard(props: FollowItemProps) {
 
 function EditFollowDialog({
   target,
+  searchConfigured,
   onOpenChange,
   onSaved,
 }: {
   target: ShareFollowSummary | null;
+  searchConfigured: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: (next: ShareFollowSummary) => void;
 }) {
   const [name, setName] = useState("");
   const [interval, setIntervalMin] = useState("360");
   const [clearOrganized, setClearOrganized] = useState(false);
+  const [find, setFind] = useState<ShareFollowFind>("off");
+  const [keyword, setKeyword] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -589,6 +755,8 @@ function EditFollowDialog({
     setName(target.name);
     setIntervalMin(String(target.intervalMinutes));
     setClearOrganized(false);
+    setFind(target.find);
+    setKeyword(target.keyword);
   }, [target]);
 
   const save = async () => {
@@ -600,6 +768,8 @@ function EditFollowDialog({
           name: name.trim() || target.name,
           intervalMinutes: Number(interval),
           ...(clearOrganized ? { clearOrganized: true } : {}),
+          // 找新链接只对分享不会更新的订阅有意义：别的订阅不带这两项
+          ...(target.frozen ? { find, keyword: keyword.trim() } : {}),
         }),
       );
       toast.success("已保存");
@@ -625,8 +795,46 @@ function EditFollowDialog({
             <label className="text-sm font-medium">名称</label>
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="订阅名称" />
           </div>
+          {target?.frozen && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">找新链接</label>
+              <p className="text-xs text-muted-foreground">
+                这个网盘的分享建好后不会更新，新集在新的分享链接里。可以让它定时按片名去资源搜索里找：同一个文件夹、同一批文件、同一个分享者发的才算，只转存没存过的集。
+              </p>
+              <Select value={find} onValueChange={(v) => v && setFind(v as ShareFollowFind)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {FIND_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {find !== "off" && !searchConfigured && (
+                <p className="text-xs text-warning">
+                  还没配资源搜索，开着也不会找：到
+                  <Link href="/settings#pansou" className="underline">
+                    设置页「资源搜索」
+                  </Link>
+                  填上地址。
+                </p>
+              )}
+              {find !== "off" && (
+                <Input
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder={keywordFromName(target.name) ? `搜索关键词，空着用「${keywordFromName(target.name)}」` : "搜索关键词（片名）"}
+                  maxLength={100}
+                  aria-label="搜索关键词"
+                />
+              )}
+            </div>
+          )}
           <div className="space-y-2">
-            <label className="text-sm font-medium">检查间隔</label>
+            <label className="text-sm font-medium">{target?.frozen ? "多久找一次" : "检查间隔"}</label>
             <Select value={interval} onValueChange={setIntervalMin}>
               <SelectTrigger className="w-full">
                 <SelectValue />
@@ -640,6 +848,20 @@ function EditFollowDialog({
               </SelectContent>
             </Select>
           </div>
+          {target?.frozen && target.links.length > 0 && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">用过的链接</label>
+              <ul className="max-h-32 space-y-0.5 overflow-y-auto text-xs text-muted-foreground">
+                {target.links.map((l) => (
+                  <li key={l.code} className="break-all">
+                    {fmtTime(l.at)} · {VIA_LABEL[l.via]}
+                    {l.relation !== "origin" ? ` · +${l.added}` : ""} · {l.title || l.code}
+                  </li>
+                ))}
+              </ul>
+              {target.examinedCount > 0 && <p className="text-xs text-muted-foreground">找的时候看过、没用上的链接：{target.examinedCount} 条（不会再看）</p>}
+            </div>
+          )}
           {target && target.organized.length > 0 && (
             <div className="space-y-2">
               <label className="text-sm font-medium">整理沿用</label>

@@ -17,9 +17,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { File, ChevronRight, FolderOpen, Download, ChevronLeft, BookmarkPlus } from "lucide-react";
+import { File, ChevronRight, FolderOpen, Download, ChevronLeft, BookmarkPlus, Rss } from "lucide-react";
 import { toast } from "sonner";
-import { api, type ShareEntry, type ShareInfo, type ShareReceiveItem } from "@/lib/api";
+import { api, type ShareContinues, type ShareEntry, type ShareInfo, type ShareReceiveItem } from "@/lib/api";
+import { RELATION_META } from "@/lib/follow";
+import { FollowRelinkDialog } from "@/components/FollowRelinkDialog";
 import { SHARE_PAGE_SIZE } from "@/hooks/use-share-detail";
 import { apiErrorMessage } from "@/lib/axios";
 import { notifyFollowResult, notifySaveToTaskResult } from "@/lib/save-result";
@@ -48,6 +50,8 @@ interface ShareDetailDialogProps {
   loading?: boolean;
   startCid?: string | number;
   startCrumbs?: BreadcrumbItem[];
+  /** 这个分享是这几条追更订阅的新一期：顶上给「续到这条追更」 */
+  continues?: ShareContinues;
 }
 
 function formatSize(bytes?: number): string {
@@ -69,8 +73,15 @@ export function ShareDetailDialog({
   loading: initialLoading = false,
   startCid,
   startCrumbs,
+  continues,
 }: ShareDetailDialogProps) {
   const router = useRouter();
+  /** 点了「续到这条追更」的那条订阅；续完的不再提 */
+  const [relinkTarget, setRelinkTarget] = useState<{ id: string; name: string } | null>(null);
+  const [relinked, setRelinked] = useState<string[]>([]);
+  // 换了一个分享：上一个分享里续过谁不相干
+  useEffect(() => setRelinked([]), [shareLink]);
+  const continuing = (continues ?? []).filter((c) => !relinked.includes(c.id));
   const [breadcrumb, setBreadcrumb] = useState<BreadcrumbItem[]>([{ id: "0", name: "根目录" }]);
   const [currentList, setCurrentList] = useState<ShareEntry[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -397,6 +408,24 @@ export function ShareDetailDialog({
             )}
           </div>
         </DialogHeader>
+        {/* 这个分享是某条追更的新一期：续上只转存没存过的集、存到订阅原来的位置 */}
+        {continuing.map((c) => (
+          <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-brand/20 bg-brand/5 px-3 py-2 text-sm">
+            <div className="flex min-w-0 items-center gap-2">
+              <Rss className="size-4 shrink-0 text-brand" />
+              <span className="min-w-0 break-all">
+                这是追更「{c.name}」的新一期
+                <span className="text-xs text-muted-foreground">
+                  （{RELATION_META[c.relation].label}
+                  {c.target ? `，存到 ${c.target}` : ""}）
+                </span>
+              </span>
+            </div>
+            <Button size="sm" className="h-8 shrink-0" onClick={() => setRelinkTarget({ id: c.id, name: c.name })}>
+              续到这条追更
+            </Button>
+          </div>
+        ))}
         {/* 面包屑 */}
         <div className="flex items-center gap-1 text-sm text-muted-foreground flex-wrap">
           {breadcrumb.map((item, index) => {
@@ -523,6 +552,13 @@ export function ShareDetailDialog({
         selectedCount={selectedItems.size}
         followHint={followHint}
         kind={shareInfo?.kind}
+      />
+      <FollowRelinkDialog
+        follow={relinkTarget}
+        initialLink={shareLink.trim()}
+        via="share"
+        onOpenChange={(o) => !o && setRelinkTarget(null)}
+        onDone={(f) => setRelinked((prev) => [...prev, f.id])}
       />
     </Dialog>
   );

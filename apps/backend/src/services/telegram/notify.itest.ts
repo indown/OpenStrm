@@ -141,6 +141,32 @@ test("启动失败带着网盘自己认出的账号问题：夸克的 require lo
   assert.equal(await notify({ type: "task-start-failed", task: quarkTask, reason: "读取夸克网盘目录失败：夸克 /file/sort 失败：require login [guest]", trigger: "cron", issue: "cookie" }), false, "同一账号同一原因一小时只发一次");
 });
 
+test("追更找到一条像是新一期的链接（找到先问）：带「转存」「不是这个」两个按钮；从新链接续上的通知多一行来自哪条链接", async () => {
+  const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
+  setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));
+  try {
+    const id = "0b9d3c1e-7a52-4f0e-9c1d-2f6a8b4e5d10";
+    assert.equal(
+      await notify({ type: "follow-candidate", id, name: "凡人修仙传", code: "swhsc313zrk", title: "凡人修仙传 <更新至125集>", relation: "same-sharer", total: 3, files: ["E125.mkv", "E125.nfo"], source: "chan" }),
+      true,
+    );
+    assert.equal(withButtons.length, 1);
+    assert.match(withButtons[0].text, /找到一条像是新一期的链接<\/b>\n凡人修仙传\n凡人修仙传 &lt;更新至125集&gt;（chan）\n和上一条链接是同一个分享者，有 3 个没存过的：E125\.mkv、E125\.nfo 等 3 个/);
+    assert.deepEqual(withButtons[0].buttons, [
+      [
+        { text: "✅ 转存这 3 个", callback_data: `fpa:${id}:swhsc313zrk` },
+        { text: "不是这个", callback_data: `fpr:${id}:swhsc313zrk` },
+      ],
+    ]);
+    assert.ok(withButtons[0].buttons[0].every((b) => b.callback_data.length <= 64), "回调数据不超过 64 字节");
+
+    assert.equal(await notify({ type: "follow-added", name: "凡人修仙传", added: ["E125.mkv"], generated: 1, target: "tv/凡人修仙传", link: "凡人修仙传 EP125.mkv" }), true);
+    assert.match(sent.at(-1)!.text, /已生成 1 个 strm\n来自新链接：凡人修仙传 EP125\.mkv/);
+  } finally {
+    setButtonSender(null);
+  }
+});
+
 test("追更失效 / 停更：配了资源搜索就带「搜替代资源」按钮，没配就是普通通知", async () => {
   const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
   setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));

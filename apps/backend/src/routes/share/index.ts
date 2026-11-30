@@ -7,7 +7,7 @@ import { parse } from "../../lib/validate.js";
 import { driveErrorToHttp } from "../../services/drive/errors.js";
 import { isSafeItemName } from "../../services/strm/share-strm.js";
 import { assertSameKind, providerForTask, shareForLink } from "../../services/drive/registry.js";
-import { createFollowAfterSave } from "../../services/follow/service.js";
+import { continuedFollows, createFollowAfterSave } from "../../services/follow/service.js";
 import { scopeFromSelection } from "../../services/follow/diff.js";
 import { saveSelectionToTask } from "../../services/share/receive.js";
 import { normalizeSubPath } from "../../services/strm/naming.js";
@@ -89,7 +89,9 @@ export default async function (fastify: FastifyInstance) {
         case "list": {
           const session = await share.open(ref);
           const page = await share.list(session, body.dirId || "0", body.cursor, { limit: body.limit });
-          return { ...base, ...page };
+          // 根目录的第一页顺手看一眼：这个分享是不是哪条追更的新一期（只有分享不再变的网盘才看，不多打请求）
+          const continues = !body.cursor && (body.dirId || "0") === "0" ? continuedFollows(provider, ref, page) : [];
+          return { ...base, ...page, ...(continues.length ? { continues } : {}) };
         }
         case "download_url": {
           if (!body.fileId) throw new HttpError(400, "fileId is required");

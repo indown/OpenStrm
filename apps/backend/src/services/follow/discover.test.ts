@@ -1,0 +1,73 @@
+/**
+ * 按片名找新链接：从搜索结果里挑哪几条去看（discover.ts）。
+ *
+ *   CONFIG_DIR=... DATA_DIR=... pnpm test:file src/services/follow/discover.test.ts
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ResourceHit } from "@openstrm/shared";
+import { pickCandidates, type PickInput } from "./discover.js";
+
+const hit = (code: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
+  key: `115:${code}`,
+  kind: "115",
+  panType: "115",
+  panLabel: "115",
+  url: `https://115.com/s/${code}?password=8023`,
+  password: "8023",
+  title: `凡人修仙传 ${code}`,
+  source: { type: "tg", name: "chan" },
+  action: "share",
+  ...over,
+});
+
+const base = (over: Partial<PickInput>): PickInput => ({ hits: [], kind: "115", seen: new Set(), lastCode: "swhsc313zrk", topSeason: 1, maxEpisode: 124, limit: 5, ...over });
+const codes = (input: Partial<PickInput>) => pickCandidates(base(input)).map((c) => c.code);
+
+test("只要这一家网盘的分享；用过的、看过的不再看；同一个码只算一次", () => {
+  const hits = [
+    hit("swaaaaa3zrk"),
+    hit("swbbbbb3fbu"),
+    hit("swaaaaa3zrk"),
+    { ...hit("qqq"), key: "quark:qqq", kind: "quark" as const },
+    { ...hit("mmm"), key: "magnet:mmm", kind: "magnet" as const },
+  ];
+  assert.deepEqual(codes({ hits }), ["swaaaaa3zrk", "swbbbbb3fbu"]);
+  assert.deepEqual(codes({ hits, seen: new Set(["swaaaaa3zrk"]) }), ["swbbbbb3fbu"]);
+});
+
+test("先后：分享码后 4 位和上一条链接相同的在前，其余按发布时间从新到旧，没有日期的最后；每轮只看前几条", () => {
+  const hits = [
+    hit("swold003fbu", { publishedAt: "2026-11-01T00:00:00Z" }),
+    hit("swnodat3w30"),
+    hit("swnew003fbu", { publishedAt: "2026-11-20T00:00:00Z" }),
+    hit("swsame03zrk", { publishedAt: "2026-10-01T00:00:00Z" }),
+    hit("swsame13zrk", { publishedAt: "2026-11-10T00:00:00Z" }),
+  ];
+  assert.deepEqual(codes({ hits }), ["swsame13zrk", "swsame03zrk", "swnew003fbu", "swold003fbu", "swnodat3w30"]);
+  assert.deepEqual(codes({ hits, limit: 2 }), ["swsame13zrk", "swsame03zrk"]);
+  assert.deepEqual(codes({ hits, lastCode: "" }), ["swnew003fbu", "swsame13zrk", "swold003fbu", "swsame03zrk", "swnodat3w30"], "不知道上一条是哪个码就只按时间");
+});
+
+test("标题自己说明没有新集的不看：写了集数、不超过见过的最大集数；没写集数的、更后面的季的留着", () => {
+  const hits = [
+    hit("sw112xx3zrk", { tags: ["4K", "更新至 112 集"] }),
+    hit("sw124xx3zrk", { tags: ["更新至 124 集"] }),
+    hit("sw125xx3zrk", { tags: ["更新至 125 集"] }),
+    hit("swfull03zrk", { tags: ["全 100 集", "完结"] }),
+    hit("swnone03zrk", { tags: ["4K"] }),
+    hit("sws2e033zrk", { tags: ["第 2 季", "更新至 3 集"] }),
+    hit("sws1e033zrk", { tags: ["第 1 季", "更新至 3 集"] }),
+    hit("swrange3zrk", { tags: ["1-130 集"] }),
+  ];
+  assert.deepEqual(codes({ hits, limit: 10 }).sort(), ["sw125xx3zrk", "swnone03zrk", "swrange3zrk", "sws2e033zrk"]);
+  // 订阅里一集都没认出来：标题上的集数没法比，都留着
+  assert.equal(codes({ hits, limit: 10, maxEpisode: 0, topSeason: null }).length, 8);
+  // 订阅里的集没写季：标题写了季的说不准，留着
+  assert.ok(codes({ hits, limit: 10, topSeason: null }).includes("sws1e033zrk"));
+});
+
+test("带出去的是链接、提取码、帖子标题、时间、频道", () => {
+  const [c] = pickCandidates(base({ hits: [hit("swaaaaa3zrk", { publishedAt: "2026-11-20T00:00:00Z", title: "凡人修仙传 更新至 125 集" })] }));
+  assert.deepEqual(c, { code: "swaaaaa3zrk", password: "8023", url: "https://115.com/s/swaaaaa3zrk?password=8023", title: "凡人修仙传 更新至 125 集", publishedAt: "2026-11-20T00:00:00Z", source: "chan" });
+});

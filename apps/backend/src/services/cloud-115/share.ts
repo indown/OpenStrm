@@ -164,7 +164,7 @@ export async function getShareDirList(
   receiveCode: string,
   cid: number | string,
   opts?: { limit?: number; offset?: number; userAgent?: string }
-): Promise<{ list: ShareAttr[]; count: number; title?: string }> {
+): Promise<{ list: ShareAttr[]; count: number; title?: string; ownerId?: string; createdAt?: number; forbidden?: string; expiresAt?: number }> {
   const limit = opts?.limit ?? 32;
   const offset = opts?.offset ?? 0;
   const resp = await shareSnap(
@@ -178,8 +178,55 @@ export async function getShareDirList(
   const rawCount = raw.count ?? raw.data?.count;
   const list = rawList.map((item) => normalizeShareAttr(item as Record<string, unknown>));
   const count = typeof rawCount === "number" ? rawCount : list.length;
-  const title = shareTitleOf((raw.data ?? raw) as Record<string, unknown>);
-  return { list, count, ...(title ? { title } : {}) };
+  const data = (raw.data ?? raw) as Record<string, unknown>;
+  const title = shareTitleOf(data);
+  const ownerId = shareOwnerOf(data);
+  const createdAt = shareCreatedAtOf(data);
+  const forbidden = shareForbiddenOf(data);
+  const expiresAt = shareExpiresAtOf(data);
+  return {
+    list,
+    count,
+    ...(title ? { title } : {}),
+    ...(ownerId ? { ownerId } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(forbidden ? { forbidden } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+}
+
+/** snap 响应里的分享者 id（userinfo.user_id）：每个列表响应都带，同一个人的几次分享一致 */
+export function shareOwnerOf(data: Record<string, unknown>): string | undefined {
+  const user = data.userinfo as Record<string, unknown> | undefined;
+  const id = user ? String(user.user_id ?? "").trim() : "";
+  return id && id !== "0" ? id : undefined;
+}
+
+/** snap 响应里分享的创建时间（shareinfo.create_time，秒）→ 毫秒 */
+export function shareCreatedAtOf(data: Record<string, unknown>): number | undefined {
+  const info = (data.shareinfo ?? data.share_info) as Record<string, unknown> | undefined;
+  const sec = info ? Number(info.create_time) : NaN;
+  return Number.isFinite(sec) && sec > 0 ? sec * 1000 : undefined;
+}
+
+/**
+ * snap 响应说这个分享「存不了了」的原话；能存的是 undefined。
+ * 过了有效期的分享 115 照样让列目录（state 还是 true），只是 share_state 变成 7、shareinfo.forbid_reason 写着「链接已过期」，
+ * 转存才回 errno 4100018（2026-11-29 真机：四条 15 天有效期的分享都是这样）。正常的 share_state 是 1、forbid_reason 是空串。
+ * 只认这两样；别的状态码没见过，不猜
+ */
+export function shareForbiddenOf(data: Record<string, unknown>): string | undefined {
+  const info = ((data.shareinfo ?? data.share_info) as Record<string, unknown> | undefined) ?? {};
+  const reason = String(info.forbid_reason ?? "").trim();
+  if (reason) return reason;
+  return Number(info.share_state ?? data.share_state) === 7 ? "链接已过期" : undefined;
+}
+
+/** snap 响应里分享的到期时间（shareinfo.expire_time，秒；长期有效是 -1）→ 毫秒；不限期的是 undefined */
+export function shareExpiresAtOf(data: Record<string, unknown>): number | undefined {
+  const info = (data.shareinfo ?? data.share_info) as Record<string, unknown> | undefined;
+  const sec = info ? Number(info.expire_time) : NaN;
+  return Number.isFinite(sec) && sec > 0 ? sec * 1000 : undefined;
 }
 
 /** snap 响应里的分享标题（shareinfo 里）；没有就 undefined，不拿分享码顶替 */

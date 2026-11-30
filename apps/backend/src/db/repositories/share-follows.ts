@@ -1,5 +1,16 @@
 import { and, asc, eq, getTableColumns, lte, notInArray, sql } from "drizzle-orm";
-import type { ShareFollow, ShareFollowEntry, ShareFollowOrganized, ShareFollowRun, ShareFollowStatus, ShareFollowSummary } from "@openstrm/shared";
+import type {
+  ShareFollow,
+  ShareFollowEntry,
+  ShareFollowExamined,
+  ShareFollowFind,
+  ShareFollowLink,
+  ShareFollowOrganized,
+  ShareFollowPending,
+  ShareFollowRun,
+  ShareFollowStatus,
+  ShareFollowSummary,
+} from "@openstrm/shared";
 import { db } from "../client.js";
 import { shareFollows } from "../schema.js";
 
@@ -17,6 +28,13 @@ const STATUSES: ShareFollowStatus[] = ["idle", "checking", "error", "expired", "
 
 function coerceStatus(v: string): ShareFollowStatus {
   return (STATUSES as string[]).includes(v) ? (v as ShareFollowStatus) : "idle";
+}
+
+const coerceFind = (v: string): ShareFollowFind => (v === "auto" || v === "ask" ? v : "off");
+
+function parseList<T>(raw: string): T[] {
+  const v = parseJson<unknown>(raw, []);
+  return Array.isArray(v) ? (v as T[]) : [];
 }
 
 function deserialize(row: Row): ShareFollow {
@@ -44,6 +62,12 @@ function deserialize(row: Row): ShareFollow {
     known: parseJson<ShareFollowEntry[]>(row.known, []),
     recent: parseJson<ShareFollowRun[]>(row.recent, []),
     organized: parseJson<ShareFollowOrganized[]>(row.organized, []),
+    sharerId: row.sharerId,
+    keyword: row.keyword,
+    find: coerceFind(row.find),
+    links: parseList<ShareFollowLink>(row.links),
+    examined: parseList<ShareFollowExamined>(row.examined),
+    pending: parseList<ShareFollowPending>(row.pending),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -73,38 +97,51 @@ function columns(f: ShareFollow) {
     known: JSON.stringify(f.known),
     recent: JSON.stringify(f.recent),
     organized: JSON.stringify(f.organized),
+    sharerId: f.sharerId,
+    keyword: f.keyword,
+    find: f.find,
+    links: JSON.stringify(f.links),
+    examined: JSON.stringify(f.examined),
+    pending: JSON.stringify(f.pending),
   };
 }
 
 export function toSummary(f: ShareFollow): ShareFollowSummary {
-  const { known, ...rest } = f;
-  return { ...rest, knownCount: known.length };
+  const { known, examined, ...rest } = f;
+  return { ...rest, knownCount: known.length, examinedCount: examined.length };
 }
 
 export function listShareFollows(): ShareFollow[] {
   return db.select().from(shareFollows).orderBy(asc(shareFollows.createdAt)).all().map(deserialize);
 }
 
-/** 列表页用：不把每条几百项的快照读出来再扔掉（known 这一列不选），条数让 SQLite 数 */
+/** 列表页用：不把每条几百项的快照、看过的分享码读出来再扔掉（这两列不选），条数让 SQLite 数 */
 export function listShareFollowSummaries(): ShareFollowSummary[] {
-  const { known, ...columns } = getTableColumns(shareFollows);
+  const { known, examined, ...columns } = getTableColumns(shareFollows);
   const rows = db
-    .select({ ...columns, knownCount: sql<number>`json_array_length(${known})` })
+    .select({ ...columns, knownCount: sql<number>`json_array_length(${known})`, examinedCount: sql<number>`json_array_length(${examined})` })
     .from(shareFollows)
     .orderBy(asc(shareFollows.createdAt))
     .all();
-  return rows.map(({ knownCount, ...row }) => {
-    const { known: _known, ...rest } = deserialize({ ...row, known: "[]" });
-    return { ...rest, knownCount: Number(knownCount) || 0 };
+  return rows.map(({ knownCount, examinedCount, ...row }) => {
+    const { known: _known, examined: _examined, ...rest } = deserialize({ ...row, known: "[]", examined: "[]" });
+    return { ...rest, knownCount: Number(knownCount) || 0, examinedCount: Number(examinedCount) || 0 };
   });
 }
 
-/** 资源搜索标「已在追更」用：只要认分享的这几列 */
-export function listShareFollowRefs(): Array<Pick<ShareFollow, "shareUrl" | "shareCode" | "taskId" | "enabled">> {
+/**
+ * 资源搜索标「已在追更」用：只要认分享的这几列。codes 是这条订阅用过的所有分享码（订阅时的那条 + 之后续上的链接）：
+ * 115 的订阅靠新链接续，搜到的是它续过的哪一条都算「在追」
+ */
+export function listShareFollowRefs(): Array<Pick<ShareFollow, "shareUrl" | "shareCode" | "taskId" | "enabled"> & { codes: string[] }> {
   return db
-    .select({ shareUrl: shareFollows.shareUrl, shareCode: shareFollows.shareCode, taskId: shareFollows.taskId, enabled: shareFollows.enabled })
+    .select({ shareUrl: shareFollows.shareUrl, shareCode: shareFollows.shareCode, taskId: shareFollows.taskId, enabled: shareFollows.enabled, links: shareFollows.links })
     .from(shareFollows)
-    .all();
+    .all()
+    .map(({ links, ...row }) => ({
+      ...row,
+      codes: [...new Set([row.shareCode, ...parseList<ShareFollowLink>(links).map((l) => l.code)].filter(Boolean))],
+    }));
 }
 
 export function getShareFollow(id: string): ShareFollow | null {

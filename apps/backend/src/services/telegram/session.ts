@@ -44,6 +44,8 @@ export type PendingAction =
       name: string;
       /** 分享根目录下的条目；token 是夸克转存要的 share_fid_token */
       items: Array<{ id: string; name: string; isDir: boolean; token?: string }>;
+      /** 这个分享是这几条追更的新一期（115 的分享不会更新，新集在新链接里）：「续到追更」按钮按序号认 */
+      continues?: Array<{ id: string; name: string }>;
       browse?: BrowseState;
     }
   | {

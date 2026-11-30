@@ -21,7 +21,7 @@ import {
   organizeStatusTool,
   tmdbSearchTool,
 } from "./organize.js";
-import { followCheckTool, followDeleteTool, followListTool, followUpdateTool } from "./follow.js";
+import { followCheckTool, followDeleteTool, followListTool, followRelinkTool, followUpdateTool } from "./follow.js";
 import { strmCheckTool, strmDeleteTool, strmFixTool, strmRebuildTool, strmSearchTool, strmVerifyTool } from "./strm.js";
 import { resourceSearchTool } from "./resource.js";
 import { libraryAddTool, libraryMatchTool, librarySearchTool, librarySourcesTool, libraryWorkTool, libraryWorksTool } from "./library.js";
@@ -57,6 +57,7 @@ export const AGENT_TOOLS: readonly ToolDef[] = [
   followListTool,
   followCheckTool,
   followUpdateTool,
+  followRelinkTool,
   followDeleteTool,
   strmSearchTool,
   strmCheckTool,

@@ -105,6 +105,9 @@ export function parse115ShareLink(text: string): ShareRef | null {
 }
 
 class Cloud115Share implements ShareProvider {
+  /** 115 的分享是建好那一刻的快照，之后不再变 */
+  readonly frozen = true;
+
   constructor(private readonly account: Account115) {}
 
   parseLink(text: string): ShareRef | null {
@@ -131,7 +134,7 @@ class Cloud115Share implements ShareProvider {
   async list(s: ShareSession, dirId: string, cursor?: string, opts?: { limit?: number }): Promise<ShareListPage> {
     const offset = Number(cursor ?? 0) || 0;
     const limit = Math.max(1, Math.min(opts?.limit ?? SHARE_PAGE, SHARE_PAGE));
-    let page: { list: ShareAttr[]; count: number; title?: string };
+    let page: { list: ShareAttr[]; count: number; title?: string; ownerId?: string; createdAt?: number; forbidden?: string; expiresAt?: number };
     try {
       page = await getShareDirList(this.account, s.ref.code, s.ref.password, dirId || "0", {
         limit,
@@ -148,6 +151,10 @@ class Cloud115Share implements ShareProvider {
       next: page.list.length > 0 && end < page.count ? String(end) : undefined,
       total: page.count,
       ...(page.title ? { title: page.title } : {}),
+      ...(page.ownerId ? { ownerId: page.ownerId } : {}),
+      ...(page.createdAt ? { createdAt: page.createdAt } : {}),
+      ...(page.forbidden ? { forbidden: page.forbidden } : {}),
+      ...(page.expiresAt ? { expiresAt: page.expiresAt } : {}),
     };
   }
 

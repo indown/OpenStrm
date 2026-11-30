@@ -707,6 +707,93 @@ test("追更：转存时建订阅 → 列表（不带提取码）→ 暂停 / �
   }
 });
 
+test("追更换链接：share_inspect 认出新一期（没开追更组的令牌不提）；follow_relink 先看后转存、只存没见过的；别的来源不在这里做；提取码不回给模型", async () => {
+  // 分享不再变的网盘（115 的样子）：同一个文件夹先后分享两次，目录和旧文件的 id 不变
+  drive.share!.frozen = true;
+  drive.tree.addDir("/tv/某剧");
+  for (const [code, upTo] of [["old1234567ab", 1], ["new1234567ab", 2]] as const) {
+    const t = drive.share!.define(code, { title: "某剧", password: "abcd", ownerId: "u1" });
+    t.addDir("/某剧", { id: "SHOW" });
+    for (let n = 1; n <= upTo; n++) t.addFile(`/某剧/某剧.S01E0${n}.mkv`, { id: `F${n}` });
+  }
+  drive.share!.define("oth1234567ab", { title: "某剧 4K", ownerId: "u2" }).addFile("/某剧.S01E03.2160p.mkv");
+  const created = await rest(session, "POST", "/api/follow", { shareUrl: "https://pan.quark.cn/s/old1234567ab?pwd=abcd", watchCid: "SHOW", watchPath: "某剧", taskId: tv.id, subPath: "某剧", name: "某剧" });
+  assert.equal(created.statusCode, 201, created.body);
+  const followId = created.json<{ id: string }>().id;
+  const NEW = "https://pan.quark.cn/s/new1234567ab?pwd=abcd";
+
+  const daily = await connect(dailyToken);
+  const read = await connect(readToken);
+  const old = await connect(transferOnlyToken);
+  try {
+    const seen = await call(daily, "share_inspect", { link: NEW });
+    // 新链接的根就是订阅盯的那个目录（id 一样）：只凭根目录也认得出是同一个文件夹
+    assert.deepEqual(seen.data.continues, [{ follow: followId, name: "某剧", target: "tv/某剧", why: "同一个文件夹的新快照" }], JSON.stringify(seen.data));
+    assert.match(seen.data.continuesNext, /follow_relink/);
+    assert.equal((await call(daily, "share_inspect", { link: NEW })).data.continues?.length, 1, "走缓存的那次也现算");
+    assert.equal((await call(old, "share_inspect", { link: NEW })).data.continues, undefined, "没开追更那组工具的令牌不提订阅");
+    assert.ok(!(await read.listTools()).tools.some((t) => t.name === "follow_relink"), "只读令牌看不到换链接");
+
+    const dry = await call(daily, "follow_relink", { follow: "某剧", link: NEW });
+    assert.equal(dry.data.dryRun, true, JSON.stringify(dry.data));
+    assert.equal(dry.data.relation, "same-folder");
+    assert.equal(dry.data.files, 1);
+    assert.deepEqual(dry.data.items, [{ path: "某剧.S01E02.mkv", episode: "S01E02" }]);
+    assert.deepEqual(dry.data.targets, ["tv/某剧"]);
+    assert.match(dry.data.next, /dryRun: false/);
+    assert.equal(drive.share!.calls.receive, 0, "默认只看不转存");
+
+    const done = await call(daily, "follow_relink", { follow: followId, link: NEW, dryRun: false });
+    assert.equal(done.data.state, "done", JSON.stringify(done.data));
+    assert.equal(done.data.run.added, 1);
+    assert.ok(drive.tree.get("/tv/某剧/某剧.S01E02.mkv"));
+    assert.ok(!drive.tree.get("/tv/某剧/某剧.S01E01.mkv"), "见过的没有再存");
+    assert.equal(done.data.follow.lastLink.added, 1);
+    assert.equal(done.data.follow.lastLink.via, "agent");
+
+    const again = await call(daily, "follow_relink", { follow: followId, link: NEW, dryRun: false });
+    assert.equal(again.data.code, "LINK_USED", JSON.stringify(again.data));
+    assert.equal((await call(daily, "share_inspect", { link: NEW })).data.continues, undefined, "续过的不再提");
+
+    // 别的来源：能看，不能在这里转存
+    const OTHER = "https://pan.quark.cn/s/oth1234567ab";
+    const other = await call(daily, "follow_relink", { follow: followId, link: OTHER });
+    assert.equal(other.data.relation, "other-source");
+    assert.match(other.data.next, /追更页/);
+    const refused = await call(daily, "follow_relink", { follow: followId, link: OTHER, dryRun: false });
+    assert.equal(refused.data.code, "LINK_NEEDS_CONFIRM", JSON.stringify(refused.data));
+    assert.ok(!drive.tree.get("/tv/某剧/某剧.S01E03.2160p.mkv"));
+
+    const one = await call(daily, "follow_list", { follow: followId });
+    assert.match(one.data.follow.updates, /follow_relink/);
+    assert.equal(one.data.follow.find, "不找，等人给新链接");
+    assert.equal(one.data.follow.lastLink.link, "https://pan.quark.cn/s/new1234567ab");
+    assert.equal(one.data.follow.linksUsed, 2);
+    // share_inspect 的 openInUi 里是模型自己传进来的那条链接，不算；这里看的是订阅这边回出去的
+    assert.ok(!JSON.stringify([dry.data, done.data, one.data]).includes("abcd"), "提取码不回给模型");
+
+    const asked = await call(daily, "follow_update", { follow: followId, find: "ask", keyword: "某剧" });
+    assert.equal(asked.data.follow.find, "按片名找，找到先问");
+    assert.equal(asked.data.follow.keyword, "某剧");
+
+    // 令牌走 REST 也一样：预览是看、执行要改网盘档，别的来源被拦
+    const viaRest = await rest(bearer(readToken), "POST", `/api/follow/${followId}/relink`, { link: OTHER });
+    assert.equal(viaRest.statusCode, 200, viaRest.body);
+    assert.equal((await rest(bearer(readToken), "POST", `/api/follow/${followId}/relink`, { link: OTHER, apply: true })).statusCode, 403);
+    const blocked = await rest(bearer(dailyToken), "POST", `/api/follow/${followId}/relink`, { link: OTHER, apply: true });
+    assert.equal(blocked.statusCode, 403);
+    assert.equal(blocked.json<{ code: string }>().code, "LINK_NEEDS_CONFIRM");
+    // 人在界面上确认过的不限
+    const byHand = await rest(session, "POST", `/api/follow/${followId}/relink`, { link: OTHER, apply: true });
+    assert.equal(byHand.statusCode, 200, byHand.body);
+    assert.ok(drive.tree.get("/tv/某剧/某剧.S01E03.2160p.mkv"));
+  } finally {
+    await daily.close();
+    await read.close();
+    await old.close();
+  }
+});
+
 /* ------------------------------- strm ------------------------------- */
 
 function writeStrm(rel: string, content: string): void {
