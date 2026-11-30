@@ -1110,3 +1110,41 @@ test("等人点头的候选过了有效期：下一轮自己收起、记成失�
   await assert.rejects(resolvePending(s.id, "recode", "accept"), (e: HttpError) => e.extra?.code === "SHARE_GONE" && e.extra?.reason === "password");
   assert.deepEqual(getShareFollow(s.id)!.pending.map((p) => p.code), ["recode"], "提取码不对的不收");
 });
+
+test("找新链接（自动）：一轮续了好几条链接，回给「立即找一次」的是这一轮合起来的——新增几个、生成几个 strm 都是总数，不是最后一条的", async () => {
+  writeAppSetting("pansou", PANSOU);
+  const s = await subscribe({ intervalMinutes: 60 });
+  // 同一个文件夹再分享的那条（第 4、5 集），加上同一个分享者一集一条的第 6、7 集
+  drive.share!.define("seven", { title: "凡人修仙传 EP07.mkv", ownerId: "u-zrk" }).addFile("/凡人修仙传 EP07.mkv", { hash: "h-seven" });
+  searchHits = [hit("new"), hit("one"), hit("seven")];
+  const r = await checkFollow(s.id);
+  const f = getShareFollow(s.id)!;
+  assert.deepEqual(f.links.map((l) => [l.code, l.added]), [["seven", 1], ["one", 1], ["new", 2], ["old", 0]], "三条都续上了");
+  assert.equal(r.run?.added.length, 4, "第 4、5、6、7 集");
+  assert.equal(r.run?.generated, 4);
+  assert.equal(r.run?.error, undefined);
+  // 动态里还是一条链接一条，各记各的
+  assert.deepEqual(f.recent.map((x) => x.added.length), [1, 1, 2]);
+});
+
+test("找新链接（自动）：一轮里一条没转存成、一条成了，回的结果里两样都有——成了几个、哪条为什么没成；先后换过来也一样", async () => {
+  writeAppSetting("pansou", PANSOU);
+  for (const order of [["new", "one"], ["one", "new"]]) {
+    await __test_resetFollows();
+    seed();
+    fs.rmSync(LOCAL, { recursive: true, force: true });
+    const receive = drive.share!.receive.bind(drive.share!);
+    // new（第 4、5 集）转存不成；one（第 6 集）成
+    drive.share!.receive = async (session, items, to) => {
+      if (items.some((i) => i.id === "F4")) throw new Error("网盘空间不足");
+      return receive(session, items, to);
+    };
+    const s = await subscribe({ intervalMinutes: 60 });
+    searchHits = order.map((code) => hit(code));
+    const r = await checkFollow(s.id);
+    assert.equal(r.run?.added.length, 1, `成了的那一条（${order.join(" → ")}）`);
+    assert.equal(r.run?.generated, 1);
+    assert.match(r.run?.error ?? "", /网盘空间不足/, `没成的那条也在（${order.join(" → ")}）`);
+    assert.equal(r.follow.status, "error");
+  }
+});

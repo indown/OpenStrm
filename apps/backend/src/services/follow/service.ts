@@ -800,7 +800,7 @@ async function examineCandidates(f0: ShareFollow, target: Target, hits: Resource
       continue;
     }
     const settled = await settleRelink(f, target, ins, "search");
-    if (settled.run) out.run = settled.run;
+    if (settled.run) out.run = mergeRuns(out.run, settled.run);
     if (settled.run?.error) out.errors.push(settled.run.error);
     if (settled.copy) copies.push(settled.copy);
     // 续上之后订阅见过的东西变了：后面的候选照新的算
@@ -827,6 +827,23 @@ async function examineCandidates(f0: ShareFollow, target: Target, hits: Resource
 /** runCheck 顺带交回的、不进订阅记录的东西 */
 interface CheckSink {
   copy?: CopyOutcome;
+}
+
+/**
+ * 一轮里续了好几条链接：回给调用方（「立即找一次」的提示、智能体）的是这一轮合起来的。
+ * 只回最后一条的话，续了 5 集会说成「新增 1 个」，前一条没转存成的也会被后一条盖掉。
+ * 订阅的动态里还是一条链接一条（settleRelink 各记各的），这里不动它
+ */
+function mergeRuns(sum: ShareFollowRun | null, run: ShareFollowRun): ShareFollowRun {
+  if (!sum) return run;
+  const error = [...new Set([sum.error, run.error].filter((e): e is string => Boolean(e)))].join("；");
+  return {
+    at: run.at,
+    added: [...sum.added, ...run.added],
+    skipped: [...sum.skipped, ...run.skipped],
+    generated: sum.generated + run.generated,
+    ...(error ? { error } : {}),
+  };
 }
 
 async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun | null> {
