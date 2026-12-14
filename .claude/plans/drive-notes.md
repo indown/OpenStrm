@@ -75,7 +75,7 @@
 
 ### 网页端上传、同名文件、递归搜索（2026-12-11 真机）
 
-为元数据双向同步（issue #13）做的探测：在根下建 `/lab1211`、传 3 个测试文件，看完把整个目录删进回收站。cookie 是这次扫码拿的支付宝小程序端（UID 中段 R2）；iOS / 安卓端的 cookie 没验。
+为元数据双向同步（issue #13）做的探测：在根下建 `/lab1211`、传 3 个测试文件，看完把整个目录删进回收站。cookie 是这次扫码拿的支付宝小程序端（UID 中段 R2）；iOS 端 2026-12-14 验过也行（见本节末条），安卓端没验。
 
 - **网页端上传认 App 端 cookie**：`POST uplb.115.com/3.0/sampleinitupload.php`，表单 `filename`、`path`（空）、`target=U_1_<目录 cid>`，回 `host / object / accessid / policy / signature / callback / expire`。再把这几项连文件 multipart POST 到 `host`（这次是 `fhnfile.oss-cn-shenzhen.aliyuncs.com`，不带 cookie），回的是 115 回调的结果：`state`，`data` 里有 `file_id`、`file_name`、`file_size`、`sha1`、`cid`、`file_ptime`、`pick_code`。一个文件两个请求，不用先算 sha1，不能秒传；1～2 KB 的文件每个 1 秒多（头一个要建连接，慢些）。
 - **同名上传两份并存**：同一目录再传一个同名的 `probe.nfo`，不覆盖、不报错，也不改名成 `(1)`；列目录出来两个同名文件，`fid`、大小、sha1 各不相同。所以替换要「传新的 + 按 fid 删旧的」；重试前不先列一次目录，就会传出重复文件。
@@ -87,6 +87,7 @@
 - **网页端上传会把扩展名改成小写（同日第三轮）**：传 `case-upper.JPG`、`case-mixed.Jpg`、`case-upper.NFO`，存下来是 `case-upper.jpg`、`case-mixed.jpg`、`case-upper.nfo`，上传回调里的 `file_name` 已经是小写，`ico` 也是小写。这几个测试文件的主体都是小写，主体里有大写会不会也被改没验。所以本地 `Poster.JPG` 传上去就成了 `Poster.jpg`，按原名对照会一直以为网盘上没有。
 - **后缀搜索不分大小写**：`suffix=jpg`、`JPG`、`Jpg` 搜出来都是那 3 个，`nfo`、`NFO` 都是 2 个。
 - **上传回的不是 JSON，文件却进了 115（2026-12-14 真机，`/lab1211-meta`）**：同一个会话里 11 次上传有 1 次，对象存储那一步回的 HTTP 状态是 2xx，响应体却不是 JSON，产品代码当时只报「上传到 115 之后回的不是 JSON」，没记状态码和响应里的 Code；几秒后列目录，那个文件已经在了，内容对。那一次是在同目录刚把同名旧文件删进回收站之后马上传的，同样的「先删后传」在同步里做过一次是好的，看不出必然关系。推断是阿里云对象存储收下文件、回调 115 没成功时回的 `203` + XML `CallbackFailed`（文档写的行为），没抓到原文、没复现。现在的处理：文件交给对象存储之后拿不到结果（这种 2xx 非 JSON、连接断、超时）都算「不知道传没传上」，绕开缓存列父目录，按同名（不分大小写）+ sha1 + 上传时间不早于这次开始去找，隔 0 / 2 / 4 秒看三次，找到就按传上去算，找不到才算失败或重试；错误信息带上状态码和 XML 里的 Code / Message。以后再碰到，看日志里「上传的结果没拿到」（找到了）或「元数据上传失败」（没找到）那条带的状态码和 Code，补到这里。
+- **iOS 端 cookie 也能走网页端上传（2026-12-14 真机，`/lab1214-ios`，v2.30.0-rc.1 的代码）**：cookie 是维护者从 iPhone 115 App 抓包来的（UID 中段 D1，和手机上的 App 是同一个登录，用它不会把谁挤下线）。产品的 `write.upload` 传 3 个种子文件，每个 1～3 秒，sha1 都对；一轮双向同步又传了 5 个元数据（含大写扩展名的 `.JPG`，存成 `.jpg`），按后缀搜索马上都搜得到；第二轮什么都不传。8 次上传没碰到「回的不是 JSON」。安卓端（F1）的 cookie 还没验。
 
 ### 生活事件：删除事件的 parent_id 一律是 "0"（2026-12-14 真机，`/lab1211-meta`）
 
@@ -146,6 +147,8 @@
 - 上传测试文件 `PUT /api/fs/put`（`File-Path` 头要 URL 编码、`As-Task: false`）；删实验目录 `POST /api/fs/remove {dir, names}`（115 进回收站）。
 - 容器的库里存着挂进去的网盘 cookie，用完 `docker rm -f` 连数据目录一起删。
 - v4.2.9（2026-11-11）首次启动不再自动建 admin：库里只有 guest，`./openlist admin set` 什么都不说就退了（命令行的日志默认只写 `data/log/log.log`，加 `--log-std` 才看得到「failed get admin user: record not found」），登录一直 401。起容器时带 `-e OPENLIST_ADMIN_PASSWORD=<口令>` 才会建 admin。
+- 登录被拒长什么样（2026-12-14，`openlistteam/openlist:latest`，账号状态的真机第二轮）：密码错、用户不存在一个说法，HTTP 200 + `code 401`「Invalid username or password」（老版本 AList 是 400「password is incorrect」，也不区分用户不存在）。同一来源连错 5 次后，第 6 次起回 `code 429`「Too many unsuccessful sign-in attempts…」，这段时间里对的密码也回 429；计数在内存里，重启容器就清，不重启要等几分钟。
+- OpenStrm 把换来的令牌存在账号里（`token` / `expiresAt`，47 小时），不跟凭据绑：账户页改了密码，旧令牌照样能列目录，改错了也要等它过期才露馅；改了地址会把旧令牌发给新地址。2026-12-14 起换凭据时一起清掉（`staleSessionPatch`）。CD2 没这个问题：令牌缓存键带着地址、用户名和口令的哈希。
 
 ## Emby 与播放
 

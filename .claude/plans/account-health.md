@@ -1,0 +1,305 @@
+# 账号状态：登录失效在「账户」页和全站看得见
+
+<!-- 不写 cookie / 令牌 / 口令 -->
+
+## 起因（2026-12-14）
+
+用户问：账号过期的情况下，状态有没有在前端页面共享、有没有在账户页提示。按代码查下来两样都没有：
+
+- 账户页只有「账户名称 / 账户类型 / 认证信息 / 操作」四列；`GET /api/account` 只回掩码后的凭据，`accounts` 表也只有名称、类型、凭据和时间。后端没有任何地方记「这个账号现在坏了」。
+- 侧栏只有「整理」和新版本两个角标，没有横幅，前端也没有跨页面的推送，全靠各页轮询自己的数据。
+- 后端认「登录失效」的规则是统一的（`drive/errors.ts` 的 `accountIssueOf`），但认出来以后各功能只记在自己那里：
+
+| 在哪撞上 | 后端怎么处理 | 用户在哪看到 |
+|---|---|---|
+| 同步任务起不来（拉目录树就失败） | 写一条失败的执行记录，只存文字；发 Telegram | 任务列表「上次运行」的红字、历史页 |
+| 同步中途整轮停 | 失败分类成「登录失效」 | 日志页，带「查看账号」按钮 |
+| 网盘监控 | lastError + Telegram | 网盘监控页「最近错误」 |
+| 追更 | 订阅进出错状态 + Telegram | 追更页每条订阅各写一遍 |
+| 收藏夹建索引 | 暂停，记 indexError | 收藏夹页对应条目 |
+| 整理 | 记成「网盘拒绝」 | 整理页、侧栏整理角标，看不出是账号的问题 |
+| 元数据上传 | 停下，「网盘登录失效」 | 任务卡片上的上传状态 |
+| Emby 302 取直链 | 只写日志 | 看不到 |
+
+由此带出来的问题：
+
+1. 所有提示都把人指到账户页（Telegram「请到「账户」页更新」、日志页「查看账号」、`download/failure.ts` 风控的建议写着「看「账户」页的状态」），账户页本身却什么都不说。
+2. 没配 Telegram 就只能自己碰上：同一次失效散在六七个页面，各写各的，没有地方汇总。
+3. 任务起不来时「是登录失效」这个判断只交给了通知，执行记录里只存文字（`task/runner.ts` 的 `recordFailedStart`）。
+4. 网盘监控只在启动时给每个账号起一次（`life/monitor.ts` 的 `doStart`）：启动时 cookie 已经失效的账号，换完 cookie 不会自己起，要去监控页手动重启。
+5. 保存时只查 115 网页版 cookie 的形状、CD2 有「检查连接」；115、夸克、OpenList 贴一份过期的 cookie 也能存上。
+6. OpenList 改了密码：`openlistLogin` 被拒时抛 `OpenList 登录失败：password is incorrect`（code 400），`classifyError` 和文案兜底都认不成登录失效，各分类器都当普通错误。
+7. 整理页的提示写「到「账号」页」（`lib/organize.ts`），侧栏叫「账户」。
+
+2026-12-14 用户让按分析里的推荐做（下面第 1～6 节全做）。
+
+## 方案
+
+### 1. 账号状态记录（后端，新文件 `services/drive/account-health.ts`）
+
+每个账号按「在哪撞上的」（area）分开记：
+
+| area | 界面叫法 |
+|---|---|
+| `task` | 同步任务 |
+| `monitor` | 网盘监控 |
+| `follow` | 追更 |
+| `library` | 收藏夹 |
+| `upload` | 元数据上传 |
+| `check` | 检测 |
+
+一条记录：`{ area, issue: "auth" | "blocked", source?, message, since, at }`。source 是那一处的具体对象（任务的「源 → 目标」、订阅名），message 是网盘回的原话（截 300 字），since / at 是第一次 / 最近一次撞上的时间（毫秒）。
+
+**为什么按 area 分**：只记一条的话，一处成功就把另一处的失败抹掉。115 网页版 cookie 就是这样：监控走 webapi 能成，同步走 proapi 报「请重新登录」，只记一条会两边来回翻。按 area 分，每处只清自己的。
+
+- `recordAccountIssue(account, issue, area, { message, source })`：issue 不是 auth / blocked 的直接忽略，调用方把 `accountIssueOf` 的结果原样传进来就行。
+- `noteAccountOk(account, area)`：这一处又成了，清掉这一处的记录；`check`（手动检测通过）清掉全部。顺带记「最近一次访问成功」的时间和 area，只放内存不落库：监控每轮都成功一次，每次写库不值。
+- `clearAccountHealth(account)`：换了凭据、删了账号时清空。
+- `accountHealth(account)` 给 `{ status, entries, okAt?, okArea? }`：有 auth 是「登录失效」；只有 blocked 是「被风控」；都没有但内存里有成功记录是「正常」；什么都没有是「未知」（重启后还没用到这个账号）。
+- 落库：kv `account.health`（`Record<账号名, 条目[]>`，`db/keys.ts` 新增 `account.*` 命名空间），有变化才写。进程重启后失效记录还在，「正常」要等下一次访问。
+
+记和清的地方（判断一律用 `accountIssueOf(provider, err)`，和两个失败分类器同一份规则）：
+
+| area | 文件 | 什么时候记 | 什么时候清 |
+|---|---|---|---|
+| task | `task/runner.ts` | 起不来（拉目录树就失败）；同步中途整轮停（`failOne` 里 auth / blocked） | 拉到目录树 |
+| monitor | `life/monitor.ts` | 门禁没过；一轮失败 | 门禁过了；一轮成了 |
+| follow | `follow/service.ts` | 现在发账号告警的两处；转存失败 | 转存成功（见实施记录） |
+| library | `library/indexer.ts` | `attempt` 里账号问题暂停 | `share.info` 成功（见实施记录） |
+| upload | `meta-sync/uploader.ts` | 登录失效 / 被限制停下的两处 | 传成一个 |
+| check | 检测接口（第 3 节） | 检测撞上 | 检测通过（清全部） |
+
+`loadRemoteEntries` 现在只用 `provider.classifyError`，改成 `accountIssueOf`（多了结构化的登录码和接口文案兜底）；启动失败的通知跟着用同一个判断。
+
+### 2. 换凭据
+
+- `PUT /api/account`：凭据真变了就 `clearAccountHealth`，并在 `services/events.ts` 登记、发 `account.credentials` 事件。「真变了」= cookie、password、apiToken、OpenList 用户名（account）、CD2 用户名（username）、地址（url）任一样和库里的不同；编辑表单把掩码原样交回的不算（`unmaskAccountPatch` 之后再比）。判断放 `drive/credentials.ts` 的 `credentialsChanged(before, after)`，按字段比、不按类型分叉。OpenList 的 token / expiresAt 是任务写回的，不算。
+- `DELETE /api/account`：清掉那个账号的记录。
+- 网盘监控听这个事件：这个账号当初没起来（门禁没过）就再起一次；在跑但在退避就 `nudge` 一轮，不用等最多 10 分钟的退避。
+
+### 3. 接口
+
+- `GET /api/account`：每个账号多一个 `health`。
+- `GET /api/account/health`：只回有问题的账号 `{ accounts: [{ name, accountType, health }] }`，全站轮询用，不带凭据。
+- `POST /api/account/check { name }`：用这份凭据真访问一次网盘。回 200：`{ ok: true, health }` 或 `{ ok: false, issue, message, health }`；issue 为 null 是网络这类不是账号的问题，不记。账号不存在 404。
+
+检测怎么访问：`DriveProvider` 加可选的 `probe(signal)`——发一次最便宜的、要登录态的请求，失败原样抛：
+
+- 115：根目录列表带 fresh。不带的话会碰上进程内 5 分钟的目录缓存，刚换的 cookie 可能根本没碰网盘就「通过」了。
+- 夸克：列根目录（夸克没有自己的目录缓存）。
+- OpenList / CD2：列根目录，**不带 refresh**。OpenList 的 refresh 要写权限，只读账号会回 403「Refresh without permission」，被 `classifyError` 当成登录失效。
+- 没实现 `probe` 的（FakeDrive）用 `listDir(rootId)` 兜底。
+
+115 另外按 `credentialProblem` 查形状：网页版 cookie 列得了目录、跑不了任务，检测要说出来（记 auth，文案用 `WEB_COOKIE_MESSAGE`）。
+
+### 4. OpenList 登录被拒认成登录失效
+
+`openlistLogin` 里 OpenList 明确回了失败（`code !== 200`）时抛 `OpenlistLoginError`（`OpenlistError` 的子类）；登录请求本身连不上的标 transport。`OpenlistProvider.classifyError`：登录被拒且不是 transport → auth；429（登录失败太多次）→ blocked。
+
+### 5. 界面
+
+- **全站共享**：`components/account-health.tsx` 的 `AccountHealthProvider` 放在 `LayoutWrapper` 里包住侧栏和内容，60 秒轮询 `/api/account/health`（`usePolling`，标签页在后台不拉），切页面时也拉一次；`useAccountHealth()` 给消费方 `problems`（按账号名）和 `refresh()`。
+- **侧栏「账户」**：有问题的账号数，红色角标（和「整理」角标同一个 `SidebarMenuBadge`）。
+- **账户页**：
+  - 新的「状态」列，手机卡片里同样一行：登录失效（红）/ 被风控（黄）/ 正常（绿，悬停看最近一次访问成功的时间和来源）/ 未检测（灰）。有问题的下面一行写「同步任务 · 3 分钟前」和网盘原话（截断，悬停看全文），多处出错的加「还有 2 处」。
+  - 失效的那一行给「重新扫码」（115）/「更新 cookie」（夸克）/「更新密码」（OpenList）/「更新令牌」（CD2）按钮，打开编辑框。
+  - 每行加「检测」按钮；保存账号后自动检测一次，结果 toast。
+  - 列表 60 秒静默刷新一次。
+- **任务页**：任务行的账号徽标，账号有问题时变红、带警告图标，点了去账户页，title 写清原因。
+- **日志页**：启动就失败、而且是账号问题的执行记录，`summary.stopped` 写上（复用 `TaskStopInfo`，reason = auth / blocked，remaining = 0），横幅显示「同步中止：账号登录失效（读取 115 网盘目录失败：请重新登录）」+ 建议；auth / blocked 的整轮停横幅加「去「账户」页」链接。
+- `lib/organize.ts` 的「到「账号」页」改成「到「账户」页」。
+
+### 6. 智能体
+
+`overview` 的 accounts 每项有问题时多一个 `problem`（例如「登录失效：同步任务 3 分钟前报『请重新登录』，到「账户」页更新」）。不加新工具，工具列表不变。
+
+### 通知
+
+不变：Telegram 的账号告警还是原来那几处发，同一账号同一原因一小时一条。状态记录只记、不发。
+
+### 不做
+
+- **不改 Telegram 告警的来源和频率。** 这次解决的是界面上看不见；通知那边已经按账号去重。要统一成「记一处就发一条」另说。
+- **整理、复制队列、Emby 302 代理这一轮不接。** 整理和复制有自己的失败界面（「网盘拒绝」、复制队列）。302 代理是单独的进程，API 进程内存里的记录看不到它，要接就得改成每次读库。同一个失效的 cookie，同步任务和监控一般更早撞上。
+- **不做后台定时巡检账号。** 只靠各功能访问时顺带记，加上手动检测。定时去撞一个已经失效的 cookie，对 115 的风控没有好处。
+- **不估 cookie 的到期时间。** 115 / 夸克的 cookie 没有可读的到期时间；OpenList 的 token / expiresAt 自动续，不展示。
+- **不加迁移。** 状态放 kv；执行记录的 summary 是 JSON 列，加字段不用迁移。
+- **手机顶栏不加红点。** 侧栏抽屉里有角标，任务页的账号徽标也会变红。
+
+## 测试
+
+单元（`*.test.ts`）：
+
+- `drive/credentials.test.ts`：`credentialsChanged`——掩码原样交回不算、换 cookie 算、换地址算、只写回 OpenList token 不算。
+- `drive/providers/openlist.test.ts`：登录被拒 → auth；登录 429 → blocked；登录连不上 → null。
+- 前端 `lib/account-health.test.ts`：状态的文案和色调、「同步任务 · 3 分钟前」、「还有 2 处」、更新凭据按钮按类型的叫法。
+
+集成（`*.itest.ts`）：
+
+- `drive/account-health.itest.ts`：记 / 清；area 之间互不影响；check 清全部；落库后丢掉内存重读还在；okAt 不落库。
+- `routes/account/health.itest.ts`（新）：列表带 health；`/api/account/health` 只回有问题的；PUT 换 cookie 清、PUT 掩码原样不清；DELETE 清；检测——FakeDrive 正常 → ok 并清掉旧记录、登录失效 → auth 并记上、网络错 → issue null 不记、账号不存在 404、115 网页版 cookie → auth。
+- 同步任务：起不来记 task + `summary.stopped`；拉到目录树清掉；中途整轮停记上。
+- 网盘监控：门禁没过记 monitor；发 `account.credentials` 后补起来并清掉。
+- 追更 / 收藏夹 / 元数据上传：各一条，撞上登录失效记上。
+
+浏览器冒烟（全新 scratch 库 + 假账号）：账户页四种状态、检测按钮、保存后自动检测、侧栏角标、任务页徽标、日志页横幅；浅色 / 深色、宽屏 / 390 窄屏。
+
+真机清单（lab 库拷贝；只有列目录这类只读操作，不动网盘内容）：
+
+1. lab 库里把 115 账号的 cookie 改坏 → 跑 lab 任务 → 账户页「登录失效 · 同步任务」、侧栏角标、任务页徽标、日志页横幅。
+2. 账户页「检测」→ 登录失效；编辑换回好的 cookie → 自动检测通过 → 状态清掉、角标消失。
+3. 网盘监控：坏 cookie 时启动 → 那个账号没起来；换好 cookie → 自动起来，监控页显示在跑。
+4. 夸克同 1、2（有夸克账号的话）。
+5. OpenList（本机 lab 容器）：改错密码 → 检测 / 任务 → 登录失效；改回 → 正常。
+
+## 进度
+
+- [x] 方案（2026-12-14）
+- [x] 阶段 1：状态记录 + 接入点 + 接口 + 账户页 / 侧栏 / 任务页（2026-12-14）
+- [x] 阶段 2：检测 + 保存后自动检测 + 监控补起 + OpenList 登录被拒（2026-12-14）
+- [x] 阶段 3：执行记录 stopped + 日志页链接 + 智能体 overview + 叫法（2026-12-14）
+- [x] 全量测试 + 浏览器冒烟（2026-12-14）
+- [x] 真机（2026-12-14，两轮：115 / 夸克，OpenList 真容器、智能体、网页版 cookie）
+- [x] 评审（2026-12-14，medium，5 条全修）
+
+## 实施记录（2026-12-14）
+
+按方案一次做完第 1～6 节（还没提交）。和方案不一样的地方：
+
+- **追更的「清」放在转存成功之后，不是列到分享之后。** 列分享不一定要登录态，拿它当「账号是好的」会把转存撞上的登录失效抹掉（追更这一处自己来回翻）；转存一定要登录态。
+- **收藏夹的「清」放在 `share.info` 成功之后，不在 `attempt` 里。** `attempt` 也包着 `share.open`，115 的 open 是空操作、不问网盘（registry 的 `observeShare` 也因此不把它算成功）。
+- **检测只有 115 实现了 `probe`。** 夸克、OpenList、CD2 列根目录（不带 fresh）本来就会真问一次，用调用方的兜底就够了；只有 115 的进程内目录缓存会让「列一下」根本不碰网盘（缓存键里只有 cookie 前 20 个字符，同一个人换了 cookie 也会撞上旧的）。115 的 probe 列一条根目录、带 fresh。
+- **网盘监控「按了停」之后不再自己起。** 一个账号都没起来时 `stopLifeMonitor` 原来直接回「未在运行」、不掐这次启动，换凭据的监听还挂着；加了：没在跑时也把监听摘掉。新的一次启动（`doStart`）换掉旧的一批之前也先摘。
+- **OpenList 顺带修了一处：** 登录那一步的「user not found」原来会被 `isOpenlistMissing` 当成路径没了（同步会报「源目录不存在」），现在登录错误不算。登录请求连不上的标 transport（原来是 false，下载分类器当 unknown，整理当 transient，现在两边都按网络错误重试，结果一样）。
+- **通知**：来源和频率没动。启动失败那条改用 `accountIssueOf` 之后认得更全——OpenList 改了密码起不来，Telegram 现在发的是「网盘账号需要处理」那种账号告警，以前是「任务启动失败」。
+
+改动的文件：
+
+- 后端新增 `services/drive/account-health.ts`（状态）、`services/drive/account-check.ts`（检测）；`db/keys.ts` 加 `account.health`；`services/events.ts` 登记 `account.credentials`。
+- 接入：`task/runner.ts`（起不来记 + `summary.stopped`、中途整轮停记、拉到目录树清）、`life/monitor.ts`（门禁 / 一轮失败记、成功清、换凭据补起或插一轮）、`follow/service.ts`（三处记、转存成功清）、`library/indexer.ts`（暂停前记、`share.info` 成功清）、`meta-sync/uploader.ts`（两处记、传成一个清）。
+- `routes/account/index.ts`：列表带 health、`GET /api/account/health`、`POST /api/account/check`、PUT 换了凭据清并发事件、DELETE 清、POST 新建也清（同名旧账号删之前那一轮撞上的）。
+- `drive/credentials.ts` 的 `credentialsChanged`；`drive/errors.ts` 的 `accountIssueOfMessage`；`download/failure.ts` 的 `accountStopInfo`；`DriveProvider.probe?`；`openlist/client.ts` 的 `OpenlistLoginError`。
+- 智能体：`overview` 的账号带 `problem`，工具说明里加了一句；工具列表不变。
+- 前端：`lib/account-health.ts`（文案 / 色调 / 一句话说明）、`components/account-health.tsx`（全站共用的 Provider，放在 LayoutWrapper 里）、侧栏「账户」红色角标、账户页状态列 + 检测按钮 + 保存后自动检测 + 60 秒静默刷新、任务页账号徽标、日志页整轮停横幅的「去「账户」页」、`lib/organize.ts` 的叫法。
+
+用例：
+
+- 新文件：`drive/account-health.itest.ts`（7 条）、`routes/account/health.itest.ts`（9 条）、前端 `lib/account-health.test.ts`（6 条）。
+- 追加：`credentials.test.ts`「credentialsChanged：…」；`openlist.test.ts`「classifyError：换 token 被拒是账号问题…」「isOpenlistMissing：登录那一步的「user not found」不算路径没了」；`cloud115.test.ts`「probe（账户页的检测）…」；`runner.itest.ts`「起不来是因为账号（OpenList 改了密码）…」「同步中途撞上登录失效（取直链 401）…」；`monitor.itest.ts`「门禁没过（登录失效）记进账号状态…」「一个账号都没起来时按了停…」「在跑的循环撞上登录失效记一笔…」；`follow/service.itest.ts`「cookie 失效记进账号状态的追更那一处…」；`library-index.itest.ts`「账号登录失效：暂停（带原因）并记进账号状态的收藏夹那一处…」；`meta-sync.itest.ts`「账号问题（登录失效）→ 整个停下…」加了状态的断言；`mcp.itest.ts`「总览和任务列表…」加了 problem 的断言。
+- `monitor.itest.ts` 里原有的「来源报 warnings…」断言「日志里没有『轮询失败』」改成只看账号 A：日志环全文件共用，新加的 Q 账号用例留下的「轮询失败」会串进来。
+
+全量（2026-12-14）：后端 `pnpm test` 1988 条全过（5 分 29 秒）；前端 61 条全过；`pnpm typecheck`、`pnpm lint`、`scripts/check-hygiene.sh` 都过。
+
+### 浏览器冒烟（2026-12-14）
+
+扩展没连上，用无头 Chrome + CDP 小脚本。全新 scratch 库，后端 4100（只听 127.0.0.1，`HTTPS_PROXY` 指到连不上的端口，出站 https 一律不通），前端 `next dev` 3223。预加载把 115 / 夸克账号换成 FakeDrive（cookie 带 BAD 当登录失效、带 BLOCK 当被风控，换掉标记就好）；OpenList 走真 Provider，连本机一个假 OpenList（密码 wrong 回 `code 400 password is incorrect`）；CD2 指向连不上的地址。建 5 个账号、4 个任务，各跑一次，状态全是从真代码路径上长出来的：
+
+| 场景 | 结果 |
+|---|---|
+| 跑任务 | 主账号 500 issue auth、家里的OpenList 500 issue auth（登录被拒，以前认不出）、夸克小号 403 blocked、备用115 200；`/api/account/health` 回这三个，area 都是 task |
+| 账户页（1440 浅色 / 暗色） | 状态列：登录失效（红）+「同步任务（/tv → tv） · 1 分钟前」+ 网盘原话 +「重新扫码」；OpenList 那行是「更新密码」；夸克小号「被风控」（黄）；CD2「未检测」；备用115「正常」。侧栏「账户」角标 3 |
+| 390 窄屏卡片 | 状态一行在名字下面，原话折两行，底部「编辑 / 检测 / 删除」 |
+| 任务页 | 三个有问题账号的任务徽标变红 / 黄、带警告图标，title 写在哪撞上的和原话；备用115 那个还是灰的 |
+| 日志页（主账号那次执行） | 横幅「同步中止：账号登录失效（读取115 网盘目录失败：登录超时，请重新登录（errno 990001））」+ 建议 +「去「账户」页」 |
+| OpenList 点「检测」 | toast「账号「家里的OpenList」登录失效：OpenList 登录失败：password is incorrect」 |
+| 「更新密码」→ 改对 → 保存 | 「账号更新成功」+ 自动检测「能正常访问网盘」，那行变「正常」，角标 3 → 2 |
+| 主账号「重新扫码」→ 编辑框（带扫码面板）→ 换 cookie → 保存 | 自动检测通过，变「正常」，角标 2 → 1 |
+| CD2 点「检测」 | toast「没检测成（不像是账号的问题，多半是网络）：CD2 GetSubFiles 失败：连不上 …」，状态还是「未检测」 |
+| 回任务页 | 只剩夸克小号的徽标是黄的 |
+| 390 暗色、打开侧栏抽屉 | 「账户」角标 1，红色 |
+
+冒烟和自查发现的问题（已修）：
+
+- 账户页状态列的网盘原话被截在半截、没有省略号：表格单元格默认 `whitespace-nowrap`，`line-clamp-2` 不起作用。状态那一格加 `whitespace-normal`，复看折成两行。
+- 侧栏「账户」角标在账户页（菜单项激活）和悬停时变成灰色，暗色下看不出是告警：shadcn 的 `SidebarMenuBadge` 在 `peer-hover` / `peer-data-[active=true]` 时把字色换成侧栏前景色。角标上把这两个变体也写成 `text-destructive`，复看是红的。（「整理」角标一直是这样，没动。）
+- （自查，冒烟之前改的）保存后「刷新列表」和「自动检测」原来是一起发的，晚到的列表会把检测刚写上的状态盖回「未检测」：改成先等列表回来再检测。
+
+日志：lab 后端日志里除了改口令前那条「仍在使用默认密码」之外没有告警和报错。收尾：后端、前端、假 OpenList、无头 Chrome 都停了，端口 3223 / 4100 / 4199 / 9333 都空了；scratch 库里只有假账号。
+
+## 真机验证（2026-12-14）
+
+**环境**：`config/openstrm.db` 用 sqlite backup 只读拷到会话 scratchpad 的 `lab1214/`（600 权限）。拷贝是旧库（只跑过 15 个迁移），lab 后端起来时一路迁到 0032，迁移顺带验了一次。消毒：Telegram / Emby / HDHive / TMDB 清空；监控不自启，监控账号只留「115」、latest；删掉 3 个生产任务和 1 条收藏夹；清掉云下载回执；管理口令换成临时的。后端 4100（只听 127.0.0.1），前端 `next dev` 3223，浏览器扩展没连上，用无头 Chrome + CDP 小脚本。账号就是拷贝里的两个：「115」（iOS 端 D1 cookie）和「kuake」（夸克）。原 cookie 整份存在 600 权限的 `secrets.json`，只拿来往表单里填回去，没进对话。lab 任务一个：「115」的 `/lab1214-health` → `lab1214-health`，网盘上故意没有这个目录（只验起不来，不同步任何东西）。全程没往网盘写东西。
+
+| 场景 | 结果 |
+|---|---|
+| R1 基线 | 两个账号「未检测」。点「检测」：115（列一条根目录、带 fresh）、夸克（列根目录）都提示「能正常访问网盘」，变「正常」 |
+| R2 编辑框把「115」的 cookie 换成随便拼的（假 UID）→ 保存 | 自动检测：「账号「115」登录失效：115：登录超时，请重新登录。（errno 990001，/files）」；状态「登录失效 · 检测 · 刚刚」+ 原话 +「重新扫码」；侧栏角标 1 |
+| R3 任务页点 lab 任务「开始同步」 | 「读取115 网盘目录失败：登录超时，请重新登录。（errno 990001，/files/getid）」；执行记录 `stopped.reason = auth`，message 带原话，advice 指到账户页；日志页横幅 +「去「账户」页」；账户页「同步任务（/lab1214-health → lab1214-health） · 刚刚，还有 1 处」 |
+| R4 cookie 还坏着，网盘监控页点「启动」 | 「115：115 生活事件不可用：115 behavior/detail error: 请重新登录，请检查 cookie」；115 没起来；账号状态三处 monitor / task / check 都是 auth，最前面「网盘监控 · 刚刚，还有 2 处」 |
+| R5 状态格「重新扫码」→ 编辑框填回原 cookie → 保存 | 「账号更新成功」+ 自动检测「能正常访问网盘」，状态「正常」，角标没了。监控日志「账户页换了凭据，再启动一次」→「启动：来源 proapi，模式 latest，间隔 60s」，115 在跑，没去监控页手动重启；看完点「停止」 |
+| R6 cookie 好了再跑 lab 任务 | 「远端目录树里找不到源目录：/lab1214-health 不存在或已改名…」，没算成账号问题；账号还是「正常」（悬停：最近一次访问网盘成功：刚刚（网盘监控）） |
+| R7 「kuake」：编辑框换假 cookie → 保存；「更新 cookie」填回原来的 → 保存 | 「账号「kuake」登录失效：夸克 /file/sort 失败：require login [guest]」、角标 1；填回后「正常」、角标没了 |
+| R8（修补后复跑）接口换假 cookie（不走界面、不自动检测）→ 任务页点开始 | 起不来之后 1.0 秒，行上的账号徽标变红，title「账号「115」登录失效（同步任务（/lab1214-health → lab1214-health） · 刚刚：…」；接口换回原 cookie，检测 ok |
+
+**真机发现的问题（已修）**：
+
+- 任务起不来之后，任务行上的账号徽标要等全站那份状态下一次轮询（最长 60 秒）才变红：任务页刷新任务列表时没顺带拉账号状态。修法：`home/page.tsx` 的 `fetchTasks` 每次顺带 `refreshAccountHealth()`（启动后、取消后、任务跑着时 5 秒一次的轮询都走它）。前端页面没有组件测试，靠 R8 复跑验：1.0 秒变红。
+
+**没验**：
+
+- OpenList 真容器的登录被拒：本机没有 openlist 镜像，要从 Docker Hub 拉，等用户定。现在只在后端用例（runner.itest 的假 OpenList 回 code 400）和冒烟的假 OpenList 上验过，OpenList 真回哪个 code（400 / 403 / 429）没对过。
+- Telegram：lab 照规矩关了，「OpenList 改了密码起不来，按账号告警发」那一处没看到真消息。
+- 智能体 overview 的 `problem`：只有 `mcp.itest` 的用例。
+- 115 网页版 cookie（A1）的检测：手上没有 A1 cookie，只有用例。
+
+日志：lab 后端日志里没有告警和报错（level ≥ 40 的 0 行）。
+
+收尾：lab 后端、前端、无头 Chrome 都停了，端口 3223 / 4100 / 9333 空了，Chrome 的临时配置删了。网盘上没有留下东西（没写过）。R5 监控起来时，照例调了一次 115 生活事件的开关接口，和生产监控每次启动一样：打开「生活事件」记录，已经开着的不变。夸克请求里如果轮换了 `__puus`，只写回 lab 库。lab 目录 `lab1214/` 还在：库拷贝和 `secrets.json` 带着 115 / 夸克的 cookie，删不删等用户定。
+
+## 真机验证（2026-12-14，第二轮）
+
+用户说 lab 先留着（`lab1214/` 不删，后面测试接着用），接着测剩下的。用户点头后，从 Docker Hub 拉了 `openlistteam/openlist:latest`（arm64 压缩约 66 MB，解开 186 MB）。
+
+**环境**：同一个 lab 库。另起实验 OpenList 容器 `openstrm-lab-openlist`（只听 127.0.0.1:5245，`PUID/PGID=0`，admin 临时口令走 `OPENLIST_ADMIN_PASSWORD`），数据目录和 `/media` 都 bind 在 `lab1214/` 下面；建了一个 Local 存储 `/lab` → `/media`，里面一个 `Show/` 放两个小文件。lab 库里加了：「lab-openlist」账号（指向这个容器）和它的 lab 任务 `/lab/Show` → `lab-ol`；直接写库加的假账号「web115」（UID 中段 A1 的形状，绕过保存时的检查，模拟老版本存进去的网页版 cookie）；为了验智能体临时打开 agent、建一个只读令牌。后端 / 前端 / 无头 Chrome 同第一轮。
+
+**先直接问实验 OpenList**（不经过 OpenStrm）：密码错、用户不存在都是 HTTP 200 + `code 401`「Invalid username or password」，和方案里按老版本 AList 设想的 400「password is incorrect」不一样。连错 5 次后，第 6 次起回 `code 429`「Too many unsuccessful sign-in attempts have been made using an incorrect username or password, Try again later.」，这期间对的密码也回 429。分类器两样都认（401 → 登录失效，429 → 被风控），注释和用例按真话补上了。
+
+| 场景 | 结果 |
+|---|---|
+| R9 接口建「lab-openlist」→ 账户页「检测」 | 「能正常访问网盘」，变「正常」；账号里存下了登录令牌（token / expiresAt） |
+| R10 编辑框把密码改成 wrong → 保存 | 自动检测「登录失效：OpenList 登录失败：Invalid username or password」，角标 1，账号里的令牌清掉了（修补前会拿着旧令牌「通过」，见下） |
+| R11 lab 任务点开始 | 「读取OpenList目录失败：OpenList 登录失败：Invalid username or password」；执行记录 `stopped.reason = auth`；行上徽标当场变红，title 指同步任务 |
+| R13 智能体（只读令牌，MCP 调 `overview`） | lab-openlist 那项带 `problem`「登录失效：同步任务（/lab/Show → lab-ol） 2026-12-14 15:10:26 报「读取OpenList目录失败：…Invalid username or password」，另有 1 处；到「账户」页更新…」；别的账号没有这个字段。令牌用完收回了，agent 关回去 |
+| R12 密码还错着连点「检测」 | 第 1～3 次「Invalid username or password」；第 4 次起 OpenList 回「Too many unsuccessful sign-in attempts…」，toast「被网盘风控：…」。状态标签还是「登录失效」：R11 记的同步任务那处是 auth，悬停看得到两处 |
+| R12 这时把密码改对 → 保存 | 之前的记录清掉；自动检测还是 429，状态「被风控」+ 原话——OpenList 限制期内对的密码也拒，这样说是对的 |
+| R12 OpenList 解封（重启容器清掉它内存里的计数；实际使用里等几分钟）→「检测」→ 跑 lab 任务 | 「能正常访问网盘」；任务「成功 2/2 个文件」，lab 的 `data/lab-ol/` 下是 `Show.S01E01.strm` 和 `Show.S01E01.nfo`；账号「正常」（最近成功：同步任务），没有记录，角标没了 |
+| R14 「web115」（A1 形状）点「检测」 | 不碰网盘就报「登录失效：这是网页版登录的 cookie（UID 里的 A1），能看目录但跑不了同步任务。用「扫码登录」…」+「重新扫码」，角标 1；从界面删掉这个账号后角标没了，`/api/account/health` 为空 |
+
+**真机发现的问题（已修）**：
+
+- **改错的 OpenList 密码，检测照样「通过」**（老问题，新加的检测把它摆到了台面上）：OpenList 的登录令牌缓存在账号里（`token` / `expiresAt`，47 小时），和凭据没有绑定。用户在账户页改了密码，令牌还是旧的，检测直接拿它列目录——47 小时后任务才露馅。改了地址的话，还会把旧令牌发给新地址。修法：`PUT /api/account` 判断凭据真变了时，一并把账号里的 `token` / `expiresAt` 清掉（`drive/credentials.ts` 的 `staleSessionPatch`，按字段看，不按网盘分叉）。CD2 不用改：它的令牌缓存键里带着地址、用户名和口令的哈希。用例：`credentials.test.ts`「staleSessionPatch：…」、`health.itest.ts`「PUT 换了 OpenList 的密码：账号里存着的旧登录令牌一起作废…」；R10 就是修补后跑的。
+- OpenList 登录被拒的注释和用例原来按老版本 AList 写（400「password is incorrect」），按上面核到的真话改了：`openlist/client.ts`、`providers/openlist.ts` 的注释，`openlist.test.ts` 加了 401 / 429 的原话。
+
+**没验**：Telegram（lab 照规矩关着）。「OpenList 改了密码起不来，按账号告警发」这一句只有分类和用例，没看到真消息。
+
+日志：lab 后端日志里没有告警和报错（第二轮 level ≥ 40 的 0 行）。
+
+收尾：后端、前端、无头 Chrome 都停了，端口 3223 / 4100 / 5245 / 9333 都空了；实验 OpenList 容器 `docker rm -f` 了，它的数据目录（`lab1214/openlist-data`、`openlist-media`）和镜像留着，后面要用照同样的参数 `docker run` 就能接着用。lab 库里多了「lab-openlist」账号和两个 lab 任务；「web115」已删；agent 关回去了，令牌收回了。网盘上没有留下东西。lab 目录按用户说的留着。
+
+## 评审与修补（2026-12-14）
+
+`/code-review medium`，审的是工作区里的全部改动，5 条都是 important，逐条核实都成立，全部修完：
+
+1. **网盘监控补起和启动 / 停止撞在一起，留下谁也停不掉的循环**。换凭据后的补起正在过门禁时，人在监控页点了启动或停止，补起的门禁结果晚到照样起来；起出来的循环不在 `monitors` 里，停不掉，点启动的话还和新的那条抢同一个账号的游标。修法：门禁过后再看一次，整次被停了、或者这个实例被 dispose 了（新的一次启动换掉 / 停止）就当取消；`doStart` 换代前先掐上一次的信号，停止时一个都没在跑也掐。回归：`monitor.itest`「换了凭据后的补起还在过门禁，人按了停…」「…人点了启动：只起新的那一条…」（去掉修补跑，两条都失败）。
+2. **追更：列分享撞上的登录失效，之后列得到但没新集就一直挂着**（原来只在转存成功后清）。修法：记录多一个 `step`（list / receive）。列分享成了只清 list 记的——出过错之后 `serverSaysUnchanged` 一律回 false，下一轮一定会列；转存成了不论哪一步都清。转存撞上的不会被列分享成功抹掉（列分享不一定要登录态）。回归：`follow/service.itest`「追更：列分享撞上的失效，之后列得到（哪怕没有新集）就清…」、`account-health.itest`「带 step 记的，只有同一步又成了才清…」。
+3. **OpenList：登录飞着的时候账户页换了凭据，这次登录换来的令牌照样写回**（保存时刚清掉的旧令牌又回来了，检测拿它「通过」）。修法：写回前对一下库里的地址、用户名、密码还是不是这次登录用的那份，不是就不写（`updateAccountWith` + `sameLogin`）。回归：新文件 `openlist/client.itest.ts`「登录飞着的时候账户页换了密码…」（去掉修补跑会失败）。
+4. **115 检测只问了 webapi，通过后清掉全部记录，同步任务那边 proapi 撞上的登录失效也被清了**。修法：115 的 `probe` 再拿编出来的 pickcode 问一次 proapi 取直链。回文件层面的错算过：真机核过，目录的 pickcode 回 404「文件上传不完整」，编的回 50015「文件不存在或已删除」；会话不认回 errno 99「请重新登录」。回归：`cloud115.test`「probe（账户页的检测）：webapi … + proapi …」。
+5. **元数据上传、网盘监控一轮失败的通知还在用 `provider.classifyError`**，和失败分类器（`accountIssueOf`）不是同一份判断。修法：都换成 `accountIssueOf`；追更的两处也一起换了，记录和判断用同一个结果。原有用例照过（`meta-sync.itest`「账号问题（登录失效）→ 整个停下…」、`follow/service.itest`「cookie 失效 / 封控：走账号告警…」）。
+
+受影响的用例文件一起跑：106 条全过；lint 过。
+
+全量（修补后，2026-12-14）：后端 1995 条全过；前端 61 条全过；`pnpm typecheck`、`pnpm lint`、`scripts/check-hygiene.sh` 都过。
+
+**修补后复跑真机**（同一个 lab 库，只走接口，实验 OpenList 容器用留着的数据目录重新起）：
+
+| 场景 | 结果 |
+|---|---|
+| 「115」真 cookie 检测（webapi + proapi 编的 pickcode） | ok |
+| 换假 cookie 再检测 | auth「115：登录超时，请重新登录。（errno 990001，/files）」 |
+| 这时启动监控 | 400「115 生活事件不可用：115 behavior/detail error: 请重新登录…」，115 没起来 |
+| 换回原 cookie | 2.5 秒后 115 自己起来（门禁后的新检查没挡住正常补起），检测 ok；停监控后不在跑 |
+| 「lab-openlist」检测 | ok，令牌照常写回（凭据没变的写回不受影响） |
+| 「kuake」检测 | ok |
+| 有问题的账号 | 空 |
+
+lab 后端日志没有告警和报错；容器又 `docker rm -f` 了，监控自启还是关着；lab 目录照旧留着。
