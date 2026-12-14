@@ -28,7 +28,22 @@ export type {
   ResourceSource,
   ResourceStatus,
 } from "./resource.js";
-export type { AccountInfo, Account115, AccountCd2, AccountOpenlist, AccountQuark, Qrcode115App, Qrcode115Start, Qrcode115Status } from "./account.js";
+export type {
+  AccountInfo,
+  Account115,
+  AccountCd2,
+  AccountOpenlist,
+  AccountQuark,
+  AccountCheckResult,
+  AccountHealth,
+  AccountHealthArea,
+  AccountHealthEntry,
+  AccountHealthItem,
+  AccountListItem,
+  Qrcode115App,
+  Qrcode115Start,
+  Qrcode115Status,
+} from "./account.js";
 export type {
   CopyAfterCopy,
   ExtraFilesMode,

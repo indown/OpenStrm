@@ -7,7 +7,10 @@
 import axiosInstance from "./axios";
 import { streamSse } from "./sse";
 import type {
+  AccountCheckResult,
+  AccountHealthItem,
   AccountInfo,
+  AccountListItem,
   AgentCall,
   AgentInfo,
   AgentOAuthState,
@@ -704,7 +707,12 @@ export const api = {
   },
 
   accounts: {
-    list: () => data(axiosInstance.get<AccountInfo[]>("/api/account")),
+    /** 每个账号带 health（各功能撞上的登录失效 / 风控） */
+    list: () => data(axiosInstance.get<AccountListItem[]>("/api/account")),
+    /** 只回有问题的账号、不带凭据：全站每分钟拉一次（侧栏角标、任务页的账号徽标） */
+    health: () => data(axiosInstance.get<{ accounts: AccountHealthItem[] }>("/api/account/health")),
+    /** 拿存着的凭据真访问一次网盘；账号不行也是 200 + ok: false。后端最多等 45 秒 */
+    check: (name: string) => data(axiosInstance.post<AccountCheckResult>("/api/account/check", { name }, { timeout: 60_000 })),
     create: (input: Record<string, unknown>) => data(axiosInstance.post<AccountInfo>("/api/account", input)),
     update: (input: Record<string, unknown> & { name: string }) => data(axiosInstance.put<AccountInfo>("/api/account", input)),
     remove: (name: string) => data(axiosInstance.delete<{ message: string }>(`/api/account?name=${encodeURIComponent(name)}`)),

@@ -21,6 +21,8 @@ import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 import { isDirectoryEntry, removeEmptyParents } from "../../lib/fs.js";
 import { KIND_LABEL, providerFor } from "../drive/registry.js";
 import { RemoteDirNotFoundError, splitPath, type AccountIssue, type DriveProvider } from "../drive/types.js";
+import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
+import { accountIssueOf } from "../drive/errors.js";
 import {
   downloadOrCreateStrm,
   downloadOrCreateStrmLimited,
@@ -32,7 +34,7 @@ import {
   createTaskExecution,
   updateTaskExecution,
 } from "../task-history.js";
-import { classifyFileFailure, summarizeFailures, type FileFailure } from "../download/failure.js";
+import { accountStopInfo, classifyFileFailure, summarizeFailures, type FileFailure } from "../download/failure.js";
 import { throttleSettings } from "../throttle.js";
 import { refreshEmbyNow } from "../media-server.js";
 import { extOf, extSet } from "../strm/naming.js";
@@ -66,6 +68,9 @@ const log = moduleLogger("task");
 
 /** 最后失败的文件留几个（运行中的状态和执行记录的摘要里） */
 const RECENT_FAILURES_KEPT = 20;
+
+/** 账号状态里记的「哪个任务」：和 Telegram 通知里的写法一样 */
+const taskLabel = (task: Pick<TaskDefinition, "originPath" | "targetPath">) => `${task.originPath} → ${task.targetPath}`;
 
 const fail = (status: number, message: string, detail?: string, issue?: AccountIssue | null): StartTaskResult => ({
   status,
@@ -122,10 +127,14 @@ async function loadRemoteEntries(
   const label = KIND_LABEL[provider.kind];
   try {
     // 整理挪进「重复文件」、复制后归档进「归档」的东西只在网盘上留着，不进媒体库：不给它生成 strm，也别当本地多余的删（本来就没生成过）
-    return { entries: (await provider.listSubtree(originPath)).filter((p) => !isStagingDir(p)) };
+    const entries = (await provider.listSubtree(originPath)).filter((p) => !isStagingDir(p));
+    // 拉到了目录树：这个账号在同步任务这边是好的，之前记的登录失效清掉
+    noteAccountOk(task.account, "task");
+    return { entries };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    const issue = provider.classifyError(error);
+    // 和失败分类器同一份判断：结构化的登录码、接口文案兜底都算上（provider.classifyError 只是其中一步）
+    const issue = accountIssueOf(provider, error);
     if (issue === "blocked") {
       return { fail: fail(403, `${label}账号被封控`, "账号访问被阻断，请检查账号状态或稍后重试", issue) };
     }
@@ -189,7 +198,11 @@ function recordFailedStart(task: TaskDefinition, body: Record<string, unknown>, 
   const message = typeof body.message === "string" && body.message ? body.message : "启动失败";
   const details = typeof body.details === "string" && body.details ? `：${body.details}` : "";
   const issue = body.issue === "auth" || body.issue === "blocked" || body.issue === "gone" ? body.issue : undefined;
-  void notify({ type: "task-start-failed", task, reason: `${message}${details}`, trigger, issue: issueFromDrive(issue) });
+  const reason = `${message}${details}`;
+  void notify({ type: "task-start-failed", task, reason, trigger, issue: issueFromDrive(issue) });
+  // 账号问题记进账号状态：账户页、侧栏角标、任务页的账号徽标看得见；执行记录里按整轮停记，日志页给建议和去账户页的链接
+  const accountIssue = issue === "auth" || issue === "blocked" ? issue : null;
+  if (accountIssue) recordAccountIssue(task.account, accountIssue, "task", { message: reason, source: taskLabel(task) });
   try {
     const execution = createTaskExecution(task.id, {
       account: task.account,
@@ -198,7 +211,7 @@ function recordFailedStart(task: TaskDefinition, body: Record<string, unknown>, 
       removeExtraFiles: task.removeExtraFiles,
       extraFilesMode: extraFilesModeOf(task),
     });
-    completeTaskExecution(execution.id, "failed", { errorMessage: `${message}${details}` });
+    completeTaskExecution(execution.id, "failed", { errorMessage: reason, ...(accountIssue ? { stopped: accountStopInfo(accountIssue, reason) } : {}) });
   } catch (err) {
     log.warn({ err, taskId: task.id }, "写入失败的执行记录失败");
   }
@@ -421,6 +434,8 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
     if (f.scope === "task" && !stopping) {
       stopping = f;
       log.warn({ taskId: id, reason: f.kind }, `同步中止：${f.message}`);
+      // 登录失效 / 风控记进账号状态（磁盘满、没权限那些是本机的事，不记）
+      if (f.kind === "auth" || f.kind === "blocked") recordAccountIssue(task.account, f.kind, "task", { message: f.detail, source: taskLabel(task) });
       stop$.next();
     }
     return EMPTY;

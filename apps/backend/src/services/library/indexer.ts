@@ -18,6 +18,7 @@ import { KEY } from "../../db/keys.js";
 import { isAbortError, messageOf } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { accountIssueOf } from "../drive/errors.js";
+import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { KIND_LABEL, parseShareRef, shareProviderForRef } from "../drive/registry.js";
 import { listWholeShareDir } from "../drive/share-walk.js";
 import { ShareGoneError, type DriveProvider, type ShareEntry, type ShareRef } from "../drive/types.js";
@@ -119,6 +120,8 @@ async function attempt<T>(provider: DriveProvider, signal: AbortSignal, fn: () =
     } catch (err) {
       if (signal.aborted || isAbortError(err) || err instanceof ShareGoneError) throw err;
       const issue = accountIssueOf(provider, err);
+      // 记进账号状态（账户页、侧栏角标看得见）；清在下面真问过网盘的地方
+      recordAccountIssue(provider.account.name, issue, "library", { message: messageOf(err) });
       if (issue === "auth") throw new PauseError(`账号「${provider.account.name}」登录失效了：到「账户」页更新 cookie 后会接着抄`, PAUSE_ACCOUNT_S);
       if (issue === "blocked") throw new PauseError(`账号「${provider.account.name}」被网盘风控了，过一会儿再接着抄`, PAUSE_ACCOUNT_S);
       if (i >= deps.retryDelaysMs.length) throw new PauseError(`网盘暂时连不上（${messageOf(err).slice(0, 120)}），过一会儿接着抄`, PAUSE_TRANSIENT_S);
@@ -172,6 +175,8 @@ async function crawl(source: MediaLibraryEntry, signal: AbortSignal): Promise<vo
 
   const session = await attempt(provider, signal, () => share.open(ref, signal));
   const info = await attempt(provider, signal, () => share.info(session, signal));
+  // 真问过网盘了（115 的 open 是空操作，不算）：之前因为登录失效 / 风控停过的，账号状态里收藏夹那一处清掉
+  noteAccountOk(provider.account.name, "library");
   const shareTitle = info.title?.trim() || source.shareTitle;
   if (shareTitle && shareTitle !== source.shareTitle) sources.setIndexState(id, { shareTitle });
 

@@ -11,7 +11,8 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
-import { deleteAccount, insertAccount, listAccounts, replaceAccounts } from "../../db/repositories/accounts.js";
+import { deleteAccount, insertAccount, listAccounts, replaceAccounts, updateAccount } from "../../db/repositories/accounts.js";
+import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import { deleteTask, insertTask, updateTask } from "../../db/repositories/tasks.js";
 import { deleteTaskExecution, getTaskExecution, getTaskHistory } from "../task-history.js";
 import { resetThrottle } from "../throttle.js";
@@ -36,6 +37,8 @@ let listDelayMs = 0;
 let listCalls = 0;
 let holdRaw = false;
 let emptyRemote = false;
+/** 取直链回 401（token 被作废）：同步中途撞上登录失效 */
+let getUnauthorized = false;
 let rawRequests = 0;
 const held = new Set<http.ServerResponse>();
 
@@ -71,14 +74,15 @@ const server = http.createServer((req, res) => {
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
     const body = raw ? JSON.parse(raw) : {};
-    if (req.url === "/api/auth/login") return json({ code: 200, data: { token: "tok" } });
+    // 密码给 wrong 的账号：OpenList 明确拒绝登录（改了密码之后就是这样）
+    if (req.url === "/api/auth/login") return body.password === "wrong" ? json({ code: 400, message: "password is incorrect" }) : json({ code: 200, data: { token: "tok" } });
     if (req.url === "/api/fs/list") {
       listCalls++;
       const content = emptyRemote ? [] : (tree[body.path as string] ?? []);
       setTimeout(() => json({ code: 200, data: { content } }), listDelayMs);
       return;
     }
-    if (req.url === "/api/fs/get") return json({ code: 200, data: { raw_url: `${base}/raw${body.path}` } });
+    if (req.url === "/api/fs/get") return getUnauthorized ? json({ code: 401, message: "token is invalidated" }) : json({ code: 200, data: { raw_url: `${base}/raw${body.path}` } });
     if (req.url?.startsWith("/raw/")) {
       rawRequests++;
       if (req.url.endsWith("/missing.nfo")) {
@@ -386,6 +390,68 @@ test("起不来也进历史：账号不存在 → 500，历史里有一条 faile
   } finally {
     for (const h of getTaskHistory(id)) deleteTaskExecution(h.id);
     deleteTask(id);
+  }
+});
+
+test("起不来是因为账号（OpenList 改了密码）：记进账号状态；执行记录按整轮停记原因和建议；密码改回来、拉到目录树就清掉", async () => {
+  const id = `${TASK}-badpw`;
+  insertAccount({ accountType: "openlist", name: "ol-bad", account: "u", password: "wrong", url: base });
+  insertTask({ id, account: "ol-bad", accountType: "openlist", originPath: ORIGIN, targetPath: `${TASK}/badpw`, strmPrefix: "x" });
+  clearAccountHealth("ol-bad");
+  try {
+    const res = await startTask(id);
+    assert.equal(res.status, 500);
+    assert.equal(res.body.issue, "auth", "登录被拒认成登录失效（以前是普通错误）");
+    const health = accountHealth("ol-bad");
+    assert.equal(health.status, "auth");
+    assert.deepEqual(health.entries.map((e) => [e.area, e.source]), [["task", `${ORIGIN} → ${TASK}/badpw`]]);
+    assert.match(health.entries[0].message, /password is incorrect/);
+
+    const [h] = getTaskHistory(id);
+    assert.equal(h.status, "failed");
+    assert.match(h.summary.errorMessage ?? "", /password is incorrect/);
+    assert.equal(h.summary.stopped?.reason, "auth");
+    assert.match(h.summary.stopped?.message ?? "", /^账号登录失效（.*password is incorrect）$/);
+    assert.match(h.summary.stopped?.advice ?? "", /「账户」页/);
+    assert.equal(h.summary.stopped?.remaining, 0);
+
+    // 账号是每次现取的：密码改回来，拉到目录树，同步任务那条就清掉
+    updateAccount("ol-bad", { password: "p" });
+    const ok = await startTask(id);
+    assert.equal(ok.status, 200);
+    await waitFor(() => !isTaskRunning(id), "跑完");
+    assert.equal(accountHealth("ol-bad").status, "ok");
+  } finally {
+    await waitFor(() => !isTaskRunning(id), "任务结束", 5000).catch(() => {});
+    for (const h of getTaskHistory(id)) deleteTaskExecution(h.id);
+    deleteTask(id);
+    deleteAccount("ol-bad");
+    clearAccountHealth("ol-bad");
+    fs.rmSync(path.join(process.env.DATA_DIR!, TASK, "badpw"), { recursive: true, force: true });
+  }
+});
+
+test("同步中途撞上登录失效（取直链 401）：整轮停，记进账号状态的同步任务那一处", async () => {
+  const id = `${TASK}-midauth`;
+  insertTask({ id, account: "ol", accountType: "openlist", originPath: ORIGIN, targetPath: `${TASK}/midauth`, strmPrefix: "x" });
+  clearAccountHealth("ol");
+  getUnauthorized = true;
+  try {
+    const res = await startTask(id);
+    assert.equal(res.status, 200);
+    await waitFor(() => !isTaskRunning(id), "跑完");
+    const [h] = getTaskHistory(id);
+    assert.equal(h.summary.stopped?.reason, "auth");
+    const health = accountHealth("ol");
+    assert.equal(health.status, "auth");
+    assert.deepEqual(health.entries.map((e) => [e.area, e.source]), [["task", `${ORIGIN} → ${TASK}/midauth`]]);
+  } finally {
+    getUnauthorized = false;
+    await waitFor(() => !isTaskRunning(id), "任务结束", 5000).catch(() => {});
+    for (const h of getTaskHistory(id)) deleteTaskExecution(h.id);
+    deleteTask(id);
+    clearAccountHealth("ol");
+    fs.rmSync(path.join(process.env.DATA_DIR!, TASK, "midauth"), { recursive: true, force: true });
   }
 });
 

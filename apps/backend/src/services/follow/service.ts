@@ -52,7 +52,8 @@ import {
 import { HttpError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
-import { driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../drive/errors.js";
+import { accountIssueOf, driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../drive/errors.js";
+import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { assertSameKind, KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
 import { ShareGoneError, type DriveProvider, type ShareEntry, type ShareListPage, type ShareProvider, type ShareRef, type ShareSession, type ShareUpdateSignal, type DriveKind } from "../drive/types.js";
 import { ensureSaveDir, saveSelectionToTask } from "../share/receive.js";
@@ -573,6 +574,8 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
       if (r.copy) out.copies.push(r.copy);
       if ("generatedCount" in r) out.generated += r.generatedCount;
       out.received.push(...group.items.map((i) => i.path));
+      // 转存一定要登录态：转成了，追更这一处不论哪一步记的都清（列分享不一定要登录态，成了只清列分享那一步记的）
+      noteAccountOk(task.account, "follow");
       // 交给整理的那次可能比这一轮写快照还早办完：先记下这一组转存了哪些文件（目录连同里面的）
       const flying = inFlight.get(f.id) ?? new Set<string>();
       for (const i of group.items) {
@@ -587,6 +590,9 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
       out.failed.push(...group.items.map((i) => i.path));
       // 转存本身的错误是网盘那边的原文；落盘（写 strm / 下载附件）的错误给人话和建议
       out.errors.push(`${group.parent || "."}：${describeFileFailure(err, { relPath: group.parent || "", kind: "strm", provider })}`);
+      // 转存撞上登录失效 / 风控：记进账号状态（路由那层包成 HttpError 时网盘的原错误在 cause 上）
+      const cause = err instanceof HttpError && err.cause !== undefined ? err.cause : err;
+      recordAccountIssue(task.account, accountIssueOf(provider, cause), "follow", { message: errMsg(err), source: f.name, step: "receive" });
     }
   }
   return out;
@@ -737,6 +743,8 @@ async function examineCandidates(f0: ShareFollow, target: Target, hits: Resource
     let ins: Inspected;
     try {
       const opened = await openLink(share, ref);
+      // 真列过分享根目录了：之前列分享撞上的登录失效清掉（转存那一步撞上的不清）
+      noteAccountOk(provider.account.name, "follow", { step: "list" });
       // 过了有效期的分享还列得出来，但已经存不了了：和打不开的一样记成失效，不往下看
       if (opened.meta.forbidden) throw new ShareGoneError(opened.meta.forbidden);
       const quick = quickRelation({
@@ -758,11 +766,13 @@ async function examineCandidates(f0: ShareFollow, target: Target, hits: Resource
         verdict("too-large");
         continue;
       }
-      const issue = provider.classifyError(err);
+      // 和失败分类器同一份判断（结构化的登录码、接口文案兜底都算上）
+      const issue = accountIssueOf(provider, err);
       if (issue === "auth" || issue === "blocked") {
         void deps
           .notify({ type: "account-alert", account: provider.account.name, reason: errMsg(err), source: `追更 ${f.name}`, issue: issueFromDrive(issue) })
           .catch(() => {});
+        recordAccountIssue(provider.account.name, issue, "follow", { message: errMsg(err), source: f.name, step: "list" });
         out.failure = errMsg(err);
         break;
       }
@@ -863,15 +873,18 @@ async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun
     const session = await share.open(ref);
     if (await serverSaysUnchanged(f, share, session, task.account)) return settleUnchanged(f);
     listing = await listScope(share, session, f);
+    // 列到分享了：之前列分享撞上的登录失效清掉。出过错之后 serverSaysUnchanged 一律回 false，下一轮一定走到这里
+    noteAccountOk(task.account, "follow", { step: "list" });
     signalSkips.delete(f.id);
   } catch (err) {
     const msg = errMsg(err);
-    const issue = provider.classifyError(err);
+    const issue = accountIssueOf(provider, err);
     // cookie 失效 / 被风控是账号的问题，不该把订阅停掉：走账号告警，普通退避
     if (issue === "auth" || issue === "blocked") {
       void deps
         .notify({ type: "account-alert", account: provider.account.name, reason: msg, source: `追更 ${f.name}`, issue: issueFromDrive(issue) })
         .catch(() => {});
+      recordAccountIssue(provider.account.name, issue, "follow", { message: msg, source: f.name, step: "list" });
       return settleFailure(f, msg, "error");
     }
     if (issue === "gone") return settleFailure(f, `分享不可用：${msg}`, "share");

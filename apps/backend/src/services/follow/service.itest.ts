@@ -17,6 +17,7 @@ import { __test_flushAutoOrganize, __test_resetAutoOrganize, setAutoOrganizeDeps
 import { HttpError } from "../../lib/http-error.js";
 import { DATA_DIR } from "../../paths.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
+import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import { FakeDrive, type FakeTree } from "../../test/fake-drive.js";
 import type { NotifyEvent } from "../notify.js";
 import {
@@ -419,6 +420,61 @@ test("cookie 失效 / 封控：走账号告警，不算分享失效", async () =
   assert.equal(f.enabled, true, "账号的问题不该把订阅停掉");
   assert.equal(events("account-alert").length, 3, "去重在 notify 层，这里每次都发");
   assert.equal(events("follow-expired").length, 0);
+});
+
+test("cookie 失效记进账号状态的追更那一处（带订阅名）；恢复后转存成了一个就清掉", async () => {
+  clearAccountHealth("acc");
+  const s = await subscribe();
+  drive.failWith = new Error("登录超时，请重新登录");
+  await checkFollow(s.id);
+  const h = accountHealth("acc");
+  assert.equal(h.status, "auth");
+  assert.deepEqual(h.entries.map((e) => [e.area, e.source, e.message]), [["follow", "The Show", "登录超时，请重新登录"]]);
+
+  drive.failWith = null;
+  share.addFile("/E03.mkv", { hash: "c" });
+  now += HOUR;
+  await checkFollow(s.id);
+  assert.equal(received(), 1);
+  assert.equal(accountHealth("acc").status, "ok", "转存一定要登录态：转成了就清掉追更那一处");
+  clearAccountHealth("acc");
+});
+
+test("追更：列分享撞上的失效，之后列得到（哪怕没有新集）就清；转存撞上的，列得到不清、转成了才清", async () => {
+  clearAccountHealth("acc");
+  const s = await subscribe();
+  drive.failWith = new Error("登录超时，请重新登录");
+  await checkFollow(s.id);
+  assert.deepEqual(accountHealth("acc").entries.map((e) => [e.area, e.step]), [["follow", "list"]]);
+  drive.failWith = null;
+  now += HOUR;
+  await checkFollow(s.id);
+  assert.equal(received(), 0, "这一轮没有新集");
+  assert.equal(accountHealth("acc").status, "ok", "列得到就清，不用等转存");
+
+  const fakeShare = drive.share!;
+  const realReceive = fakeShare.receive;
+  fakeShare.receive = async () => {
+    throw new Error("转存：请重新登录");
+  };
+  try {
+    share.addFile("/E03.mkv", { hash: "c" });
+    now += HOUR;
+    await checkFollow(s.id);
+    assert.deepEqual(accountHealth("acc").entries.map((e) => [e.area, e.step]), [["follow", "receive"]]);
+    // 新集被撤了：下一轮列得到、没东西可转——列分享不一定要登录态，不能拿它抹掉转存撞上的
+    share.remove("/E03.mkv");
+    now += HOUR;
+    await checkFollow(s.id);
+    assert.equal(accountHealth("acc").entries[0]?.step, "receive");
+  } finally {
+    fakeShare.receive = realReceive;
+  }
+  share.addFile("/E04.mkv", { hash: "d" });
+  now += HOUR;
+  await checkFollow(s.id);
+  assert.equal(accountHealth("acc").status, "ok", "转成了就清");
+  clearAccountHealth("acc");
 });
 
 test("网络错误：普通退避；分享目录太大：报明原因", async () => {

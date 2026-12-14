@@ -400,6 +400,12 @@ function TaskLogView({ taskId, executionId }: { taskId: string; executionId?: st
               同步中止：{state.stopped.message}
               {state.stopped.remaining > 0 && `，还有 ${state.stopped.remaining} 个文件没轮到`}
               {state.stopped.advice && <div className="mt-1 font-normal">{state.stopped.advice}</div>}
+              {/* 账号的问题（起不来的、中途撞上的）：账户页能看到是哪一处报的、点检测、换凭据 */}
+              {(state.stopped.reason === "auth" || state.stopped.reason === "blocked") && (
+                <Link href="/account" className="mt-1 inline-block font-normal underline">
+                  去「账户」页
+                </Link>
+              )}
             </Banner>
           )}
           {!state.fatalError && state.status === "failed" && !state.stopped && state.finalMessage && (

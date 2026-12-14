@@ -2,7 +2,9 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import {
+  AlertTriangle,
   CalendarClock,
   ChevronRight,
   Edit,
@@ -50,6 +52,8 @@ import {
 import { PageHeader } from "@/components/page-header";
 import { PosterBackdrop } from "@/components/poster-backdrop";
 import { StatusBadge } from "@/components/status-badge";
+import { useAccountHealth } from "@/components/account-health";
+import { problemHint } from "@/lib/account-health";
 import { EmptyState } from "@/components/empty-state";
 import { TableSkeleton } from "@/components/loading";
 import { useAllPosters } from "@/hooks/use-all-posters";
@@ -157,6 +161,8 @@ function HomeContent() {
   const [clearTarget, setClearTarget] = useState<TaskRow | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
+  // 账号登录失效 / 被风控（全站共用的那份）：任务行的账号徽标变红，点了去账户页
+  const { problems: accountProblems, refresh: refreshAccountHealth } = useAccountHealth();
   const [startingTasks, setStartingTasks] = useState<Set<string>>(new Set());
   /** 复制到 OpenList 的队列按任务数一下：复制中几个、失败几个（队列的详情在云下载页） */
   const [copyStats, setCopyStats] = useState<Map<string, { pending: number; failed: number }>>(new Map());
@@ -187,6 +193,8 @@ function HomeContent() {
         setCopyStats(stats);
       })
       .catch(() => {});
+    // 账号状态顺带拉一次：任务刚因为登录失效起不来 / 停下，行上的账号徽标当场变红，不用等全站那份一分钟一次的轮询
+    void refreshAccountHealth();
     try {
       const rows = await api.tasks.list();
       if (seq === listSeqRef.current) setData(rows);
@@ -196,7 +204,7 @@ function HomeContent() {
       setLoaded(true);
       if (!silent) setRefreshing(false);
     }
-  }, []);
+  }, [refreshAccountHealth]);
 
   const fetchAccounts = useCallback(async () => {
     try {
@@ -350,15 +358,31 @@ function HomeContent() {
 
   /* ---------- 表格行和卡片共用的几块 ---------- */
 
-  const accountBadge = ({ task, busy }: RowState) => (
-    <Badge
-      variant="outline"
-      className={`shrink-0 font-normal ${busy ? "border-warning/40 text-warning" : "text-muted-foreground"}`}
-      title={`账户 ${task.account}（${task.accountType ?? "?"}）`}
-    >
-      {task.account}
-    </Badge>
-  );
+  const accountBadge = ({ task, busy }: RowState) => {
+    const problem = accountProblems.get(task.account);
+    if (problem) {
+      // 和账户页的状态标签同色：登录失效红、被风控黄
+      const tone =
+        problem.health.status === "auth" ? "border-destructive/40 text-destructive hover:bg-destructive/10" : "border-warning/40 text-warning hover:bg-warning/10";
+      return (
+        <Link href="/account" className="shrink-0" title={problemHint(task.account, problem.health)}>
+          <Badge variant="outline" className={`gap-1 font-normal ${tone}`}>
+            <AlertTriangle className="size-3" />
+            {task.account}
+          </Badge>
+        </Link>
+      );
+    }
+    return (
+      <Badge
+        variant="outline"
+        className={`shrink-0 font-normal ${busy ? "border-warning/40 text-warning" : "text-muted-foreground"}`}
+        title={`账户 ${task.account}（${task.accountType ?? "?"}）`}
+      >
+        {task.account}
+      </Badge>
+    );
+  };
 
   const stateBadge = ({ starting, running }: RowState) =>
     starting ? (

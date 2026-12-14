@@ -11,6 +11,7 @@
  * - `emby.*`    Emby 侧的运行状态，目前只有入库通知的游标。
  * - `update.*`  检查更新的运行状态：上次查到的版本、时间、失败原因。
  * - `library.*` 影库索引的运行状态：搜索文本按哪一版规则算的（规则变了启动时就地重算，不用重抄网盘）。
+ * - `account.*` 账号状态：各功能撞上的登录失效 / 风控（services/drive/account-health.ts），重启后还在。
  * - 无前缀的标记键：任何前缀匹配都碰不到它，用来记「已初始化」这类一次性事实。
  */
 export const KEY = {
@@ -41,4 +42,6 @@ export const KEY = {
   libraryUnitsVersion: "library.unitsVersion",
   /** 影库的作品是按哪一版识别规则认的（services/library/identify.ts 的 IDENTIFY_VERSION） */
   libraryIdentifyVersion: "library.identifyVersion",
+  /** 各账号撞上的登录失效 / 风控，按 area 各一条（services/drive/account-health.ts） */
+  accountHealth: "account.health",
 } as const;

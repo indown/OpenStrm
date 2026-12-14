@@ -6,6 +6,7 @@ import type { AccountOpenlist } from "@openstrm/shared";
 import { scheduleForAccount } from "../../throttle.js";
 import {
   OpenlistError,
+  OpenlistLoginError,
   openlistListDir,
   openlistMkdir,
   openlistMove,
@@ -119,6 +120,13 @@ export class OpenlistProvider implements DriveProvider {
 
   classifyError(err: unknown): AccountIssue | null {
     if (!(err instanceof OpenlistError)) return null;
+    // 换 token 被拒：密码改了、用户没了 / 被禁（新版 401，老版 AList 400，403）是登录失效；连错多次之后的 429 是被限制
+    // （限制期内对的密码也被拒）；连不上、OpenList 自己 5xx 不是账号的问题
+    if (err instanceof OpenlistLoginError && !err.transport) {
+      if (err.code === 429) return "blocked";
+      if (err.code === 400 || err.code === 401 || err.code === 403) return "auth";
+      return null;
+    }
     if (err.code === 401) return "auth";
     // 403 不只是没权限：文件系统层的「目标已存在」也回 403（`file [x] exists`），按文案区分，别把改名撞名当成登录失效
     if (err.code === 403) return /permission|forbidden|unauthori|token|login|guest|not allowed|没有权限|无权/i.test(err.message) ? "auth" : null;

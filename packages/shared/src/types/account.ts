@@ -40,6 +40,61 @@ export interface AccountCd2 {
 
 export type AccountInfo = Account115 | AccountOpenlist | AccountQuark | AccountCd2;
 
+/* ------------------------------- 账号状态 ------------------------------- */
+
+/** 在哪撞上的：同步任务 / 网盘监控 / 追更 / 收藏夹 / 元数据上传 / 账户页的「检测」 */
+export type AccountHealthArea = "task" | "monitor" | "follow" | "library" | "upload" | "check";
+
+/** 一处撞上的账号问题。同一个 area 只留最近的一条，那一处又访问成功了就清掉 */
+export interface AccountHealthEntry {
+  area: AccountHealthArea;
+  /** auth = 登录失效（cookie / 密码 / 令牌），blocked = 被网盘风控 */
+  issue: "auth" | "blocked";
+  /** 那一处的具体对象：任务的「源 → 目标」、追更订阅名；没有就只看 area */
+  source?: string;
+  /** 网盘回的原话（截断过） */
+  message: string;
+  /** 这一处第一次 / 最近一次撞上的时间（毫秒） */
+  since: number;
+  at: number;
+  /**
+   * 撞在这一处的哪一步（追更：list 列分享 / receive 转存）。给了的话，只有同一步又成了才清：
+   * 列分享不一定要登录态，不能拿它把转存撞上的失效抹掉。界面不显示
+   */
+  step?: string;
+}
+
+/**
+ * 账号现在的状态：auth / blocked 看 entries（有 auth 就算登录失效）；ok = 没有失效记录、而且这次启动以来访问成功过；
+ * unknown = 什么都不知道（重启后还没用到这个账号）
+ */
+export interface AccountHealth {
+  status: "ok" | "unknown" | "auth" | "blocked";
+  /** 最近撞上的在前 */
+  entries: AccountHealthEntry[];
+  /** 最近一次访问成功的时间（毫秒）和在哪。只在后端内存里，重启后要等下一次访问 */
+  okAt?: number;
+  okArea?: AccountHealthArea;
+}
+
+/** GET /api/account 的一项：掩码后的账号加上状态 */
+export type AccountListItem = AccountInfo & { health: AccountHealth };
+
+/** GET /api/account/health 的一项：只有有问题的账号，不带凭据 */
+export interface AccountHealthItem {
+  name: string;
+  accountType: AccountInfo["accountType"];
+  health: AccountHealth;
+}
+
+/**
+ * POST /api/account/check：用存着的凭据真访问一次网盘。检测本身做成了就回 200，账号不行也是 ok: false 的正常结果；
+ * issue 为 null 是网络这类不算账号的问题（不记进状态）
+ */
+export type AccountCheckResult =
+  | { ok: true; health: AccountHealth }
+  | { ok: false; issue: "auth" | "blocked" | null; message: string; health: AccountHealth };
+
 /* ------------------------------- 115 扫码登录 ------------------------------- */
 
 /**

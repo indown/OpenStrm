@@ -38,6 +38,7 @@ import { fakeMountTarget } from "../../test/fake-mount-target.js";
 import { releaseTaskStart, reserveTaskStart } from "../task/registry.js";
 import { QuarkSnapshotSource } from "./sources/quark.js";
 import { getLifeMonitorStatus, probeLifeEvents, startLifeMonitor, stopLifeMonitor } from "./monitor.js";
+import { accountHealth, resetAccountHealth } from "../drive/account-health.js";
 
 const baseline = { settings: readAppSettings(), accounts: listAccounts(), tasks: listTasks() };
 const acctA: AccountInfo = { accountType: "115", name: "A", cookie: "cookie-A" };
@@ -89,6 +90,8 @@ beforeEach(async () => {
   fs.rmSync(localRoot, { recursive: true, force: true });
   for (const name of ["A", "Q"]) deleteKv(KEY.lifeCursor(name));
   deleteDriveSnapshots();
+  deleteKv(KEY.accountHealth);
+  resetAccountHealth();
 });
 
 after(async () => {
@@ -420,6 +423,112 @@ test("快照来源的门禁：列根目录失败 → 该账号起不来并说明
   assert.equal(statusOf("Q")?.running, false);
 });
 
+test("门禁没过（登录失效）记进账号状态；账户页换了凭据后这个账号自己再起一次，起来了就清掉", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = new Error("require login");
+  const r = await startLifeMonitor();
+  try {
+    assert.equal(r.ok, false);
+    assert.equal(accountHealth("Q").status, "auth");
+    assert.deepEqual(accountHealth("Q").entries.map((e) => [e.area, e.message]), [["monitor", "require login"]]);
+
+    // 别的账号换凭据不关它的事；凭据还是坏的时候起不来，记录照旧
+    events.emit("account.credentials", { name: "A" });
+    await sleep(50);
+    assert.equal(statusOf("Q")?.running, false);
+
+    dQ.failWith = null;
+    events.emit("account.credentials", { name: "Q" });
+    await waitFor(() => statusOf("Q")?.running === true, "换了凭据后 Q 自己起来");
+    assert.equal(accountHealth("Q").status, "ok");
+    assert.equal(accountHealth("Q").okArea, "monitor");
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("一个账号都没起来时按了停：之后再换凭据也不自己起来", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = new Error("require login");
+  assert.equal((await startLifeMonitor()).ok, false);
+  await stopLifeMonitor();
+  dQ.failWith = null;
+  events.emit("account.credentials", { name: "Q" });
+  await sleep(100);
+  assert.equal(statusOf("Q")?.running, false);
+});
+
+/** 让假网盘的调用卡住，等测试放行：模拟补起正在过门禁（列根目录要几秒） */
+function holdDrive(d: FakeDrive): () => void {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  d.beforeCall = () => gate;
+  return () => {
+    d.beforeCall = null;
+    release();
+  };
+}
+
+test("换了凭据后的补起还在过门禁，人按了停：门禁晚到也不起来", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = new Error("require login");
+  assert.equal((await startLifeMonitor()).ok, false);
+  dQ.failWith = null;
+  const release = holdDrive(dQ);
+  events.emit("account.credentials", { name: "Q" });
+  await sleep(50);
+  await stopLifeMonitor();
+  release();
+  await sleep(300);
+  assert.equal(statusOf("Q")?.running, false, "人按了停，补起的那次不能在停之后起来");
+});
+
+test("换了凭据后的补起还在过门禁，人点了启动：只起新的那一条，旧的作废（不留谁也停不掉的循环）", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = new Error("require login");
+  assert.equal((await startLifeMonitor()).ok, false);
+  dQ.failWith = null;
+  const before = new Set(getLifeMonitorStatus().logs);
+  const release = holdDrive(dQ);
+  events.emit("account.credentials", { name: "Q" });
+  await sleep(50);
+  const started = startLifeMonitor();
+  await sleep(50);
+  release();
+  try {
+    assert.equal((await started).ok, true);
+    await sleep(300);
+    const fresh = getLifeMonitorStatus().logs.filter((l) => !before.has(l));
+    assert.equal(fresh.filter((l) => l.includes("[Q] 启动：")).length, 1, "只起来新的那一条");
+    assert.equal(statusOf("Q")?.running, true);
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("在跑的循环撞上登录失效记一笔；换了凭据马上插一轮（不用等退避），成了就清掉", async () => {
+  configure({ accounts: ["Q"], intervalSeconds: 600 });
+  dQ.tree.addDir("/kk");
+  const r = await startLifeMonitor();
+  try {
+    assert.equal(r.ok, true, r.message);
+    await waitFor(() => (statusOf("Q")?.stats.rounds ?? 0) >= 1, "第一轮跑完");
+    dQ.failWith = new Error("登录超时");
+    events.emit("account.credentials", { name: "Q" });
+    await waitFor(() => accountHealth("Q").status === "auth", "插的一轮撞上登录失效，记下");
+    assert.equal(statusOf("Q")?.running, true, "循环还在，只是退避");
+    dQ.failWith = null;
+    events.emit("account.credentials", { name: "Q" });
+    await waitFor(() => accountHealth("Q").status === "ok", "又插一轮，成了就清掉");
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
 test("probe 对快照来源只验 cookie，并说明它没有事件流", async () => {
   configure({ accounts: ["Q"] });
   dQ.tree.addDir("/kk");
@@ -461,7 +570,8 @@ test("来源报 warnings（某个根列不了）：记进 lastError 让人看见
     assert.equal(st.lastError, "/gone 列目录失败：找不到");
     assert.equal(dA.changes!.commits, 1);
     assert.ok(getLifeMonitorStatus().logs.some((l) => l.includes("[warn] [A] /gone 列目录失败")));
-    assert.ok(!getLifeMonitorStatus().logs.some((l) => l.includes("轮询失败")), "不是整轮失败");
+    // 只看 A 的：日志环是全文件共用的，前面用例里别的账号撞上的「轮询失败」还在里面
+    assert.ok(!getLifeMonitorStatus().logs.some((l) => l.includes("[A] 轮询失败")), "不是整轮失败");
   } finally {
     await stopLifeMonitor();
   }

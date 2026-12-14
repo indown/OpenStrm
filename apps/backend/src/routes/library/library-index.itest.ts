@@ -18,6 +18,7 @@ import { getAll, getIndexGen, remove } from "../../db/repositories/media-library
 import { getShare } from "../../db/repositories/library-shares.js";
 import { deleteAppSetting, readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
 import { setDriveProviderFactory } from "../../services/drive/registry.js";
+import { accountHealth, clearAccountHealth } from "../../services/drive/account-health.js";
 import { ShareGoneError } from "../../services/drive/types.js";
 import { checkShare, patrolOnce, setLibraryHealthDeps, startLibraryHealth, stopLibraryHealth } from "../../services/library/health.js";
 import { INDEX_LIMITS, INDEX_SLICE, __test_whenIdle, rebuildSearchTextIfStale, setIndexerDeps, startIndexer, stopIndexer } from "../../services/library/indexer.js";
@@ -518,6 +519,33 @@ test("网络出错：同一目录重试几次，还不行就暂停一会儿（�
   [s] = await sources();
   assert.equal(s.indexStatus, "done");
   assert.equal(s.indexError, "");
+});
+
+test("账号登录失效：暂停（带原因）并记进账号状态的收藏夹那一处；到点接着抄，真问过网盘就清掉", async () => {
+  clearAccountHealth("a");
+  const movies = tree.get("/老K/1. 电影")!;
+  let failing = true;
+  share.listHook = (dirId, entries) => {
+    if (dirId === movies.id && failing) throw new Error("登录超时，请重新登录");
+    return entries;
+  };
+  await post("/api/library", { shareUrl: LINK });
+  await __test_whenIdle();
+  let [s] = await sources();
+  assert.equal(s.indexStatus, "indexing");
+  assert.match(s.indexError, /登录失效/);
+  const h = accountHealth("a");
+  assert.equal(h.status, "auth");
+  assert.deepEqual(h.entries.map((e) => [e.area, e.message]), [["library", "登录超时，请重新登录"]]);
+
+  failing = false;
+  now += 61 * 60;
+  startIndexer();
+  await __test_whenIdle();
+  [s] = await sources();
+  assert.equal(s.indexStatus, "done");
+  assert.equal(accountHealth("a").status, "ok");
+  clearAccountHealth("a");
 });
 
 test("让路：账号上有别人在排队就先等再发", async () => {

@@ -31,6 +31,7 @@ import { patchAppSettings, readAppSettings, replaceAppSettings } from "../../db/
 import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { DATA_DIR } from "../../paths.js";
 import { setDriveProviderFactory } from "../../services/drive/registry.js";
+import { clearAccountHealth, recordAccountIssue } from "../../services/drive/account-health.js";
 import { __test_resetFollows, listFollows, setFollowServiceDeps } from "../../services/follow/service.js";
 import { setOfflineTransport, type OfflineTransport } from "../../services/cloud-115/offline.js";
 import { __test_resetOffline, listFollowups, setOfflineServiceDeps } from "../../services/offline/service.js";
@@ -305,6 +306,16 @@ test("总览和任务列表；认不出的任务回 isError + hint", async () =>
     assert.equal(overview.data.token.name, "日常");
     assert.equal(overview.data.tasks, 3);
     assert.ok(Array.isArray(overview.data.notes));
+    assert.equal(overview.data.accounts[0].problem, undefined, "没问题的账号不带 problem");
+
+    // 账号状态里记着登录失效：overview 的账号带一句 problem，说在哪撞上的、网盘原话、下一步
+    recordAccountIssue(overview.data.accounts[0].name, "auth", "task", { message: "请重新登录", source: "/tv → tv" });
+    try {
+      const again = await call(client, "overview");
+      assert.match(again.data.accounts[0].problem, /^登录失效：同步任务（\/tv → tv）.*「请重新登录」；到「账户」页/);
+    } finally {
+      clearAccountHealth(overview.data.accounts[0].name);
+    }
 
     const list = await call(client, "tasks_list", { query: "movies" });
     assert.equal(list.data.total, 1);

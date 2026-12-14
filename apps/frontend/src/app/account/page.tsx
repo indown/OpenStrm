@@ -16,13 +16,18 @@ import {
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 import { TableSkeleton } from "@/components/loading";
+import { StatusBadge, TONE_CLASS } from "@/components/status-badge";
+import { useAccountHealth } from "@/components/account-health";
 import { ColumnDef } from "@tanstack/react-table";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import type { AccountHealth } from "@openstrm/shared";
 import { api, type DriveKind } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
 import { DRIVE_FULL_LABEL } from "@/lib/drive";
-import { Edit, Trash2, Plus, User, Key, KeyRound } from "lucide-react";
+import { checkMessage, fixLabel, healthBadge, healthSummary } from "@/lib/account-health";
+import { usePolling } from "@/hooks/use-polling";
+import { AlertTriangle, CheckCircle2, CircleHelp, Edit, Trash2, Plus, User, Key, KeyRound, Loader2, ShieldCheck } from "lucide-react";
 
 export type Account = {
   accountType: string;
@@ -35,7 +40,47 @@ export type Account = {
   expiresAt?: number;   // openlist 类型的令牌过期时间
   apiToken?: string;    // CloudDrive2 的 API 令牌（回来的是掩码）
   username?: string;    // CloudDrive2 没有令牌时的用户名
+  health?: AccountHealth; // 各功能用它访问网盘时撞上的登录失效 / 风控；编辑框用不着
 };
+
+/** 列表多久静默刷新一次：状态是后台的同步、监控撞上的，页面开着也得跟上 */
+const REFRESH_MS = 60_000;
+
+const UNKNOWN_HEALTH: AccountHealth = { status: "unknown", entries: [] };
+const HEALTH_ICON = { auth: AlertTriangle, blocked: AlertTriangle, ok: CheckCircle2, unknown: CircleHelp } as const;
+
+/** 状态：标签 + 在哪撞上的 + 网盘原话；登录失效的给「重新扫码 / 更新 cookie…」，打开编辑框。表格列和手机卡片共用 */
+function HealthCell({ account, onFix }: { account: Account; onFix: () => void }) {
+  const health = account.health ?? UNKNOWN_HEALTH;
+  const badge = healthBadge(health);
+  const summary = healthSummary(health);
+  const top = health.entries[0];
+  const Icon = HEALTH_ICON[health.status];
+  return (
+    // 表格单元格默认不折行：这里要折，不然原话被截在半截、line-clamp 也不出省略号
+    <div className="min-w-0 max-w-xs space-y-1 whitespace-normal">
+      <StatusBadge tone={badge.tone} title={badge.title}>
+        <Icon />
+        {badge.label}
+      </StatusBadge>
+      {summary && (
+        <div className="text-xs text-muted-foreground" title={badge.title}>
+          {summary}
+        </div>
+      )}
+      {top && (
+        <div className={`line-clamp-2 break-all text-xs ${TONE_CLASS[badge.tone].text}`} title={top.message}>
+          {top.message}
+        </div>
+      )}
+      {health.status === "auth" && (
+        <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={onFix}>
+          {fixLabel(account.accountType)}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 /** 类型徽标上的叫法：认得的用中文全称，认不出的原样给 */
 const typeLabel = (accountType: string): string => DRIVE_FULL_LABEL[accountType as DriveKind] ?? accountType;
@@ -116,18 +161,43 @@ export default function AccountPage() {
   const [editing, setEditing] = useState<Account | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
+  /** 正在检测的账号：按钮转圈，不叠着点 */
+  const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  // 全站共用的那份账号状态（侧栏角标、任务页徽标）：这里保存 / 检测 / 删除之后让它马上重拉
+  const { refresh: refreshShared } = useAccountHealth();
 
-  useEffect(() => {
-    fetchAccounts();
-  }, []);
-
-  const fetchAccounts = async () => {
+  const fetchAccounts = useCallback(async (silent = false) => {
     try {
       setData(await api.accounts.list());
     } catch (err) {
-      toast.error(apiErrorMessage(err, "获取账户列表失败"));
+      if (!silent) toast.error(apiErrorMessage(err, "获取账户列表失败"));
     } finally {
       setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAccounts();
+  }, [fetchAccounts]);
+  usePolling(() => fetchAccounts(true), REFRESH_MS);
+
+  /** 拿存着的凭据检测一次：结果 toast，这一行的状态当场换成新的 */
+  const runCheck = async (name: string) => {
+    setChecking((s) => new Set(s).add(name));
+    try {
+      const r = await api.accounts.check(name);
+      const m = checkMessage(name, r);
+      toast[m.level](m.text);
+      setData((list) => list.map((a) => (a.name === name ? { ...a, health: r.health } : a)));
+      void refreshShared();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "检测失败"));
+    } finally {
+      setChecking((s) => {
+        const next = new Set(s);
+        next.delete(name);
+        return next;
+      });
     }
   };
 
@@ -135,16 +205,49 @@ export default function AccountPage() {
     try {
       await api.accounts.remove(name);
       toast.success("删除成功");
-      fetchAccounts();
+      void fetchAccounts();
+      void refreshShared();
     } catch (err) {
       toast.error(apiErrorMessage(err, "删除失败"));
     }
   };
 
-  /** 表格和手机卡片的「编辑」都走这里：喂上那一行的数据再打开页面级的弹框 */
+  /** 表格和手机卡片的「编辑」都走这里：喂上那一行的数据再打开页面级的弹框（状态不进表单） */
   const openEditor = (account: Account) => {
-    setEditing(account);
+    setEditing({ ...account, health: undefined });
     setEditorOpen(true);
+  };
+
+  /**
+   * 保存成功：刷新列表，再拿新凭据检测一次——贴了一份过期的 cookie 当场就知道。
+   * 先等列表回来再检测：两个一起发的话，晚到的列表会把检测刚写上的状态盖回「未检测」
+   */
+  const onSaved = async (name: string) => {
+    await fetchAccounts();
+    await runCheck(name);
+  };
+
+  /** 检测按钮：表格里只有图标，手机卡片上带字 */
+  const checkButton = (account: Account, withLabel: boolean) => {
+    const busy = checking.has(account.name);
+    const icon = busy ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />;
+    return withLabel ? (
+      <Button variant="outline" size="sm" className="h-9 flex-1" disabled={busy} onClick={() => void runCheck(account.name)}>
+        {icon}
+        检测
+      </Button>
+    ) : (
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-8"
+        title="检测：用存着的凭据访问一次网盘"
+        disabled={busy}
+        onClick={() => void runCheck(account.name)}
+      >
+        {icon}
+      </Button>
+    );
   };
 
   const columns: ColumnDef<Account>[] = [
@@ -168,6 +271,11 @@ export default function AccountPage() {
       ),
     },
     {
+      id: "health",
+      header: "状态",
+      cell: ({ row }) => <HealthCell account={row.original} onFix={() => openEditor(row.original)} />,
+    },
+    {
       id: "credentials",
       header: "认证信息",
       cell: ({ row }) => <Credentials account={row.original} />,
@@ -179,6 +287,7 @@ export default function AccountPage() {
         const account = row.original;
         return (
           <div className="flex justify-end gap-1">
+            {checkButton(account, false)}
             <Button
               variant="ghost"
               size="icon"
@@ -245,6 +354,9 @@ export default function AccountPage() {
                   </Badge>
                 </div>
                 <div className="mt-3">
+                  <HealthCell account={account} onFix={() => openEditor(account)} />
+                </div>
+                <div className="mt-3">
                   <Credentials account={account} wrap />
                 </div>
                 <div className="mt-3 flex items-center gap-2 border-t pt-3">
@@ -252,6 +364,7 @@ export default function AccountPage() {
                     <Edit className="size-4" />
                     编辑
                   </Button>
+                  {checkButton(account, true)}
                   <Button
                     variant="ghost"
                     size="icon"
@@ -276,7 +389,7 @@ export default function AccountPage() {
         account={editing ?? undefined}
         open={editorOpen}
         onOpenChange={setEditorOpen}
-        onSuccess={fetchAccounts}
+        onSuccess={onSaved}
       />
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>

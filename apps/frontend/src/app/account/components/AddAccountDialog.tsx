@@ -84,7 +84,8 @@ export type AccountFormValues = z.infer<typeof accountFormSchema>;
 interface AddAccountDialogProps {
   account?: AccountFormValues; // 编辑模式
   trigger?: React.ReactNode;   // 自定义按钮
-  onSuccess?: () => void;      // 新增/编辑成功后的回调
+  /** 新增 / 编辑成功后的回调，带上存好的账号名：账户页拿它刷新列表、顺手检测一次 */
+  onSuccess?: (name: string) => void;
   /** 受控模式：页面统一管一个编辑弹框时传入 open / onOpenChange；不传则自己管 open（"新增账户"按钮那种用法） */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -188,8 +189,8 @@ export function AddAccountDialog({ account, trigger, onSuccess, open: openProp, 
         toast("账号添加成功");
       }
 
-      // 调用回调刷新列表
-      onSuccess?.();
+      // 调用回调刷新列表（账户页还会拿这份凭据检测一次）
+      onSuccess?.(values.name);
 
       setOpen(false);
     } catch (err) {

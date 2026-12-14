@@ -5,6 +5,8 @@
  *                  听的：organize/auto —— 按任务的整理设置决定要不要自动整理（startAutoOrganize 订阅）
  *   task.finished  一个同步任务不在跑了（跑完、启动阶段就结束、被取消都算）：task/registry 发。
  *                  听的：life/monitor —— 同步期间记下的变化不用等下一轮，马上补
+ *   account.credentials  账户页换了某个账号的凭据（cookie / 密码 / 令牌 / 地址）：routes/account 发。
+ *                  听的：life/monitor —— 当初因为登录失效没起来的账号再起一次，在退避的马上跑一轮
  *
  * 只是触发，不是请求 / 应答：要拿结果的（复制登记要知道排上几条）照旧直接调用。
  */
@@ -29,9 +31,15 @@ export interface TaskFinishedEvent {
   taskId: string;
 }
 
+export interface AccountCredentialsEvent {
+  /** 账号名 */
+  name: string;
+}
+
 export interface AppEvents {
   "files.landed": FilesLandedEvent;
   "task.finished": TaskFinishedEvent;
+  "account.credentials": AccountCredentialsEvent;
 }
 
 export const events = createEmitter<AppEvents>(moduleLogger("events"));

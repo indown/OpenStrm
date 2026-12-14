@@ -21,6 +21,7 @@ import { listTasks, replaceTasks, updateTask } from "../../db/repositories/tasks
 import { DATA_DIR } from "../../paths.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
+import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import type { ChangeEvent } from "../drive/types.js";
 import { handleCreate, handleRemove, type LifeContext } from "../life/handlers.js";
 import { isTaskRunning } from "../task/registry.js";
@@ -273,7 +274,8 @@ test("上传前重查：网盘上已经有同内容的就不传；网盘那份�
   assert.ok(msgs.some((m) => m.includes("网盘那边变了")));
 });
 
-test("账号问题（登录失效）→ 整个停下，后面的不再传", async () => {
+test("账号问题（登录失效）→ 整个停下，后面的不再传；记进账号状态的元数据上传那一处，下次传成一个就清掉", async () => {
+  clearAccountHealth("m115");
   writeLocal("S2/a.nfo", "a");
   writeLocal("S2/b.nfo", "b");
   cloudFile("S2/video.mkv", "v");
@@ -289,6 +291,16 @@ test("账号问题（登录失效）→ 整个停下，后面的不再传", asyn
   assert.equal(u?.state, "stopped");
   assert.match(String(u?.reason), /登录失效/);
   assert.equal(u?.uploaded, 0);
+  const h = accountHealth("m115");
+  assert.equal(h.status, "auth");
+  assert.deepEqual(h.entries.map((e) => [e.area, e.source]), [["upload", "lib/Show → meta-itest/Show"]]);
+
+  const again = execFor();
+  submitMetaUploads({ task, executionId: again, uploads: [up("S2/a.nfo")] });
+  await waitMetaUploads(TASK);
+  assert.equal(getTaskExecution(again)!.summary.meta?.upload?.uploaded, 1);
+  assert.equal(accountHealth("m115").status, "ok");
+  clearAccountHealth("m115");
 });
 
 test("任务上有整理在跑 → 停下；整理结束后自动补跑一轮同步，剩下的传上去", async () => {

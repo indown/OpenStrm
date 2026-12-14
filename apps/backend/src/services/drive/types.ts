@@ -188,6 +188,12 @@ export interface DriveProvider {
   dirFingerprints?(paths: string[], opts?: ReadOptions): Promise<Map<string, DirFingerprint>>;
   downloadLink(path: string, opts?: { token?: string; signal?: AbortSignal }): Promise<DriveLink>;
   classifyError(err: unknown): AccountIssue | null;
+  /**
+   * 账户页的「检测」：发一次最便宜的、要登录态的请求，确认凭据还能用；失败原样抛（classifyError 认）。
+   * 不能落在本地缓存上（不然刚换的凭据碰都没碰网盘就「通过」），也别让挂载层刷新（OpenList 的 refresh 要写权限，
+   * 只读账号会被当成登录失效）。没实现的由调用方列一下根目录（listDir(rootId)，不带 fresh）
+   */
+  probe?(signal?: AbortSignal): Promise<void>;
   /** 列过某个目录后把结果告诉网盘（115 借它维护 id → 路径缓存，变更监控靠它找移动前的旧路径）；别家不用实现 */
   rememberListing?(dirPath: string, entries: DriveEntry[]): void;
   /** 给界面看的提示：校验页那句「115 目录信息有几分钟缓存」 */

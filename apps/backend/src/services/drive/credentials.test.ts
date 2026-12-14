@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { credentialProblem, missingCredentials } from "./credentials.js";
+import { credentialProblem, credentialsChanged, missingCredentials, staleSessionPatch } from "./credentials.js";
 
 test("credentialProblem：115 的 A1 cookie 报 WEB_COOKIE，别的端、别的网盘、没有 UID 的都放过", () => {
   assert.equal(credentialProblem("115", "UID=12_A1_123; CID=c; SEID=s")?.code, "WEB_COOKIE");
@@ -33,4 +33,30 @@ test("missingCredentials：四种账号各缺什么；没带 accountType（只�
   assert.equal(missingCredentials({ accountType: "cd2", name: "a", url: "https://cd2.example.com/", username: "u", password: "p" }), null);
 
   assert.equal(missingCredentials({ name: "a", note: "x" }), null);
+});
+
+test("credentialsChanged：换 cookie / 密码 / 令牌 / 用户名 / 地址 / 类型才算；只写回 OpenList 的 token、改不相干的字段不算", () => {
+  const c115 = { accountType: "115", name: "a", cookie: "UID=12_D1_123; CID=c; SEID=s" };
+  assert.equal(credentialsChanged(c115, { ...c115 }), false);
+  assert.equal(credentialsChanged(c115, { ...c115, note: "x" }), false);
+  assert.equal(credentialsChanged(c115, { ...c115, cookie: "UID=12_D1_456; CID=c; SEID=s" }), true);
+
+  const ol = { accountType: "openlist", name: "o", account: "u", password: "p", url: "http://ol" };
+  assert.equal(credentialsChanged(ol, { ...ol, token: "t", expiresAt: 1 }), false, "任务登录后写回的令牌不是用户换的凭据");
+  assert.equal(credentialsChanged(ol, { ...ol, password: "p2" }), true);
+  assert.equal(credentialsChanged(ol, { ...ol, account: "u2" }), true);
+  assert.equal(credentialsChanged(ol, { ...ol, url: "http://ol2" }), true);
+
+  const cd2 = { accountType: "cd2", name: "c", url: "http://cd2:19798", apiToken: "t1" };
+  assert.equal(credentialsChanged(cd2, { ...cd2, apiToken: "t2" }), true);
+  assert.equal(credentialsChanged(cd2, { ...cd2, username: "me" }), true);
+  assert.equal(credentialsChanged(cd2, { ...cd2, accountType: "openlist" }), true);
+  // 缺字段和空串一样：CD2 只用令牌时库里没有 username，表单交回空串不算换了
+  assert.equal(credentialsChanged(cd2, { ...cd2, username: "", password: "" }), false);
+});
+
+test("staleSessionPatch：账号里存着登录令牌（OpenList）的才作废，别的账号回 null", () => {
+  assert.deepEqual(staleSessionPatch({ accountType: "openlist", token: "t", expiresAt: 1 }), { token: "", expiresAt: 0 });
+  assert.equal(staleSessionPatch({ accountType: "openlist", token: "", expiresAt: 0 }), null);
+  assert.equal(staleSessionPatch({ accountType: "115", cookie: "c" }), null);
 });

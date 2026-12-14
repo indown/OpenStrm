@@ -7,7 +7,7 @@ import axios from "axios";
 import type { Account115 } from "@openstrm/shared";
 import { readAppSettings } from "../../../db/repositories/settings.js";
 import { PermanentError } from "../../../lib/errors.js";
-import { Cloud115ApiError, Cloud115Error, exportDirParse, fsBatchRename, fsDeleteMany, fsDirGetId, fsMkdir, fsMove, fsSearchFiles, getDownloadUrlWeb, getIdToPath, listDirEntries, type DriveEntry as RawEntry } from "../../cloud-115/client.js";
+import { Cloud115ApiError, Cloud115Error, exportDirParse, fsBatchRename, fsDeleteMany, fsDirGetId, fsFiles, fsMkdir, fsMove, fsSearchFiles, getDownloadUrlWeb, getIdToPath, listDirEntries, type DriveEntry as RawEntry } from "../../cloud-115/client.js";
 import { isLandedUnknown, uploadFile115, type Uploaded115 } from "../../cloud-115/upload.js";
 import { sha1OfFile } from "../../../lib/fs.js";
 import { moduleLogger } from "../../../lib/logger.js";
@@ -207,10 +207,19 @@ interface ClientDeps {
   uploadFile115: typeof uploadFile115;
   /** 上传结果没拿到时核对用的列目录 */
   listDirEntries: typeof listDirEntries;
+  /** 账户页「检测」：webapi 列一条根目录 + proapi 取一次直链 */
+  fsFiles: typeof fsFiles;
+  getDownloadUrlWeb: typeof getDownloadUrlWeb;
   /** 核对隔多久列一次：115 登记可能慢几秒 */
   landedCheckDelaysMs: number[];
 }
-const realDeps: ClientDeps = { fsDirGetId, fsSearchFiles, resolveDirPath, uploadFile115, listDirEntries, landedCheckDelaysMs: [0, 2000, 4000] };
+const realDeps: ClientDeps = { fsDirGetId, fsSearchFiles, resolveDirPath, uploadFile115, listDirEntries, fsFiles, getDownloadUrlWeb, landedCheckDelaysMs: [0, 2000, 4000] };
+
+/**
+ * 检测时拿去 proapi 取直链的 pickcode：编出来的。会话认了的话 115 回「文件不存在」这类文件层面的错，
+ * 会话不认回 errno 99「请重新登录」（2026-12-14 真机核过）
+ */
+const PROBE_PICKCODE = "openstrmprobe";
 let deps: ClientDeps = { ...realDeps };
 /** 测试用：换掉打 115 的函数；传 null 恢复 */
 export function setCloud115ProviderDeps(partial: Partial<ClientDeps> | null): void {
@@ -285,6 +294,25 @@ export class Cloud115Provider implements DriveProvider {
 
   async listDir(id: string, signal?: AbortSignal, opts?: { fresh?: boolean }): Promise<DriveEntry[]> {
     return (await listDirEntries(id || "0", this.ctx(signal), undefined, { fresh: opts?.fresh })).map(toDriveEntry);
+  }
+
+  /**
+   * 检测：webapi、proapi 各问一次，两边都能用才算过——同步的导出目录树、取直链走 proapi，网页版 cookie 只在那边被拒，
+   * 光问 webapi 会把同步任务那边记下的登录失效错清掉。
+   *   - webapi：列一条根目录，必须带 fresh。进程内目录缓存的键里只有 cookie 的前 20 个字符，同一个人换了新 cookie
+   *     也可能撞上旧的那份，不带 fresh 的话刚换的 cookie 碰都没碰网盘就「通过」了
+   *   - proapi：拿编出来的 pickcode 取直链。回文件层面的错（目录 404「文件上传不完整」、编的 50015「文件不存在或已删除」）
+   *     说明会话认了，算过；登录失效 / 风控 / 连不上照常抛
+   */
+  async probe(signal?: AbortSignal): Promise<void> {
+    const ctx = this.ctx(signal);
+    await deps.fsFiles("0", { ...ctx, limit: 1, offset: 0, fresh: true });
+    try {
+      await deps.getDownloadUrlWeb(PROBE_PICKCODE, ctx);
+    } catch (err) {
+      if (err instanceof Cloud115ApiError && this.classifyError(err) === null) return;
+      throw err;
+    }
   }
 
   /**

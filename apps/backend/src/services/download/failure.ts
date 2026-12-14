@@ -8,7 +8,7 @@
  * 账号问题（登录失效 / 风控）的判断也在那边（accountIssueOf），和整理那边同一份。
  */
 import axios from "axios";
-import type { FileFailureAction, FileFailureKind } from "@openstrm/shared";
+import type { FileFailureAction, FileFailureKind, TaskStopInfo } from "@openstrm/shared";
 import { isAbortError, messageOf, PermanentError } from "../../lib/errors.js";
 import { accountIssueOf, driveErrorFacts } from "../drive/errors.js";
 import type { DriveProvider } from "../drive/types.js";
@@ -91,6 +91,15 @@ const INVALID_NAME = {
 const GONE = { message: "网盘上已经没有这个文件", advice: "不用处理：下次全量同步会把本地多余的清掉" };
 const AUTH = { message: "账号登录失效", advice: "到「账户」页更新 cookie、密码或令牌（115 可以直接重新扫码），再重新同步" };
 const BLOCKED = { message: "账号被网盘风控", advice: "停一会再跑，短时间内别再触发；看「账户」页的状态" };
+
+/**
+ * 任务起不来是因为账号（拉目录树就撞上登录失效 / 风控）：执行记录里和中途整轮停一样记，日志页给原因、建议和去账户页的链接。
+ * 起不来时一行日志都没有，网盘的原话只能放进 message 里
+ */
+export function accountStopInfo(issue: "auth" | "blocked", detail: string): TaskStopInfo {
+  const base = issue === "auth" ? AUTH : BLOCKED;
+  return { reason: issue, message: `${base.message}（${detail}）`, advice: base.advice, remaining: 0 };
+}
 
 export function classifyFileFailure(err: unknown, ctx: FileFailureContext): FileFailure {
   const detail = messageOf(err);

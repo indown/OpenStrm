@@ -14,6 +14,7 @@ import { extraFilesModeOf } from "../../../lib/extra-files-mode.js";
 import { metaUploadStatus } from "../../meta-sync/uploader.js";
 import { copyBlockerFor } from "../../copy/paths.js";
 import { KIND_LABEL, providerFor } from "../../drive/registry.js";
+import { accountHealth, AREA_LABEL } from "../../drive/account-health.js";
 import { getLifeMonitorStatus } from "../../life/monitor.js";
 import { listFollowups } from "../../offline/service.js";
 import { listAttention } from "../../organize/run.js";
@@ -46,11 +47,26 @@ export function runningState(task: TaskDefinition) {
   };
 }
 
+/**
+ * 账号状态里记着的问题，一句话：「登录失效：同步任务（/tv → tv）2026-12-14 10:03 报『请重新登录』，另有 1 处；到「账户」页……」。
+ * 没问题回 null（字段不出现）
+ */
+function accountProblem(name: string): string | null {
+  const health = accountHealth(name);
+  const top = health.entries[0];
+  if (!top) return null;
+  const head = health.status === "auth" ? "登录失效" : "被网盘风控";
+  const where = `${AREA_LABEL[top.area]}${top.source ? `（${top.source}）` : ""}`;
+  const more = health.entries.length > 1 ? `，另有 ${health.entries.length - 1} 处` : "";
+  const next = health.status === "auth" ? "到「账户」页更新 cookie、密码或令牌（115 可以重新扫码）" : "停一会再试，短时间内别反复触发";
+  return `${head}：${where} ${fmtTime(top.at)} 报「${top.message}」${more}；${next}`;
+}
+
 export const overviewTool = defineTool({
   name: "overview",
   title: "总览",
   description:
-    "一眼看全 OpenStrm 的现状：版本、网盘账号、正在跑的同步、网盘监控、要人管的整理（待确认的清单、有失败的，最近 5 条）、云下载待回执、「复制到 OpenList」配没配好和队列里在跑的 / 失败的、资源搜索配没配、收藏夹（收藏了几个分享、失效的、在建索引的、认出了几部作品）、最近 24 小时失败的同步，以及当前令牌的权限。开始干活前先调它。",
+    "一眼看全 OpenStrm 的现状：版本、网盘账号（登录失效 / 被风控的带 problem）、正在跑的同步、网盘监控、要人管的整理（待确认的清单、有失败的，最近 5 条）、云下载待回执、「复制到 OpenList」配没配好和队列里在跑的 / 失败的、资源搜索配没配、收藏夹（收藏了几个分享、失效的、在建索引的、认出了几部作品）、最近 24 小时失败的同步，以及当前令牌的权限。开始干活前先调它。",
   scope: "read",
   toolset: null,
   annotations: LOCAL_READ,
@@ -64,12 +80,14 @@ export const overviewTool = defineTool({
     const accounts = listAccounts().map((a) => {
       const p = providerFor(a);
       const mon = lifeByAccount.get(a.name);
+      const problem = accountProblem(a.name);
       return {
         name: a.name,
         type: KIND_LABEL[p.kind],
         canShare: p.capabilities.share,
         canOffline: p.kind === "115",
         ...(mon ? { monitor: mon.running ? "运行中" : "未运行", ...(mon.lastError ? { monitorError: mon.lastError } : {}) } : {}),
+        ...(problem ? { problem } : {}),
       };
     });
 

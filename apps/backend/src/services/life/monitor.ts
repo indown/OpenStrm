@@ -45,6 +45,8 @@ import { events } from "../events.js";
 import { effectiveAutoMode } from "../organize/auto.js";
 import { providerFor } from "../drive/registry.js";
 import { normalizePath, type AccountIssue, type ChangeCursor, type ChangeEvent, type ChangeKind, type ChangeLog, type ChangeSource, type DriveProvider, type ProbeResult } from "../drive/types.js";
+import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
+import { accountIssueOf, accountIssueOfMessage } from "../drive/errors.js";
 import { isTaskRunning } from "../task/registry.js";
 import { DeferralGate } from "./deferral.js";
 import { flushEmbyRefresh, getEmbyRefreshState, scheduleEmbyRefresh } from "../media-server.js";
@@ -161,6 +163,15 @@ function pickProvider(name: string): DriveProvider | null {
   return provider.capabilities.changes && provider.changes ? provider : null;
 }
 
+/** 另一个在跑、cookie 和这个账号一模一样的账号：同一个网盘只监控一次（换了凭据后补起时用） */
+function runningTwinOf(name: string): string | null {
+  const cookieOf = (n: string) => (getAccount(n) as { cookie?: string } | null)?.cookie;
+  const cookie = cookieOf(name);
+  if (!cookie) return null;
+  for (const m of monitors.values()) if (m.name !== name && m.running && cookieOf(m.name) === cookie) return m.name;
+  return null;
+}
+
 /**
  * 配置里要监控哪些账号：accounts 非空就是这些，否则全部能监控的账号。
  * 名字原样比对，不 trim：账号名以账户表里存的为准。保序去重；对不上账号表的照样返回，
@@ -267,6 +278,12 @@ class AccountMonitor {
   private readonly replayAttempts = new Map<string, number>();
   /** 注销「同步任务结束了」的监听 */
   private offTaskFinished: (() => void) | null = null;
+  /** 注销「账户页换了凭据」的监听（见 watchCredentials） */
+  private offCredentials: (() => void) | null = null;
+  /** 换了凭据后正在补起：连着保存两次别起出两条循环 */
+  private restarting = false;
+  /** 整次停掉 / 被新的一次启动换掉了：晚到的门禁结果不能再把它起起来 */
+  private disposed = false;
 
   constructor(
     readonly name: string,
@@ -310,6 +327,9 @@ class AccountMonitor {
       this.lastError = message;
       // cookie 失效 / 被封控才值得打扰人；认不出的不发，同一原因一小时只发一次
       if (reason) void notify({ type: "account-alert", account: this.name, reason, source: "网盘监控", issue: issueFromDrive(issue) });
+      // 账号状态也记一笔（reason 是网盘回的原话，来源没给 issue 的按它认）；起不来的等账户页换了凭据再起一次
+      recordAccountIssue(this.name, issue ?? (reason ? accountIssueOfMessage(reason) : null), "monitor", { message: reason ?? message });
+      this.watchCredentials(cfg, intervalMs);
       return { ok: false, message };
     };
     const provider = pickProvider(this.name);
@@ -321,9 +341,13 @@ class AccountMonitor {
     } catch (err) {
       if (this.signal.aborted || isAbortError(err)) return { ok: false, message: CANCELLED };
       const msg = err instanceof Error ? err.message : String(err);
-      return fail(`变更来源不可用：${msg}`, msg, provider.classifyError(err));
+      return fail(`变更来源不可用：${msg}`, msg, accountIssueOf(provider, err));
     }
-    if (this.signal.aborted) return { ok: false, message: CANCELLED };
+    // 过门禁要几秒：这期间整次被停了、或者这个实例被新的一次启动换掉了（换了凭据后的补起和人点启动 / 停止撞在一起），
+    // 就别起了——起出来的循环不在 monitors 里，谁也停不掉，还和新的那条抢同一个账号的游标
+    if (this.signal.aborted || this.disposed || monitors.get(this.name) !== this) return { ok: false, message: CANCELLED };
+    // 门禁真拉过一条变更：这个账号在监控这边是好的
+    noteAccountOk(this.name, "monitor");
 
     this.source = source;
     const pullMode = cfg.pullMode ?? "latest";
@@ -355,12 +379,60 @@ class AccountMonitor {
       if (getTask(taskId)?.account !== this.name || countDeferredLifeEvents(this.name) === 0) return;
       this.loop?.nudge(REPLAY_NUDGE_MS);
     });
+    this.watchCredentials(cfg, intervalMs);
     this.loop.start();
     return { ok: true, message: "已启动" };
   }
 
+  /**
+   * 账户页换了这个账号的凭据（routes/account 发 account.credentials）：
+   *   - 在跑：插一轮。cookie 失效时循环在退避（最多十分钟一轮），换好了不用干等
+   *   - 当初没起来（启动时 cookie 已经失效）：再起一次。以前要去监控页手动重启
+   * 整次启动被停了、这个实例被新的一次启动换掉了，都不管
+   */
+  private watchCredentials(cfg: LifeMonitorSettings, intervalMs: number): void {
+    if (this.offCredentials || this.disposed) return;
+    this.offCredentials = events.on("account.credentials", ({ name }) => {
+      if (name !== this.name || this.signal.aborted || this.retired || monitors.get(this.name) !== this) return;
+      if (this.running) {
+        this.loop?.nudge(REPLAY_NUDGE_MS);
+        return;
+      }
+      if (this.restarting) return;
+      void this.restartAfterCredentials(cfg, intervalMs);
+    });
+  }
+
+  private async restartAfterCredentials(cfg: LifeMonitorSettings, intervalMs: number): Promise<void> {
+    this.restarting = true;
+    try {
+      // 换成了和另一个在跑的账号一样的 cookie：同一个网盘只监控一次（和整体启动时的规矩一样）
+      const twin = runningTwinOf(this.name);
+      if (twin) {
+        this.skip(`cookie 和账号 ${twin} 相同，同一个网盘只监控一次`);
+        return;
+      }
+      this.log("info", "账户页换了凭据，再启动一次");
+      const r = await this.start(cfg, intervalMs);
+      if (!r.ok && r.message !== CANCELLED) this.log("warn", `还是没起来：${r.message}`);
+    } catch (err) {
+      // 门禁之外的同步代码炸了（磁盘满之类）：和整体启动时一样按这个账号起不来记
+      this.lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.restarting = false;
+    }
+  }
+
+  /** 不再听事件：整次停掉、被新的一次启动换掉时调 */
+  dispose(): void {
+    this.disposed = true;
+    this.offCredentials?.();
+    this.offCredentials = null;
+  }
+
   /** 停这条循环：把睡在两轮之间的等待叫醒，等在跑的那一轮收尾（整体的 signal 已经掐了，它会很快退出） */
   async stop(): Promise<void> {
+    this.dispose();
     await this.loop?.stop();
   }
 
@@ -379,12 +451,16 @@ class AccountMonitor {
     try {
       // 部分根没拉到时 warnings 留在 lastError 让状态页看见；全好才清掉
       this.lastError = (await this.runOnce(provider, this.signal)) ?? null;
+      noteAccountOk(this.name, "monitor");
     } catch (err) {
       if (this.signal.aborted) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
       this.log("error", `轮询失败：${msg}`);
-      void notify({ type: "account-alert", account: this.name, reason: msg, source: "网盘监控", issue: issueFromDrive(provider.classifyError(err)) });
+      // 通知和账号状态用同一个判断，和失败分类器也是同一份
+      const issue = accountIssueOf(provider, err);
+      void notify({ type: "account-alert", account: this.name, reason: msg, source: "网盘监控", issue: issueFromDrive(issue) });
+      recordAccountIssue(this.name, issue, "monitor", { message: msg });
       this.log("info", "稍后重试；连续失败会把间隔逐步拉长，最多十分钟");
       throw err;
     }
@@ -394,6 +470,7 @@ class AccountMonitor {
   private exited(): void {
     this.offTaskFinished?.();
     this.offTaskFinished = null;
+    this.dispose();
     writeKv(KEY.lifeCursor(this.name), this.cursor);
     this.running = false;
     // 文件已经落盘了，攒着的 Emby 刷新不能丢；但别的账号还在跑就留给它们继续攒，最后一条退出时才发
@@ -628,6 +705,8 @@ export function startLifeMonitor(): Promise<StartResult> {
 
 async function doStart(): Promise<StartResult> {
   const ctl = new AbortController();
+  // 上一次启动的信号掐掉再换：走到这里说明它一条都没在跑，但换了凭据后的补起可能正在过门禁，得让它知道自己作废了
+  generation?.abort();
   generation = ctl;
   const none = (message: string): StartResult => ({ ok: false, message, started: [], failed: [] });
 
@@ -653,6 +732,8 @@ async function doStart(): Promise<StartResult> {
     else firstByCookie.set(cookie, name);
   }
 
+  // 上一次启动里没起来的那些还挂着「换了凭据再起」的监听：换成新的一批之前摘掉
+  for (const m of monitors.values()) m.dispose();
   monitors.clear();
   const intervalMs = intervalSeconds(cfg) * 1000;
   const results = await Promise.all(
@@ -686,7 +767,12 @@ async function doStart(): Promise<StartResult> {
 export async function stopLifeMonitor(): Promise<{ ok: boolean; message: string }> {
   const ctl = generation;
   const active = ctl !== null && !ctl.signal.aborted && (startPromise !== null || runningMonitors().length > 0);
-  if (!active) return { ok: true, message: "网盘监控未在运行" };
+  if (!active) {
+    // 一个都没起来的那次启动还挂着「换了凭据再起」的监听、可能还有正在过门禁的补起：人按了停，都不该再自己起来
+    ctl?.abort();
+    for (const m of monitors.values()) m.dispose();
+    return { ok: true, message: "网盘监控未在运行" };
+  }
   // 一掐全退：过门禁的请求被中止、睡着的醒来、处理中的事件做完这条就停
   ctl.abort();
   if (startPromise) {

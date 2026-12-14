@@ -40,6 +40,42 @@ test("getid 抛错（请重新登录 / 超时）→ 原样抛出，不是「目�
   assert.equal(provider.classifyError(new Error("115：请重新登录（errno 990001）")), null, "只认接口层的错误类，普通 Error 的文案不猜（里面可能是路径）");
 });
 
+test("probe（账户页的检测）：webapi 列一条根目录（必须 fresh）+ proapi 拿编的 pickcode 取直链；回文件层面的错算过，登录失效 / 连不上照常抛", async () => {
+  const seen: string[] = [];
+  const answer = (err: Error | null) => async (pickcode: string | number) => {
+    seen.push(`download ${pickcode}`);
+    if (err) throw err;
+    return "";
+  };
+  const okFiles = async (cid: number | string, opts: { limit?: number; fresh?: boolean }) => {
+    seen.push(`files ${cid} limit=${opts.limit} fresh=${opts.fresh}`);
+    return { data: [], count: 0 } as never;
+  };
+  // 会话认了：115 回「文件不存在」（编的 pickcode）——算过
+  setCloud115ProviderDeps({ fsFiles: okFiles, getDownloadUrlWeb: answer(new Cloud115ApiError("115：文件不存在或已删除。（errno 50015，/android/2.0/ufile/download）", 50015)) });
+  await provider.probe();
+  assert.deepEqual(seen, ["files 0 limit=1 fresh=true", "download openstrmprobe"], "不带 fresh 会落在进程内的目录缓存上，换了 cookie 也可能「通过」");
+
+  // proapi 不认（网页版 cookie 就是这样：webapi 能列、proapi 回 errno 99）：照常抛，分类器认成登录失效
+  setCloud115ProviderDeps({ fsFiles: okFiles, getDownloadUrlWeb: answer(new Cloud115ApiError("115：请重新登录（errno 99，/android/2.0/ufile/download）", 99)) });
+  await assert.rejects(provider.probe(), (e: unknown) => provider.classifyError(e) === "auth");
+
+  // 连不上不是 115 的回答：照常抛（检测那边按网络问题说，不记）
+  setCloud115ProviderDeps({ fsFiles: okFiles, getDownloadUrlWeb: answer(new Error("connect ECONNREFUSED")) });
+  await assert.rejects(provider.probe(), /ECONNREFUSED/);
+
+  // webapi 就不认：不再问 proapi
+  seen.length = 0;
+  setCloud115ProviderDeps({
+    fsFiles: async () => {
+      throw new Cloud115ApiError("115：登录超时（errno 990001）", 990001);
+    },
+    getDownloadUrlWeb: answer(null),
+  });
+  await assert.rejects(provider.probe(), (e: unknown) => provider.classifyError(e) === "auth");
+  assert.deepEqual(seen, []);
+});
+
 /* ------------------------- listMetaFiles（元数据双向同步） ------------------------- */
 
 type SearchCall = { cid: string; suffix: string; offset: number };

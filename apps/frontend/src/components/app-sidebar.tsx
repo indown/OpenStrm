@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/sidebar";
 import { useOrganizeAttentionCount } from "@/hooks/use-organize-attention";
 import { useUpdateBadge } from "@/hooks/use-update-badge";
+import { useAccountHealth } from "@/components/account-health";
 import { NAV_GROUPS, isNavActive } from "@/lib/nav";
 
 // 构建时由 next.config.ts 注入（APP_VERSION 或 package.json 的版本）
@@ -34,6 +35,8 @@ export function AppSidebar() {
   const organizeAttention = useOrganizeAttentionCount();
   // 版本号旁边的小点：有新版本才亮（读缓存，不联网）
   const update = useUpdateBadge();
+  // 「账户」的角标：登录失效 / 被风控的账号有几个（全站共用的那份账号状态）
+  const accountProblems = useAccountHealth().problems.size;
   // 手机上侧栏是抽屉，点了导航得自己收起来，shadcn 不会代劳；桌面上什么都不做
   const closeOnMobile = () => {
     if (isMobile) setOpenMobile(false);
@@ -77,6 +80,15 @@ export function AppSidebar() {
                     </SidebarMenuButton>
                     {item.url === "/organize" && organizeAttention > 0 && (
                       <SidebarMenuBadge className="bg-brand/15 text-brand">{organizeAttention > 99 ? "99+" : organizeAttention}</SidebarMenuBadge>
+                    )}
+                    {item.url === "/account" && accountProblems > 0 && (
+                      // 悬停、在账户页时 shadcn 默认把角标字色换成侧栏前景色：这里一直保持红色，暗色下才看得出是告警
+                      <SidebarMenuBadge
+                        className="bg-destructive/15 text-destructive peer-hover/menu-button:text-destructive peer-data-[active=true]/menu-button:text-destructive"
+                        aria-label={`${accountProblems} 个账号登录失效或被风控`}
+                      >
+                        {accountProblems}
+                      </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
                 ))}

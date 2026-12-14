@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AppSidebar } from "@/components/app-sidebar";
+import { AccountHealthProvider } from "@/components/account-health";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { apiErrorBody, clearToken } from "@/lib/axios";
 import { api, type HdhiveResourceItem, type HdhiveTmdbItem } from "@/lib/api";
@@ -235,7 +236,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   };
 
   return (
-    <>
+    <AccountHealthProvider>
       <SidebarProvider>
         <AppSidebar />
         {/* 内容列是浅灰画布，表格和面板用 bg-card 浮在上面；暗色下画布就是 background，面板靠 card 更亮来区分。
@@ -383,6 +384,6 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
           onPan115Unlocked={handle115UnlockedFromHdhive}
         />
       )}
-    </>
+    </AccountHealthProvider>
   );
 }

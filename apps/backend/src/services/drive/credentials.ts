@@ -38,6 +38,29 @@ export function missingCredentials(input: object): string | null {
   }
 }
 
+/**
+ * 换了这些字段就算换了凭据：之前撞上的登录失效不作数了，账号状态清掉、网盘监控补起。
+ * OpenList 的 token / expiresAt 是任务自己登录后写回的，夸克轮换的 __puus 在 cookie 里但走的不是保存账号这条路，都不在这里
+ */
+const CREDENTIAL_FIELDS = ["accountType", "cookie", "password", "apiToken", "account", "username", "url"] as const;
+
+/** 保存账号前后凭据变没变。两边都得是库里的原值（掩码换回之后），按字段比，不按网盘分叉 */
+export function credentialsChanged(before: object, after: object): boolean {
+  const a = before as Record<string, unknown>;
+  const b = after as Record<string, unknown>;
+  return CREDENTIAL_FIELDS.some((f) => (a[f] ?? "") !== (b[f] ?? ""));
+}
+
+/**
+ * 换了凭据时要一起作废的：任务登录换来、存在账号里的令牌（OpenList 的 token / expiresAt）。它属于旧凭据——
+ * 留着的话，改错的密码检测照样「通过」（拿着旧令牌直接列目录，47 小时后才露馅），换了地址还会把旧令牌发给新地址。
+ * 按字段看、不按网盘分叉；没有缓存令牌的账号回 null
+ */
+export function staleSessionPatch(account: object): Record<string, unknown> | null {
+  const token = (account as { token?: unknown }).token;
+  return typeof token === "string" && token ? { token: "", expiresAt: 0 } : null;
+}
+
 /** 这份新给的 cookie 存进去会出什么问题；没问题回 null */
 export function credentialProblem(accountType: unknown, cookie: unknown): CredentialProblem | null {
   if (accountType === "115" && typeof cookie === "string" && isWebCookie(cookie)) {

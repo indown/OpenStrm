@@ -11,8 +11,8 @@
  *     真正的逐文件复制在 /api/task/copy/undone 里，调用方要一并盯（见 offline/service.ts）。
  */
 import axios, { isAxiosError } from "axios";
-import type { AccountOpenlist } from "@openstrm/shared";
-import { updateAccount } from "../../db/repositories/accounts.js";
+import type { AccountInfo, AccountOpenlist } from "@openstrm/shared";
+import { updateAccount, updateAccountWith } from "../../db/repositories/accounts.js";
 import { DEFAULT_TIMEOUT_MS } from "../../lib/http.js";
 import { isAbortError, PermanentError } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
@@ -35,9 +35,22 @@ export class OpenlistError extends Error {
   }
 }
 
-/** OpenList 明确说没有这个路径（不是连不上）：object not found 等 */
+/**
+ * 换 token 那一步失败。transport = 连不上 OpenList（值得重试）；不是 transport 的是 OpenList 明确拒了。
+ * 2026-12-14 对着 openlistteam/openlist 最新镜像核过：密码错、用户不存在都是 HTTP 200 + code 401「Invalid username or password」
+ * （老版本 AList 是 400「password is incorrect」）；连错 5 次之后回 429「Too many unsuccessful sign-in attempts…」，
+ * 这段时间里对的密码也回 429。改了密码之后任务、检测撞上的就是这个
+ */
+export class OpenlistLoginError extends OpenlistError {
+  constructor(message: string, code?: number, transport = false) {
+    super(message, code, transport);
+    this.name = "OpenlistLoginError";
+  }
+}
+
+/** OpenList 明确说没有这个路径（不是连不上）：object not found 等。登录那一步的「user not found」不是路径没了 */
 export const isOpenlistMissing = (err: unknown): boolean =>
-  err instanceof OpenlistError && !err.transport && /not found|不存在|no such/i.test(err.message);
+  err instanceof OpenlistError && !(err instanceof OpenlistLoginError) && !err.transport && /not found|不存在|no such/i.test(err.message);
 
 /** OpenList 说这个路径不在任何存储下（failed get storage: storage not found）：多半是挂载根填错了 */
 export const isOpenlistStorageMissing = (err: unknown): boolean =>
@@ -50,8 +63,17 @@ interface Envelope<T> {
 }
 
 /**
+ * 这次登录用的地址、用户名、密码和库里现在的一样吗。不一样说明登录飞着的时候用户在账户页换了凭据
+ * （那边已经把旧令牌清掉了），旧凭据换来的令牌不能写回去
+ */
+function sameLogin(stored: AccountInfo, used: AccountOpenlist): boolean {
+  const s = stored as Partial<AccountOpenlist>;
+  return s.url === used.url && s.account === used.account && s.password === used.password;
+}
+
+/**
  * 拿一个可用的 token：缓存在 accounts 表里的还没过期就直接用，否则重新登录并写回。
- * updateAccount 是事务里的读改写，和界面保存账号互不覆盖。
+ * 写回是事务里的读改写，和界面保存账号互不覆盖；库里的凭据已经不是这次登录用的那份就不写（见 sameLogin）。
  */
 export async function openlistLogin(account: AccountOpenlist): Promise<string> {
   if (account.token && !(account.expiresAt && Date.now() / 1000 > account.expiresAt)) return account.token;
@@ -63,15 +85,18 @@ export async function openlistLogin(account: AccountOpenlist): Promise<string> {
       { timeout: DEFAULT_TIMEOUT_MS },
     );
   } catch (err) {
-    throw new OpenlistError(`OpenList 登录失败：${httpErrText(err)}`);
+    // 有响应的（HTTP 401 / 403 之类）也算 OpenList 回了话；连不上、超时才是 transport
+    const status = isAxiosError(err) ? err.response?.status : undefined;
+    throw new OpenlistLoginError(`OpenList 登录失败：${httpErrText(err)}`, status, status === undefined);
   }
-  if (res.data.code !== 200) throw new OpenlistError(`OpenList 登录失败：${res.data.message ?? res.data.code}`, res.data.code);
+  if (res.data.code !== 200) throw new OpenlistLoginError(`OpenList 登录失败：${res.data.message ?? res.data.code}`, res.data.code);
   const token = res.data.data?.token;
   if (!token) throw new OpenlistError("OpenList 登录失败：没有拿到 token");
   const expiresAt = Math.floor(Date.now() / 1000) + TOKEN_TTL_S;
   account.token = token;
   account.expiresAt = expiresAt;
-  updateAccount(account.name, { token, expiresAt });
+  // 写回之前对一下库里的凭据：改错的密码要是被旧密码换来的令牌盖住，检测会照样「通过」，47 小时后任务才露馅
+  updateAccountWith(account.name, (current) => (sameLogin(current, account) ? { token, expiresAt } : null));
   return token;
 }
 

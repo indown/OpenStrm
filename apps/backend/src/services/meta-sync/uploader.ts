@@ -29,6 +29,8 @@ import { createPollingLoop } from "../../lib/polling.js";
 import { resolveInDataDir } from "../../paths.js";
 import { providerFor } from "../drive/registry.js";
 import { normalizePath, type DriveEntry, type DriveProvider } from "../drive/types.js";
+import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
+import { accountIssueOf } from "../drive/errors.js";
 import { scheduleMountRefresh } from "../mount-cache/refresh.js";
 import type { DownloadProgress } from "../task/registry.js";
 import { addLogsToTaskExecution, getLatestExecutions, patchMetaUpload, queryTaskHistory } from "../task-history.js";
@@ -283,6 +285,7 @@ async function uploadOne(job: Job, ctx: DirCtx, parent: { id: string; path: stri
     for (const e of same) await ctx.provider.write!.remove({ id: e.id, path: normalizePath(`${parent.path}/${e.name}`), isDir: false }, signal);
     const uploaded = await withRetry(() => ctx.provider.write!.upload!(parent, item.name, { path: abs, size: st.size }, signal), signal);
     record(job, item, st, uploaded.hash?.toUpperCase() ?? "", uploaded.id);
+    noteAccountOk(ctx.task.account, "upload");
     // 挂载层（OpenList / CD2）的目录缓存跟着刷，同整理（攒批，不等结果）
     scheduleMountRefresh(ctx.task.account, [normalizePath(`${parent.path}/${uploaded.name}`)]);
     job.stats.uploaded++;
@@ -294,7 +297,9 @@ async function uploadOne(job: Job, ctx: DirCtx, parent: { id: string; path: stri
     const msg = err instanceof Error ? err.message : String(err);
     job.stats.failed++;
     logLine(job, { filePath: item.local, kind: "upload", error: msg, message: msg });
-    const issue = ctx.provider.classifyError(err);
+    // 和失败分类器同一份判断（结构化的登录码、接口文案兜底都算上）
+    const issue = accountIssueOf(ctx.provider, err);
+    recordAccountIssue(ctx.task.account, issue, "upload", { message: msg, source: `${ctx.task.originPath} → ${ctx.task.targetPath}` });
     if (issue === "auth") return { stop: `网盘登录失效：${msg}` };
     if (issue === "blocked") return { stop: `网盘账号被限制：${msg}` };
     log.warn({ taskId: job.taskId, file: item.local, err: msg }, "元数据上传失败");
@@ -312,7 +317,8 @@ function failBatch(job: Job, provider: DriveProvider, batch: MetaUpload[], err: 
     job.stats.failed++;
     logLine(job, { filePath: item.local, kind: "upload", error: msg, message: msg });
   }
-  const issue = provider.classifyError(err);
+  const issue = accountIssueOf(provider, err);
+  recordAccountIssue(provider.account.name, issue, "upload", { message: msg });
   if (issue === "auth") return { stop: `网盘登录失效：${msg}` };
   if (issue === "blocked") return { stop: `网盘账号被限制：${msg}` };
   return "ok";

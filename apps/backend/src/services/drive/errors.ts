@@ -61,6 +61,12 @@ export function classifyAccountIssue(message: string): "cookie" | "blocked" | nu
   return null;
 }
 
+/** 手上只有一句话（网盘监控门禁给的 reason）时按文案认账号问题。同样只给网盘接口回来的原话用 */
+export function accountIssueOfMessage(message: string): AccountIssue | null {
+  const text = classifyAccountIssue(message);
+  return text === "cookie" ? "auth" : text;
+}
+
 /**
  * 账号问题（登录失效 / 风控 / 分享没了）的统一判断，两个失败分类器都走这里：
  *   1. provider.classifyError：各家按自己的码 / 文案认（115 只看接口回来的错误）
