@@ -23,7 +23,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
 import { RUN_STATUS } from "@/lib/status";
-import type { TaskExecutionSummary } from "@openstrm/shared";
+import type { MetaSkipReason, MetaSyncSummary, MetaUploadSummary, TaskExecutionSummary } from "@openstrm/shared";
+import { extraFilesModeOf } from "@/lib/extra-files";
 import {
   Clock,
   XCircle,
@@ -37,7 +38,61 @@ import {
   Trash,
   History,
   RefreshCw,
+  ArrowLeftRight,
 } from "lucide-react";
+
+const META_SKIP_LABEL: Record<MetaSkipReason, string> = {
+  "not-indexed": "115 搜索还没收录",
+  "path-mismatch": "路径对不上导出",
+  recent: "本地刚改过",
+  empty: "本地是空文件",
+  "case-conflict": "本地有只差大小写的两个文件",
+  unreadable: "本地文件读不了",
+  "mass-delete": "要删的太多，这一轮没删",
+};
+
+const META_UPLOAD_STATE: Record<MetaUploadSummary["state"], string> = {
+  running: "上传中",
+  done: "传完了",
+  stopped: "停了",
+  "handed-off": "剩下的交给了下一轮",
+  // 后端记中断时总带一句原因（重启后会自动补跑），在下一行，这里不重复
+  interrupted: "中断了",
+};
+
+/** 双向同步这一轮做了什么：覆盖、删本地、后台上传的进度和跳过的原因 */
+function MetaSyncLine({ meta }: { meta: MetaSyncSummary }) {
+  const up = meta.upload;
+  const skipped = Object.entries(meta.skipped ?? {}) as Array<[MetaSkipReason, number]>;
+  return (
+    <div className="mt-3 space-y-1 border-t pt-3 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="flex items-center gap-2">
+          <ArrowLeftRight className="size-4 text-muted-foreground" />
+          <span className="text-muted-foreground">双向同步</span>
+        </span>
+        <span className="tabular-nums">下载覆盖本地 {meta.overwritten}</span>
+        <span className="tabular-nums">删本地元数据 {meta.deletedLocal}</span>
+        {up && (
+          <span className="tabular-nums">
+            上传 {up.uploaded}/{up.planned}
+            {up.replaced > 0 ? `（替换 ${up.replaced}）` : ""}
+            {up.failed > 0 ? `，失败 ${up.failed}` : ""}
+            {up.skipped > 0 ? `，不用传 ${up.skipped}` : ""} · {META_UPLOAD_STATE[up.state]}
+          </span>
+        )}
+      </div>
+      {up?.reason && up.state !== "done" && <div className="break-all text-xs text-muted-foreground">{up.reason}</div>}
+      {meta.error && <div className="break-all text-xs text-destructive">这一步没做成，元数据这一轮没动：{meta.error}</div>}
+      {meta.warning && <div className="break-all text-xs text-warning">{meta.warning}</div>}
+      {skipped.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          这一轮跳过（下一轮再看）：{skipped.map(([k, n]) => `${META_SKIP_LABEL[k] ?? k} ${n}`).join("，")}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // 格式化时间
 const formatTime = (timestamp: number) => {
@@ -257,7 +312,7 @@ function TaskHistoryContent() {
                         {execution.summary.downloadedFiles}/{execution.summary.totalFiles}
                       </span>
                     </div>
-                    {execution.taskInfo.removeExtraFiles && (
+                    {extraFilesModeOf(execution.taskInfo) !== "ignore" && (
                       <div className="flex items-center gap-2 text-sm">
                         <Trash className="size-4 text-muted-foreground" />
                         <span className="text-muted-foreground">删除文件</span>
@@ -288,6 +343,7 @@ function TaskHistoryContent() {
                     )}
                   </div>
                 </div>
+                {execution.summary.meta && <MetaSyncLine meta={execution.summary.meta} />}
               </div>
             );
           })}

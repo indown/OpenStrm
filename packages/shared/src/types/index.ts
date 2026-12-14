@@ -31,8 +31,12 @@ export type {
 export type { AccountInfo, Account115, AccountCd2, AccountOpenlist, AccountQuark, Qrcode115App, Qrcode115Start, Qrcode115Status } from "./account.js";
 export type {
   CopyAfterCopy,
+  ExtraFilesMode,
   FileFailureAction,
   FileFailureKind,
+  MetaSkipReason,
+  MetaSyncSummary,
+  MetaUploadSummary,
   TaskCopySettings,
   TaskDefinition,
   TaskExecutionHistory,

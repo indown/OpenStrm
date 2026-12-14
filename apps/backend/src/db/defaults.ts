@@ -35,7 +35,8 @@ export function buildDefaultAppSettings(): AppSettings {
       ".mp4", ".mkv", ".avi", ".iso", ".mov", ".rmvb", ".webm", ".flv",
       ".m3u8", ".mp3", ".flac", ".ogg", ".m4a", ".wav", ".opus", ".wma",
     ],
-    downloadExtensions: [".srt", ".ass", ".sub", ".nfo", ".jpg", ".png"],
+    // .jpeg / .webp / .ssa 是元数据双向同步时补的（2026-12-11）；只影响新装，老用户库里存着的名单不变
+    downloadExtensions: [".srt", ".ass", ".ssa", ".sub", ".nfo", ".jpg", ".jpeg", ".png", ".webp"],
     throttle: { ...THROTTLE_DEFAULTS },
   };
 }

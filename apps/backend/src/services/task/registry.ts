@@ -24,7 +24,10 @@ export interface DownloadProgress {
   strmTotal?: number;
   downloadTotal?: number;
   filePath?: string;
-  kind?: "strm" | "download";
+  /** upload：元数据双向同步的后台上传写进执行记录的那几行（同步结束之后才写，只在历史里，不走实时流） */
+  kind?: "strm" | "download" | "upload";
+  /** kind 是 upload 时：upload 新传 / replace 替换了网盘上的旧版本（旧的进回收站）/ skip 重查时发现不用传了 */
+  uploadAction?: "upload" | "replace" | "skip";
   percent?: number;
   overallPercent?: string;
   error?: string;

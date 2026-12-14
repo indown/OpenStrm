@@ -18,6 +18,7 @@ import { TreeSelectDialog } from "@/components/TreeSelectDialog";
 import { FieldHint } from "@/components/field-hint";
 import { api, type TaskRow } from "@/lib/api";
 import { accountLabel } from "@/lib/drive";
+import { extraFilesModeOf } from "@/lib/extra-files";
 import { apiErrorMessage } from "@/lib/axios";
 import { handPicked, notifyOrganizeChanged } from "@/lib/organize";
 import { AttentionList } from "./components/AttentionList";
@@ -357,11 +358,11 @@ function OrganizeContent() {
             </span>
           )}
         </div>
-        {naming === "local" && task && (task.removeExtraFiles || task.cronExpression) && (
+        {naming === "local" && task && (extraFilesModeOf(task) !== "ignore" || task.cronExpression) && (
           <div className="flex items-start gap-1 text-xs text-warning">
             <AlertTriangle className="mt-0.5 size-3 shrink-0" />
             <span>
-              {task.removeExtraFiles ? "这个任务开着「删除本地多余文件」：执行前别跑同步，不然改过名的 strm 会被当多余删掉。" : ""}
+              {extraFilesModeOf(task) !== "ignore" ? "这个任务的本地多余文件是「删除」或「双向同步」档：执行前别跑同步，不然改过名的 strm 会被当多余删掉。" : ""}
               {task.cronExpression ? "任务有定时同步：整理进行中那一轮会跳过，但建议先把这次整理执行完。" : ""}
             </span>
           </div>

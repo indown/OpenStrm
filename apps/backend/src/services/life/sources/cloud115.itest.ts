@@ -372,3 +372,32 @@ test("目录改名后，内存缓存里它子孙的旧路径也作废：新文�
     await stopLifeMonitor();
   }
 });
+
+test("删除事件的 parent_id 一律是 \"0\"，不是真父目录：缓存里没有这个文件就跳过，不能算成根目录下的同名文件（2026-12-14 真机）", async () => {
+  configure({ accounts: ["A"], pullMode: "latest", intervalSeconds: 5 });
+  // 缓存里有的：照旧按缓存里的路径删
+  rememberPath({ fileId: "9601", parentId: "10", name: "known.nfo", path: "/a-dir/known.nfo", isDir: false, accountName: "A" });
+  eventsFor = {
+    A: [
+      // 115 真机：子目录里删的文件，删除事件里 parent_id 也是 "0"
+      ev({ id: "6001", type: 22, file_id: "9600", parent_id: "0", file_name: "tvshow.nfo", update_time: 1_900_000_021 }),
+      ev({ id: "6002", type: 22, file_id: "9601", parent_id: "0", file_name: "known.nfo", update_time: 1_900_000_022 }),
+      // 给了真父目录（不是 "0"）的照旧按它反推
+      ev({ id: "6003", type: 22, file_id: "9602", parent_id: "10", file_name: "real-parent.nfo", update_time: 1_900_000_023 }),
+    ],
+  };
+  const r = await startLifeMonitor();
+  try {
+    assert.equal(r.ok, true, r.message);
+    await waitFor(() => (statusOf("A")?.stats.skipped ?? 0) === 3, "三条都处理完（没有任务，跳过）");
+    const rows = listRecentLifeEvents(10);
+    const unknown = rows.find((e) => e.id === "6001")!;
+    assert.equal(unknown.kind, "remove");
+    assert.notEqual(unknown.path, "/tvshow.nfo", "不能算到根目录下");
+    assert.match(unknown.detail, /无法确定 tvshow\.nfo 的路径/);
+    assert.equal(rows.find((e) => e.id === "6002")?.path, "/a-dir/known.nfo", "缓存里有的照旧按缓存");
+    assert.equal(rows.find((e) => e.id === "6003")?.path, "/a-dir/real-parent.nfo", "真父目录照旧反推");
+  } finally {
+    await stopLifeMonitor();
+  }
+});

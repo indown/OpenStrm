@@ -10,6 +10,8 @@ import { listAccounts } from "../../../db/repositories/accounts.js";
 import { listTasks } from "../../../db/repositories/tasks.js";
 import { readAppSettings } from "../../../db/repositories/settings.js";
 import { APP_VERSION } from "../../../lib/version.js";
+import { extraFilesModeOf } from "../../../lib/extra-files-mode.js";
+import { metaUploadStatus } from "../../meta-sync/uploader.js";
 import { copyBlockerFor } from "../../copy/paths.js";
 import { KIND_LABEL, providerFor } from "../../drive/registry.js";
 import { getLifeMonitorStatus } from "../../life/monitor.js";
@@ -148,7 +150,9 @@ export const tasksListTool = defineTool({
         accountType: t.accountType ?? null,
         cron: t.cronExpression || null,
         enable302: t.enable302 === true,
-        removeExtraFiles: t.removeExtraFiles === true,
+        // 本地多余文件：sync 双向同步（元数据两边对齐，本地有网盘没有的会传上去）/ delete 删掉 / ignore 不管
+        extraFilesMode: extraFilesModeOf(t),
+        ...(metaUploadStatus(t.id) ? { metaUpload: metaUploadStatus(t.id) } : {}),
         ...withCopy(taskCopyView(t, copyBlocker, settings)),
         state: live?.state ?? "idle",
         lastRun: last

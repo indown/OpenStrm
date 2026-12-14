@@ -38,7 +38,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api, type DriveKind } from "@/lib/api";
-import { DRIVE_FULL_LABEL, isMountLayerKind } from "@/lib/drive";
+import { DRIVE_FULL_LABEL, isMountLayerKind, supportsMetaSync } from "@/lib/drive";
+import { EXTRA_FILES_MODE_HINT, extraFilesModeOf, missingMetaExts } from "@/lib/extra-files";
 import { TemplateEditor, previewFor } from "@/components/template-editor";
 import { DEFAULT_TEMPLATES, serverFromIdTag, type MediaKind } from "@/lib/organize-presets";
 import { apiErrorMessage } from "@/lib/axios";
@@ -62,7 +63,8 @@ export const taskFormSchema = z.object({
   targetPath: z.string().trim().min(1, "本地路径不能为空"),
   strmPrefix: z.string().trim().min(1, "Strm 前缀不能为空"),
   strmType: z.string().optional(),
-  removeExtraFiles: z.boolean().optional(),
+  /** 本地多余文件：双向同步 / 删除 / 忽略（老任务的 removeExtraFiles 由后端对齐） */
+  extraFilesMode: z.enum(["sync", "delete", "ignore"]),
   enable302: z.boolean().optional(),
   enablePathEncoding: z.boolean().optional(),
   cronExpression: z
@@ -132,7 +134,8 @@ function defaultsFor(task: TaskEditable | undefined): TaskFormValues {
     targetPath: task?.targetPath ?? "",
     strmPrefix: task ? stripAccountSuffix(task) : "",
     strmType: task?.strmType ?? "local",
-    removeExtraFiles: task?.removeExtraFiles ?? true,
+    // 新任务默认「删除」：双向同步会往网盘写东西，要自己选
+    extraFilesMode: task ? extraFilesModeOf(task) : "delete",
     enable302: task?.enable302 ?? false,
     enablePathEncoding: task?.enablePathEncoding ?? false,
     cronExpression: task?.cronExpression ?? "",
@@ -348,7 +351,7 @@ function SwitchRow({
   disabled = false,
 }: {
   control: Control<TaskFormValues>;
-  name: "removeExtraFiles" | "enable302" | "enablePathEncoding" | "copyEnabled";
+  name: "enable302" | "enablePathEncoding" | "copyEnabled";
   label: string;
   description: string;
   disabled?: boolean;
@@ -494,6 +497,8 @@ export function AddTaskDialog({
   const [copySettings, setCopySettings] = React.useState<OpenlistCopySettings | undefined>(undefined);
   /** 设置里的 cd2（「网盘挂载」里 CloudDrive2 选的账号和各网盘的路径）：复制引擎选了 CD2 时，缺什么、从哪个账号里选目录都看它 */
   const [cd2Settings, setCd2Settings] = React.useState<Cd2Settings | undefined>(undefined);
+  /** 设置里的下载扩展名：选双向同步时说缺了哪几种元数据扩展名 */
+  const [downloadExts, setDownloadExts] = React.useState<string[] | undefined>(undefined);
   const [copyBrowseOpen, setCopyBrowseOpen] = React.useState(false);
   /** 定时下拉选了"自定义"：表达式为空或不等于预设时也保持输入框可编辑 */
   const [customCron, setCustomCron] = React.useState(false);
@@ -509,6 +514,7 @@ export function AddTaskDialog({
   const enable302 = useWatch({ control: form.control, name: "enable302" }) ?? false;
   const copyEnabled = useWatch({ control: form.control, name: "copyEnabled" }) ?? false;
   const copyDstDir = useWatch({ control: form.control, name: "copyDstDir" }) ?? "";
+  const extraFilesMode = useWatch({ control: form.control, name: "extraFilesMode" }) ?? "delete";
 
   // 弹框一打开就读复制的设置：「复制到哪」一栏开关关着也显示，占位里的默认目标目录和「从 OpenList / CD2 里选」都靠它
   React.useEffect(() => {
@@ -520,6 +526,7 @@ export function AddTaskDialog({
         if (!cancelled) {
           setCopySettings(s.openlistCopy ?? {});
           setCd2Settings(s.cd2 ?? {});
+          setDownloadExts(s.downloadExtensions ?? []);
         }
       })
       .catch(() => {
@@ -554,6 +561,9 @@ export function AddTaskDialog({
   const encoding = pathEncodingHint(prefixIsHttp, is302);
   /** 挂载层账号（OpenList / CloudDrive2）的任务没有新文件的来路（转存 / 追更 / 云下载 / 监控都只落到网盘账号上），复制开关没意义 */
   const isMountLayerTask = isMountLayerKind(accountType);
+  /** 双向同步要能往网盘传：这一版只有 115（后端保存时再拦一道） */
+  const canMetaSync = supportsMetaSync(accountType);
+  const metaMissing = downloadExts ? missingMetaExts(downloadExts) : [];
   /** 开着复制、却因为设置没配齐（这个账号没填挂载根之类）实际不会复制：当场说出来，不然只会「开着，什么都没发生」 */
   const copyGap =
     copyEnabled && account && !isMountLayerTask && copySettings ? copyGapInDialog(copySettings, account, copyDstDir, accounts, cd2Settings) : null;
@@ -910,11 +920,49 @@ export function AddTaskDialog({
                   description={redirectHint(prefixIsHttp)}
                 />
               )}
-              <SwitchRow
+              <FormField
                 control={form.control}
-                name="removeExtraFiles"
-                label="删除本地多余文件"
-                description="同步时删掉本地有、网盘已经没有的文件，保持两边一致。网盘目录读出来是空的时候会跳过，防止误删。"
+                name="extraFilesMode"
+                render={({ field }) => (
+                  <FormItem className="space-y-2 rounded-md border p-3">
+                    {/* 窄屏上下拉放到说明下面占满一行：并排的话说明只剩几个字宽 */}
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                      <div className="min-w-0 space-y-1 leading-snug">
+                        <FormLabel className="font-medium">本地多余文件</FormLabel>
+                        <FormDescription className="text-xs">{EXTRA_FILES_MODE_HINT[extraFilesMode]}</FormDescription>
+                      </div>
+                      <Select value={field.value} onValueChange={(v) => v && field.onChange(v)}>
+                        <FormControl>
+                          <SelectTrigger size="sm" className="w-full sm:w-36 sm:shrink-0">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="delete">删除</SelectItem>
+                          <SelectItem value="sync" disabled={!canMetaSync && field.value !== "sync"}>
+                            {canMetaSync || !account ? "双向同步" : "双向同步（仅 115）"}
+                          </SelectItem>
+                          <SelectItem value="ignore">忽略</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {extraFilesMode === "sync" && account && !canMetaSync && (
+                      <p className="text-xs text-warning">这种网盘还不支持双向同步（目前只有 115），保存会失败，选「删除」或「忽略」。</p>
+                    )}
+                    {extraFilesMode === "sync" && canMetaSync && (
+                      <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                        <li>第一次同步会把本地 Emby 写的元数据全部传上网盘，库大的话要十几个小时（同步结束后在后台慢慢传，不挡下一轮同步）。</li>
+                        <li>本地改过的会替换网盘上原来那份，原来的进 115 回收站。</li>
+                        <li>只在一边删掉的元数据会被补回来，要删得两边一起删。</li>
+                        {metaMissing.length > 0 && (
+                          <li className="text-warning">
+                            下载扩展名里没有 {metaMissing.join("、")}：{metaMissing.length > 1 ? "这几种" : "这种"}不会同步，要的话去设置页「基础设置」的「下载文件扩展名」里加。
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </FormItem>
+                )}
               />
               <SwitchRow
                 control={form.control}

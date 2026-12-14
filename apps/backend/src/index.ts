@@ -60,6 +60,7 @@ import { migrateLegacyCopyMount, startOfflineWatcher, stopOfflineWatcher } from 
 // 复制到 OpenList
 import copyRoute from "./routes/copy/index.js";
 import { adoptLegacyCopyFollowups, startCopyWatcher, stopCopyWatcher } from "./services/copy/service.js";
+import { resumeInterruptedMetaUploads, shutdownMetaUploads } from "./services/meta-sync/uploader.js";
 
 // 资源搜索（PanSou）
 import resourceRoute from "./routes/resource/index.js";
@@ -280,6 +281,12 @@ try {
     app.log.warn({ err }, "接管旧的复制回执失败");
   }
   startCopyWatcher();
+  // 元数据双向同步：上次关机前后台上传没传完的任务，过一会儿各自补跑一轮同步（清单从现状重新算，不落库）
+  try {
+    resumeInterruptedMetaUploads();
+  } catch (err) {
+    app.log.warn({ err }, "检查没传完的元数据上传失败");
+  }
   // 老配置只有「源目录」没有挂载根：查一次 115 的默认下载目录换算过来。
   // 不 await：115 被风控时不能拖住启动，推不出来下次启动再试
   void migrateLegacyCopyMount().catch((err) => app.log.warn({ err }, "旧的「复制到 OpenList」配置换算失败"));
@@ -309,6 +316,8 @@ async function shutdown() {
   try { await stopLifeMonitor(); } catch { /* ignore */ }
   try { await stopOfflineWatcher(); } catch { /* ignore */ }
   try { await stopCopyWatcher(); } catch { /* ignore */ }
+  // 元数据上传：正在传的给几秒传完（替换别停在「旧的删了、新的还没传」），没传完的记成中断，启动后补跑
+  try { await shutdownMetaUploads(); } catch { /* ignore */ }
   try { await stopFollowWatcher(); } catch { /* ignore */ }
   try { await stopEmbyNewWatcher(); } catch { /* ignore */ }
   try { flushEmbyRefresh(); } catch { /* ignore */ }

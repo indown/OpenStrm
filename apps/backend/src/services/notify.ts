@@ -15,7 +15,8 @@ const log = moduleLogger("notify");
 /** 通知里带的任务：够渲染一行「远程 → 本地」和账号名 */
 export type TaskRef = Pick<TaskDefinition, "id" | "originPath" | "targetPath" | "account">;
 
-export type TaskTrigger = "manual" | "cron" | "telegram" | "share" | "agent";
+/** resume：元数据双向同步的后台上传没传完（进程重启、整理挡住了），自动补跑的那一轮 */
+export type TaskTrigger = "manual" | "cron" | "telegram" | "share" | "agent" | "resume";
 
 export type NotifyEvent =
   | { type: "task-start"; task: TaskRef; total: number; trigger?: TaskTrigger }

@@ -6,8 +6,12 @@
  * 分享：shares 里每个分享码一棵树，receive 把节点复制进网盘树并回顶层 id。
  * 变更：测试往 changes.queue 推事件，pull 一次全吐出来。
  */
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AccountInfo, LifePullMode, TaskDefinition } from "@openstrm/shared";
 import { syncViewFromPaths } from "../services/drive/subtree.js";
+import { isStagingDir } from "../services/strm/staging.js";
 import {
   normalizePath,
   PartialMoveError,
@@ -39,7 +43,10 @@ import {
   type ShareUpdates,
   type WriteNode,
   type DirFingerprint,
+  type ListMetaOptions,
+  type MetaFileEntry,
   type ReadOptions,
+  type UploadSource,
 } from "../services/drive/types.js";
 
 export interface FakeNode {
@@ -48,6 +55,8 @@ export interface FakeNode {
   size?: number;
   hash?: string;
   modifiedAt?: number;
+  /** 内容时间（DriveEntry.contentAt）：115 式的上传时间，改名移动不变 */
+  contentAt?: number;
 }
 
 /**
@@ -77,6 +86,11 @@ export interface FakeFingerprintOptions {
 /** 一棵以路径为键的树 */
 export class FakeTree {
   readonly nodes = new Map<string, FakeNode>();
+  /**
+   * 同一路径上另外几个同名文件（115 同一目录里允许同名文件并存：上传、转存都会造出来，2026-12-11 真机）。
+   * nodes 里那个是第一个，这里是后来的；列目录、整棵列都会把它们一起列出来
+   */
+  readonly dupes = new Map<string, FakeNode[]>();
   private seq = 0;
   /** 开了就按夸克的规则维护目录的 modifiedAt */
   fingerprints: { throttleMs: number; clock: () => number } | null = null;
@@ -124,10 +138,47 @@ export class FakeTree {
     return node;
   }
 
+  /** 在已有文件的路径上再放一个同名文件（没有就是普通的新文件） */
+  addDuplicate(path: string, extra: Partial<FakeNode> = {}): FakeNode {
+    const p = norm(path);
+    if (!this.nodes.has(p)) return this.addFile(p, extra);
+    const node: FakeNode = { id: this.nextId(), isDir: false, size: 1, ...extra };
+    this.dupes.set(p, [...(this.dupes.get(p) ?? []), node]);
+    return node;
+  }
+
+  /** 同一路径上的所有同名文件（第一个是 nodes 里那个） */
+  allAt(path: string): FakeNode[] {
+    const p = this.realPath(path);
+    const first = this.nodes.get(p);
+    return first ? [first, ...(this.dupes.get(p) ?? [])] : [];
+  }
+
+  /** 按 id 删同名文件里的一个：删的是第一个就让后面的顶上 */
+  removeById(path: string, id: string): boolean {
+    const p = this.realPath(path);
+    const rest = this.dupes.get(p) ?? [];
+    const first = this.nodes.get(p);
+    if (first?.id === id) {
+      if (rest.length > 0) {
+        this.nodes.set(p, rest[0]);
+        if (rest.length > 1) this.dupes.set(p, rest.slice(1));
+        else this.dupes.delete(p);
+      } else this.remove(p);
+      return true;
+    }
+    const left = rest.filter((n) => n.id !== id);
+    if (left.length === rest.length) return false;
+    if (left.length > 0) this.dupes.set(p, left);
+    else this.dupes.delete(p);
+    return true;
+  }
+
   /** 删除：夸克上删除不刷新父目录的时间（子项数自然少了） */
   remove(path: string): void {
     const p = norm(path);
     for (const key of [...this.nodes.keys()]) if (key === p || isUnder(key, p)) this.nodes.delete(key);
+    for (const key of [...this.dupes.keys()]) if (key === p || isUnder(key, p)) this.dupes.delete(key);
   }
 
   /** 改名 / 移动：整棵子树跟着走，id 不变；开了指纹的话目标父目录刷新、源父目录不刷新、被挪的这一项自己刷新 */
@@ -138,9 +189,14 @@ export class FakeTree {
     for (const [key, node] of this.nodes) {
       if (key === a || isUnder(key, a)) moved.push([`${b}${key.slice(a.length)}`, node]);
     }
+    const movedDupes: Array<[string, FakeNode[]]> = [];
+    for (const [key, list] of this.dupes) {
+      if (key === a || isUnder(key, a)) movedDupes.push([`${b}${key.slice(a.length)}`, list]);
+    }
     this.remove(a);
     this.addDir(parentOf(b));
     for (const [key, node] of moved) this.nodes.set(key, node);
+    for (const [key, list] of movedDupes) this.dupes.set(key, list);
     const top = this.nodes.get(b);
     if (top && this.fingerprints) {
       const at = this.fingerprints.clock();
@@ -157,6 +213,7 @@ export class FakeTree {
   pathOf(id: string): string | null {
     if (id === "0" || id === "/") return "/";
     for (const [p, n] of this.nodes) if (n.id === id) return p;
+    for (const [p, list] of this.dupes) if (list.some((n) => n.id === id)) return p;
     return null;
   }
 
@@ -178,19 +235,27 @@ export class FakeTree {
     return p === "/" ? { id: "0", isDir: true } : this.nodes.get(p);
   }
 
+  /** 每个路径一项，同名并存的另外几个紧跟在后面 */
+  private entries(): Array<{ path: string; node: FakeNode }> {
+    const out: Array<{ path: string; node: FakeNode }> = [];
+    for (const [path, node] of this.nodes) {
+      out.push({ path, node });
+      for (const dup of this.dupes.get(path) ?? []) out.push({ path, node: dup });
+    }
+    return out;
+  }
+
   children(dir: string): Array<{ path: string; node: FakeNode }> {
     const d = this.realPath(dir);
-    return [...this.nodes]
-      .filter(([p]) => parentOf(p) === d && p !== "/")
-      .map(([path, node]) => ({ path, node }))
+    return this.entries()
+      .filter(({ path }) => parentOf(path) === d && path !== "/")
       .sort((x, y) => x.path.localeCompare(y.path));
   }
 
   descendants(dir: string): Array<{ path: string; node: FakeNode }> {
     const d = this.realPath(dir);
-    return [...this.nodes]
-      .filter(([p]) => isUnder(p, d))
-      .map(([path, node]) => ({ path, node }))
+    return this.entries()
+      .filter(({ path }) => isUnder(path, d))
       .sort((x, y) => x.path.localeCompare(y.path));
   }
 }
@@ -402,6 +467,13 @@ export interface FakeDriveOptions {
   fingerprints?: boolean | FakeFingerprintOptions;
   /** 声明 id 就是路径（OpenList / CD2 那样）：功能代码据此不把「id 变了」当成换了文件。假网盘的 id 本身不变 */
   pathIds?: boolean;
+  /**
+   * 能不能上传（write.upload、listMetaFiles，元数据双向同步用）；默认跟着 write。
+   * 上传的行为照 115 真机：同名文件两份并存；115 式的网盘（默认 kind 是 115 时）还会把扩展名改成小写
+   */
+  upload?: boolean;
+  /** 上传时把扩展名改成小写；默认 kind === "115" */
+  uploadLowercasesExt?: boolean;
 }
 
 /** 默认时钟：从 2026-01-01 起每读一次加一秒 */
@@ -437,9 +509,17 @@ export class FakeDrive implements DriveProvider {
     move: 0,
     rmdir: 0,
     remove: 0,
+    upload: 0,
+    listMetaFiles: 0,
     /** dirFingerprints 发的「请求」数：50 个路径算一个，和夸克 path_list 一样 */
     fingerprints: 0,
   };
+  /** 上传时把扩展名改成小写（115 真机这样） */
+  readonly uploadLowercasesExt: boolean;
+  /** 上传出来的文件的内容时间（毫秒）；测试要控制「谁新谁旧」就换掉它 */
+  uploadClock: () => number = () => Date.now();
+  /** listMetaFiles 对它返回 true 的路径不回（模拟 115 搜索还没收录） */
+  metaMiss: ((path: string) => boolean) | null = null;
   /** 每次网盘调用记一行 `<方法> <参数>`，测试断言调用顺序 / 次数用 */
   readonly log: string[] = [];
   /** 设了就让所有网盘调用抛这个错（模拟 cookie 失效 / 风控） */
@@ -447,7 +527,7 @@ export class FakeDrive implements DriveProvider {
   /** 每次网盘调用前先等它（模拟慢接口 / 卡住） */
   beforeCall: (() => Promise<void>) | null = null;
   /** 写操作前先问它：返回错误就让这次写失败（模拟某个文件改不了名） */
-  failWriteOn: ((op: "mkdir" | "rename" | "move" | "rmdir" | "remove", path: string) => Error | null) | null = null;
+  failWriteOn: ((op: "mkdir" | "rename" | "move" | "rmdir" | "remove" | "upload", path: string) => Error | null) | null = null;
   /**
    * 模拟按条处理的批量移动（CD2 带 Skip）：它返回 true 的源原地不动、别的照挪。有被跳过的就抛——
    * 同一批里有挪过去的抛 PartialMoveError（带着挪过去的那些），一个都没挪成抛普通错误
@@ -469,9 +549,11 @@ export class FakeDrive implements DriveProvider {
     this.pathIds = opts.pathIds ?? false;
     const write = opts.write ?? true;
     this.capabilities = { share: !!opts.share, changes: !!opts.changes, write };
+    this.uploadLowercasesExt = opts.uploadLowercasesExt ?? kind === "115";
     if (opts.share) this.share = new FakeShare(kind, this);
     if (opts.changes) this.changes = new FakeChanges();
-    if (write) this.write = new FakeWrite(this);
+    if (write) this.write = new FakeWrite(this, opts.upload ?? true);
+    if (!write || opts.upload === false) this.listMetaFiles = undefined;
     this.notes = opts.notes;
     if (opts.fingerprints) {
       const fp = opts.fingerprints === true ? {} : opts.fingerprints;
@@ -529,6 +611,7 @@ export class FakeDrive implements DriveProvider {
       hash: this.withHash ? node.hash : undefined,
       token: node.id,
       modifiedAt: node.modifiedAt,
+      ...(node.contentAt !== undefined ? { contentAt: node.contentAt } : {}),
       ...this.itemsOf(path, node),
     }));
   }
@@ -562,9 +645,33 @@ export class FakeDrive implements DriveProvider {
       isDir: node.isDir,
       size: node.size,
       modifiedAt: node.modifiedAt,
+      ...(node.contentAt !== undefined ? { contentAt: node.contentAt } : {}),
       ...this.itemsOf(p, node),
     }));
   }
+
+  /** 元数据双向同步用：子树里扩展名在名单里的文件（同名并存的都回），暂存区里的不回；metaMiss 命中的当没搜到 */
+  listMetaFiles?: (path: string, exts: readonly string[], opts?: ListMetaOptions) => Promise<MetaFileEntry[]> = async (path, exts, opts) => {
+    this.calls.listMetaFiles++;
+    opts?.signal?.throwIfAborted();
+    await this.guard("listMetaFiles", path);
+    const root = this.rootPath(path);
+    const want = new Set(exts.map((e) => e.toLowerCase()));
+    const out: MetaFileEntry[] = [];
+    for (const { path: p, node } of this.tree.descendants(root)) {
+      if (node.isDir) continue;
+      const rel = p.slice(root === "/" ? 1 : root.length + 1);
+      if (!want.has(extOfName(rel)) || isStagingDir(rel) || this.metaMiss?.(rel)) continue;
+      out.push({
+        path: rel,
+        id: node.id,
+        size: node.size ?? 0,
+        ...(this.withHash && node.hash ? { hash: node.hash } : {}),
+        ...((node.contentAt ?? node.modifiedAt) !== undefined ? { contentAt: node.contentAt ?? node.modifiedAt } : {}),
+      });
+    }
+    return out;
+  };
 
   async downloadLink(path: string): Promise<DriveLink> {
     this.calls.downloadLink++;
@@ -586,9 +693,14 @@ export class FakeDrive implements DriveProvider {
 
 /** 假网盘的写操作：直接改 FakeTree，id 不变；每一步记进 drive.log */
 export class FakeWrite implements DriveWriteOps {
-  constructor(private readonly drive: FakeDrive) {}
+  constructor(
+    private readonly drive: FakeDrive,
+    canUpload = true,
+  ) {
+    if (!canUpload) this.upload = undefined;
+  }
 
-  private async check(op: "mkdir" | "rename" | "move" | "rmdir" | "remove", path: string): Promise<void> {
+  private async check(op: "mkdir" | "rename" | "move" | "rmdir" | "remove" | "upload", path: string): Promise<void> {
     await this.drive.guard(op, path);
     const err = this.drive.failWriteOn?.(op, path);
     if (err) throw err;
@@ -666,9 +778,39 @@ export class FakeWrite implements DriveWriteOps {
     await this.check("remove", p);
     if (!this.drive.tree.get(p)) throw new Error(`fake remove: no such path ${p}`);
     this.drive.log.push(`remove ${p}`);
+    // 同名并存时按 id 删那一个（真网盘的删除接口就是按 id 的）
+    if (!node.isDir && this.drive.tree.allAt(p).length > 1) {
+      if (!this.drive.tree.removeById(p, node.id)) throw new Error(`fake remove: no ${node.id} at ${p}`);
+      return;
+    }
     this.drive.tree.remove(p);
   }
+
+  /** 照 115 真机：同名的两份并存；115 式的把扩展名改成小写；sha1 按本地文件真算 */
+  upload?: (parent: { id: string; path: string }, name: string, source: UploadSource) => Promise<DriveEntry> = async (parent, name, source) => {
+    const stored = this.drive.uploadLowercasesExt ? lowerExt(name) : name;
+    const dir = normalizePath(parent.path);
+    const p = `${dir === "/" ? "" : dir}/${stored}`;
+    this.drive.calls.upload++;
+    await this.check("upload", p);
+    const parentNode = this.drive.tree.get(parent.path);
+    if (!parentNode || !parentNode.isDir) throw new Error(`fake upload: parent missing ${parent.path}`);
+    const bytes = await fs.readFile(source.path);
+    const extra: Partial<FakeNode> = {
+      size: bytes.length,
+      hash: createHash("sha1").update(bytes).digest("hex").toUpperCase(),
+      contentAt: this.drive.uploadClock(),
+    };
+    const node = this.drive.tree.get(p) ? this.drive.tree.addDuplicate(p, extra) : this.drive.tree.addFile(p, extra);
+    return { id: node.id, name: stored, isDir: false, size: node.size, hash: node.hash, contentAt: node.contentAt };
+  };
 }
+
+const extOfName = (p: string): string => path.extname(p).toLowerCase();
+const lowerExt = (name: string): string => {
+  const ext = path.extname(name);
+  return ext ? `${name.slice(0, -ext.length)}${ext.toLowerCase()}` : name;
+};
 
 /** 115 式的网盘：没有 walkSubtree，整棵列只有路径、没有 id。给要验「只有路径也能办」的测试用 */
 export function withoutWalk(inner: FakeDrive): DriveProvider {

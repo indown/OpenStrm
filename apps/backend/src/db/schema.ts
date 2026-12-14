@@ -742,3 +742,27 @@ export const mediaProbes = sqliteTable(
     pathIdx: index("media_probes_account_path_idx").on(t.accountName, t.path),
   }),
 );
+
+/**
+ * 元数据双向同步：每个文件上次两边一致时的样子（services/meta-sync，.claude/plans/meta-sync.md）。
+ * 只当缓存用：认出哪边变了（本地大小 / 修改时间变了、网盘那份的 id 换了），本地 sha1 不用每轮重算。
+ * 整张删掉照样能跑，只是那一轮按首轮的办法来（大小相同的都要算 sha1，方向退回比时间）。
+ * rel_path 是本地那边相对任务目录的路径；本地 X.JPG 配网盘 X.jpg（115 上传会把扩展名改成小写）时记的是本地的名字
+ */
+export const metaSyncState = sqliteTable(
+  "meta_sync_state",
+  {
+    taskId: text("task_id").notNull(),
+    relPath: text("rel_path").notNull(),
+    localSize: integer("local_size").notNull(),
+    /** 毫秒，取整 */
+    localMtime: integer("local_mtime").notNull(),
+    /** 大写十六进制；没算过是空串 */
+    localSha1: text("local_sha1").notNull().default(""),
+    remoteId: text("remote_id").notNull(),
+    updatedAt: integer("updated_at").notNull().default(sql`(unixepoch())`),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.taskId, t.relPath] }),
+  }),
+);

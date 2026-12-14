@@ -9,7 +9,7 @@ import type { Dirent } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { catchError, defer, EMPTY, finalize, from, merge, mergeMap, retry, Subject, Subscription, takeUntil, tap, throwError, timer } from "rxjs";
-import type { FailedFileBrief, FileFailureKind, TaskDefinition, TaskStopInfo } from "@openstrm/shared";
+import type { FailedFileBrief, FileFailureKind, MetaSyncSummary, TaskDefinition, TaskStopInfo } from "@openstrm/shared";
 import { listAccounts } from "../../db/repositories/accounts.js";
 import { listRunsByStatus } from "../../db/repositories/organize.js";
 import { getTask } from "../../db/repositories/tasks.js";
@@ -17,6 +17,7 @@ import { readAppSettings } from "../../db/repositories/settings.js";
 import { resolveInDataDir } from "../../paths.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { mapLimit } from "../../lib/async.js";
+import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 import { isDirectoryEntry, removeEmptyParents } from "../../lib/fs.js";
 import { KIND_LABEL, providerFor } from "../drive/registry.js";
 import { RemoteDirNotFoundError, splitPath, type AccountIssue, type DriveProvider } from "../drive/types.js";
@@ -49,6 +50,10 @@ import {
 import { LogBatcher } from "./log-batch.js";
 import { isStagingDir } from "../strm/staging.js";
 import { planSync } from "./plan.js";
+import { planMetaSync, recordMetaDownload, supportsMetaSync, type MetaPlan } from "../meta-sync/plan.js";
+import { submitMetaUploads } from "../meta-sync/uploader.js";
+import { MASS_DELETE_CONFIRM_MS } from "../meta-sync/decide.js";
+import { clearMassDeletePending, readMassDeletePending, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
 import { collectFilesAndTopEmptyDirs, type TreeNode } from "./tree.js";
 
 export interface StartTaskResult {
@@ -191,6 +196,7 @@ function recordFailedStart(task: TaskDefinition, body: Record<string, unknown>, 
       originPath: task.originPath,
       targetPath: task.targetPath,
       removeExtraFiles: task.removeExtraFiles,
+      extraFilesMode: extraFilesModeOf(task),
     });
     completeTaskExecution(execution.id, "failed", { errorMessage: `${message}${details}` });
   } catch (err) {
@@ -216,36 +222,130 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
   const settings = readAppSettings();
   const strmExts = extSet(settings.strmExtensions);
   const dlExts = extSet(settings.downloadExtensions);
+  const mode = extraFilesModeOf(task);
 
   // 对照规则在 plan.ts，有单测钉着；这里只负责把两边的清单喂进去
   const remoteEntries = loaded.entries;
   // 本地这边同样跳过暂存区：升级前就叫「归档」的目录里可能早有 strm，远端那边不列了，不能因此把它们当多余删掉
   const localEntries = collectFilesAndTopEmptyDirs(await getLocalTree(saveDir)).filter((p) => !isStagingDir(p));
-  const { missing: missingLocally, extra: extraLocally } = planSync(remoteEntries, localEntries, strmExts, dlExts);
+  const planned = planSync(remoteEntries, localEntries, strmExts, dlExts);
+  let missingLocally = planned.missing;
+  let extraLocally = planned.extra;
 
-  let warning: string | undefined;
-  let deleted = 0;
-  if (task.removeExtraFiles && extraLocally.length > 0) {
-    if (remoteEntries.length === 0) {
-      // 远端一个文件都没有而本地有一堆，十有八九是导出出了问题（空导出、解析没对上），
-      // 不是用户真把网盘清空了。删错的代价是整个库，宁可跳过；真要清空有"清空目录"
-      warning = `远端目录为空而本地有 ${localEntries.length} 个条目，像是目录导出失败，已跳过清理本地多余文件`;
-      log.warn({ taskId: id, local: localEntries.length }, warning);
+  // 双向同步档（.claude/plans/meta-sync.md）：白名单内的文件不走 planSync——它按原名逐字对照，115 把上传的 X.JPG 存成 X.jpg 之后
+  // 两边会被当成两个文件，一边下载一边上传。白名单内的全由 meta-sync 的判定定；那一步失败了，这一轮白名单文件一个都不动，strm 照常
+  let meta: MetaPlan | null = null;
+  let metaError: string | undefined;
+  if (mode === "sync") {
+    const isMeta = (p: string) => dlExts.has(extOf(p));
+    missingLocally = missingLocally.filter((p) => !isMeta(p));
+    extraLocally = extraLocally.filter((p) => !isMeta(p));
+    if (!supportsMetaSync(provider)) {
+      metaError = `${KIND_LABEL[provider.kind]}还不支持双向同步，元数据这一轮没动`;
     } else {
-      await removeExtraFiles(extraLocally, saveDir);
-      deleted = extraLocally.length;
+      try {
+        meta = await planMetaSync({ task, provider, saveDir, remoteEntries, localEntries, strmExts, dlExts });
+      } catch (err) {
+        metaError = err instanceof Error ? err.message : String(err);
+        log.warn({ err, taskId: id }, "双向同步这一步失败，元数据这一轮没动");
+      }
     }
   }
-  if (missingLocally.length === 0) {
+
+  const warnings: string[] = [];
+  if (metaError) warnings.push(`双向同步这一步没做成：${metaError}`);
+  // 一轮要删的本地元数据太多：第一次碰到只提醒、记下时间（这一轮连 strm 的清理一起不做）；
+  // 过了 MASS_DELETE_CONFIRM_MS 再碰到还是这样，当网盘上真删了，照删。这一轮不再这样就把记下的清掉
+  let massHeld = false;
+  let massConfirmedSince: number | null = null;
+  if (meta?.massDelete) {
+    const pending = readMassDeletePending(id);
+    if (pending && Date.now() - pending.since >= MASS_DELETE_CONFIRM_MS) massConfirmedSince = pending.since;
+    else {
+      massHeld = true;
+      if (!pending) writeMassDeletePending(id, { since: Date.now(), count: meta.massDeleteCandidates.length });
+    }
+  } else if (meta) {
+    clearMassDeletePending(id);
+  }
+  const metaDeleteLocal = massConfirmedSince !== null ? (meta?.massDeleteCandidates ?? []) : (meta?.deleteLocal ?? []);
+  // 执行记录里双向同步那一行的提醒：要删太多时换成带「30 分钟后照删」/「照删了」的说法
+  let metaWarning = meta?.warning;
+  let deleted = 0;
+  const toDelete = mode === "ignore" ? [] : [...extraLocally, ...metaDeleteLocal];
+  if (remoteEntries.length === 0 && toDelete.length > 0) {
+    // 远端一个文件都没有而本地有一堆，十有八九是导出出了问题（空导出、解析没对上），
+    // 不是用户真把网盘清空了。删错的代价是整个库，宁可跳过；真要清空有"清空目录"
+    const w = `远端目录为空而本地有 ${localEntries.length} 个条目，像是目录导出失败，已跳过清理本地多余文件`;
+    warnings.push(w);
+    log.warn({ taskId: id, local: localEntries.length }, w);
+  } else if (massHeld) {
+    // 一轮要删的本地元数据太多，像是导出不全：strm 的清理一起跳过。不然下一轮 strm 没了，跟着它的元数据就认不出是孤儿了
+    const w = `${meta?.warning ?? "这一轮要删的本地元数据太多，没删"}；要是网盘上真删了，${Math.round(MASS_DELETE_CONFIRM_MS / 60_000)} 分钟后的下一轮还是这样就照删`;
+    warnings.push(w);
+    metaWarning = w;
+    log.warn({ taskId: id }, w);
+  } else {
+    if (massConfirmedSince !== null) {
+      const w = `这一轮删了 ${metaDeleteLocal.length} 个本地元数据（本地一共 ${meta?.local.size ?? 0} 个）：从 ${new Date(massConfirmedSince).toLocaleString("zh-CN", { hour12: false })} 那一轮起每轮都是这样，按网盘上真删了处理`;
+      warnings.push(w);
+      metaWarning = w;
+      log.warn({ taskId: id, count: metaDeleteLocal.length }, w);
+      clearMassDeletePending(id);
+    } else if (meta?.warning) warnings.push(meta.warning);
+    if (toDelete.length > 0) {
+      await removeExtraFiles(toDelete, saveDir);
+      deleted = toDelete.length;
+    }
+  }
+  const warning = warnings.length > 0 ? warnings.join("；") : undefined;
+
+  const strmFiles = missingLocally.filter((fp) => strmExts.has(extOf(fp)));
+  // 要下载的：网盘上的相对路径 + 落到本地的相对路径。双向同步覆盖本地时两边大小写可能不同（本地 X.JPG、网盘 X.jpg），用本地的名字写
+  const metaDownloads = new Map((meta?.downloads ?? []).map((d) => [d.local, d]));
+  const downloadItems = [
+    ...missingLocally.filter((fp) => dlExts.has(extOf(fp))).map((fp) => ({ remote: fp, local: fp })),
+    ...(meta?.downloads ?? []).map((d) => ({ remote: d.remote, local: d.local })),
+  ];
+  const uploads = meta?.uploads ?? [];
+  const metaDeleted = meta && !massHeld && remoteEntries.length > 0 ? metaDeleteLocal.length : 0;
+  // 照删了的那一轮，「要删的太多、跳过」那个计数不对了
+  const metaSkipped = meta && massConfirmedSince !== null ? Object.fromEntries(Object.entries(meta.skipped).filter(([k]) => k !== "mass-delete")) : meta?.skipped;
+  /** 双向同步这一轮的摘要；finished 是下载成功的本地路径；notQueued：排了上传却不交给后台上传的原因（整轮停了） */
+  const metaSummary = (finished: ReadonlySet<string>, notQueued?: string): MetaSyncSummary | undefined => {
+    if (mode !== "sync") return undefined;
+    const overwritten = [...metaDownloads.values()].filter((d) => meta?.local.has(d.local) && finished.has(d.local)).length;
+    return {
+      overwritten,
+      deletedLocal: metaDeleted,
+      ...(metaSkipped && Object.keys(metaSkipped).length > 0 ? { skipped: metaSkipped } : {}),
+      ...(metaError ? { error: metaError } : {}),
+      ...(metaWarning ? { warning: metaWarning } : {}),
+      ...(uploads.length > 0
+        ? { upload: { planned: uploads.length, uploaded: 0, replaced: 0, failed: 0, skipped: 0, ...(notQueued ? { state: "stopped" as const, reason: notQueued } : { state: "running" as const }) } }
+        : {}),
+    };
+  };
+
+  const total = strmFiles.length + downloadItems.length;
+  if (total === 0) {
     // 只清了本地多余的文件也要让媒体库知道
     if (deleted > 0) refreshEmbyNow("清理了本地多余文件");
-    return { status: 200, body: { message: "no files to download", warning } };
+    // 双向同步排了上传、删了本地元数据，或者这一步出了问题：留一条执行记录，上传的进度和结果写在里面。只是跳过了几个不算
+    if (mode === "sync" && (uploads.length > 0 || metaDeleted > 0 || warning)) {
+      const execution = createTaskExecution(id, { account, originPath, targetPath, removeExtraFiles: task.removeExtraFiles, extraFilesMode: mode });
+      completeTaskExecution(execution.id, "completed", { totalFiles: 0, downloadedFiles: 0, deletedFiles: deleted, meta: metaSummary(new Set()), ...(warning ? { errorMessage: warning } : {}) });
+      if (meta) submitMetaUploads({ task, executionId: execution.id, uploads });
+    } else if (meta) {
+      // 新清单是空的：上一轮还没传完的也不用传了（剩下的这一轮看都已经一致）
+      submitMetaUploads({ task, executionId: null, uploads: [] });
+    }
+    return { status: 200, body: { message: "no files to download", warning, ...(uploads.length > 0 ? { metaUploads: uploads.length } : {}) } };
   }
 
-  const total = missingLocally.length;
   const subject = new Subject<DownloadProgress>();
-  const perFile = new Map<string, number>(missingLocally.map((fp) => [fp, 0]));
-  const execution = createTaskExecution(id, { account, originPath, targetPath, removeExtraFiles: task.removeExtraFiles });
+  const perFile = new Map<string, number>([...strmFiles, ...downloadItems.map((d) => d.local)].map((fp) => [fp, 0]));
+  const execution = createTaskExecution(id, { account, originPath, targetPath, removeExtraFiles: task.removeExtraFiles, extraFilesMode: mode });
   updateTaskExecution(execution.id, {
     summary: { totalFiles: total, downloadedFiles: 0, deletedFiles: deleted },
   });
@@ -267,10 +367,8 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
     if (log.start || (log.filePath && (log.percent === 100 || log.error)) || log.done || log.error) history.push(line);
   };
 
-  const strmFiles = missingLocally.filter((fp) => strmExts.has(extOf(fp)));
-  const downloadFiles = missingLocally.filter((fp) => dlExts.has(extOf(fp)));
   // 第一条事件：总数和两类各多少。晚打开日志页的人从回放里也能拿到
-  pushLog({ start: true, total, strmTotal: strmFiles.length, downloadTotal: downloadFiles.length, at: Date.now() });
+  pushLog({ start: true, total, strmTotal: strmFiles.length, downloadTotal: downloadItems.length, at: Date.now() });
 
   // 总进度用累计值：每来一个事件就把 perFile 全部加一遍是 O(n)，几万个文件就是 O(n²)
   let sumPercent = 0;
@@ -291,7 +389,12 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
    * 完成以流 complete 为准，不看 percent 到没到 100：下载流在最后一个 chunk 到手时就发 100，
    * 那时 .part 还没改名；改名失败会再走 failOne，按 percent 算的话同一个文件既算完成又算失败
    */
-  const finishOne = (filePath: string) => finished.add(filePath);
+  const finishOne = (filePath: string) => {
+    finished.add(filePath);
+    // 双向同步下载（含覆盖本地）落盘了：两边一致，记一笔
+    const md = metaDownloads.get(filePath);
+    if (md) void recordMetaDownload(id, saveDir, md.local, md.remoteId, md.remoteHash).catch((err) => log.warn({ err, taskId: id, file: filePath }, "双向同步的记录没写进去"));
+  };
   /** 失败按类别计数，以及每一类的建议（摘要里给数量最多那一类的） */
   const failures: Partial<Record<FileFailureKind, number>> = {};
   const adviceByKind: Partial<Record<FileFailureKind, string>> = {};
@@ -352,11 +455,17 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
       log.warn({ err, taskId: id }, "执行日志落库失败");
     }
     subject.complete();
+    // 整轮停了就不交给后台上传（见下面），记录里别写「上传中」：没人会再来改它
+    const metaDone = metaSummary(finished, stopped ? `这一轮同步整轮停了，没开始传：${stopped.message}` : undefined);
     completeTaskExecution(execution.id, status, {
       totalFiles: total, downloadedFiles: finished.size, failedFiles: failedFiles.length, errorMessage: message,
       ...(failedFiles.length > 0 ? { failures, recentFailures } : {}), ...(advice ? { advice } : {}), ...(stopped ? { stopped } : {}),
+      ...(metaDone ? { meta: metaDone } : {}),
     });
     unregisterRunningTask(id);
+    // 本地这边做完了（执行记录写完、任务锁放了）再交给后台上传：不拖住同步，也不挡下一轮定时同步。
+    // 整轮停（账号失效、风控、磁盘满）就不交了：传也是撞同一面墙，下一轮重新算
+    if (meta && !stopped) submitMetaUploads({ task, executionId: execution.id, uploads });
   };
   // 取消（界面按钮、进程退出）时由 registry 调：退订已经中止了下载，这里只管把账记平
   running.onCancel = (reason) => {
@@ -394,14 +503,14 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
   // 同时在管线里的文件数跟着设置走：下载并发那么多个在下，另有接口并发那么多个在取直链——
   // 再多只是让取好的直链干等下载槽位（以前写死 10，下载并发设得比它大也没用）
   const { requestConcurrency, downloadConcurrency } = throttleSettings();
-  const download$ = from(downloadFiles).pipe(
+  const download$ = from(downloadItems).pipe(
     mergeMap(
-      (filePath) =>
+      ({ remote, local: filePath }) =>
         defer(() => {
           // 取直链是 Promise，本身不认退订；挂上 signal，取消时进行中的接口请求掐断、排在限流器里的不再发
           const abort = new AbortController();
           return from(
-            resolveDownload(`${originPath}/${filePath}`, account, accounts, { signal: abort.signal }),
+            resolveDownload(`${originPath}/${remote}`, account, accounts, { signal: abort.signal }),
           ).pipe(finalize(() => abort.abort()));
         }).pipe(
           // 夸克的直链要带 cookie 等头才取得到，其它类型 headers 为空
@@ -446,7 +555,8 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
       // 结构化的个数：别从上面那句英文里抠
       total,
       extraFilesCount: extraLocally.length,
-      willDeleteExtraFiles: task.removeExtraFiles || false,
+      willDeleteExtraFiles: mode !== "ignore",
+      ...(uploads.length > 0 ? { metaUploads: uploads.length } : {}),
       warning,
     },
   };

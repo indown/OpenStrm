@@ -76,15 +76,17 @@ export function clearPathMemo(): void {
 /**
  * 把目录 cid 解析成绝对路径，必要时打接口。
  * 返回 null 表示目录已不存在或接口拿不到（调用方应跳过该事件而不是猜路径）。
+ * fresh：不信缓存、直接问接口，问到的整条祖先链照常写回缓存。元数据双向同步发现还原出来的路径对不上导出时用（缓存旧了）
  */
 export async function resolveDirPath(
   accountInfo: AccountInfo,
   cid: string,
+  opts: { fresh?: boolean } = {},
 ): Promise<string | null> {
   const id = String(cid);
   if (id === "0" || id === "") return "/";
 
-  const cached = lookupCachedPath(accountInfo.name, id);
+  const cached = opts.fresh ? null : lookupCachedPath(accountInfo.name, id);
   if (cached) return cached;
 
   const ancestors = await fetchAncestors(accountInfo, id);

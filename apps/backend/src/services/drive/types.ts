@@ -32,8 +32,40 @@ export interface DriveEntry {
   token?: string;
   /** 毫秒 */
   modifiedAt?: number;
+  /**
+   * 内容最后一次变的时间（毫秒）。115 填 tp（上传时间）：文件不能原地改，内容变了就是新传一份；改名、移动刷新的是 te / tu，
+   * tp 不变（2026-12-11 真机，drive-notes）。不复用 modifiedAt：对 115 来说它该是 te，而且清理归档弹框把它当修改时间显示。
+   * 元数据双向同步「两边都变了比时间」时用；没填的网盘退回 modifiedAt
+   */
+  contentAt?: number;
   /** 目录的直接子项数（夸克 include_items）；别家不填 */
   items?: number;
+}
+
+/** listMetaFiles 给的一项：相对列的那个目录的路径 + 双向同步比对要用的元数据 */
+export interface MetaFileEntry {
+  path: string;
+  id: string;
+  size: number;
+  /** 内容哈希（115 sha1，大写十六进制）；没有的网盘不填 */
+  hash?: string;
+  /** 见 DriveEntry.contentAt */
+  contentAt?: number;
+}
+
+export interface ListMetaOptions extends ReadOptions {
+  /**
+   * 调用方手里的路径清单（同一轮的 listSubtree）。115 的搜索结果只有父目录 id，靠路径缓存还原成路径；
+   * 还原出来不在清单里的，多半是缓存旧了，绕开缓存重新还原一次
+   */
+  knownPaths?: ReadonlySet<string>;
+}
+
+/** upload 的来源：本地文件 */
+export interface UploadSource {
+  /** 本地绝对路径 */
+  path: string;
+  size: number;
 }
 
 export interface DriveNode {
@@ -54,6 +86,8 @@ export interface SubtreeEntry {
   isDir: boolean;
   size?: number;
   modifiedAt?: number;
+  /** 见 DriveEntry.contentAt */
+  contentAt?: number;
   /** 目录的直接子项数（夸克 include_items）；别家不填 */
   items?: number;
 }
@@ -113,6 +147,12 @@ export interface DriveWriteOps {
    * 115 / 夸克进回收站，OpenList / CD2 看背后那家网盘（本地存储是直接删）
    */
   remove(node: WriteNode, signal?: AbortSignal): Promise<void>;
+  /**
+   * 把一个本地文件传到 parent 下，叫 name；回网盘上存下来的这一项。只有元数据双向同步用，实现了的网盘才给选双向同步。
+   *   - 回的 name 是网盘上真存下来的名字：115 会把扩展名改成小写（X.JPG → X.jpg，2026-12-11 真机）。
+   *   - 同名文件已经在了各家不一样（115 两份并存），调用方负责先查、要替换就先删，这里不管。
+   */
+  upload?(parent: { id: string; path: string }, name: string, source: UploadSource, signal?: AbortSignal): Promise<DriveEntry>;
 }
 
 export interface DriveProvider {
@@ -136,6 +176,11 @@ export interface DriveProvider {
   listSubtree(path: string, opts?: { id?: string; signal?: AbortSignal }): Promise<string[]>;
   /** 子树里的每一个节点（目录也在）及其元数据；只有能做快照监控的网盘实现 */
   walkSubtree?(path: string, opts?: { id?: string } & ReadOptions): Promise<SubtreeEntry[]>;
+  /**
+   * 子树里扩展名在 exts 里的文件（exts 小写带点）：元数据双向同步比对用。路径相对 path，暂存区（归档 / 重复文件）里的不回。
+   * 目录不存在抛 RemoteDirNotFoundError。115 按后缀递归搜索（一次一个后缀，不分大小写）
+   */
+  listMetaFiles?(path: string, exts: readonly string[], opts?: ListMetaOptions): Promise<MetaFileEntry[]>;
   /**
    * 按绝对路径批量取目录的指纹（夸克 path_list，一次 50 个，这里内部分批）。只回找得到的目录，键是传进来的路径；
    * 文件、不存在的路径不回。只有能做指纹增量监控的网盘实现，没有它快照源每轮整棵列

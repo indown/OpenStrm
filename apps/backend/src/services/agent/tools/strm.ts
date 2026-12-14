@@ -247,7 +247,7 @@ export const strmRebuildTool = defineTool({
   async run(args, ctx) {
     const task = resolveTask(args.task);
     const rel = normRel(args.path);
-    if (!rel) throw new ToolError("VALIDATION", "不能重建整个任务", "整个任务请用 sync_start 跑一次同步（任务开了「删除本地多余文件」的会顺带清掉多余的）。");
+    if (!rel) throw new ToolError("VALIDATION", "不能重建整个任务", "整个任务请用 sync_start 跑一次同步（本地多余文件是「删除」或「双向同步」档的会顺带清掉多余的）。");
     const provider = providerForTask(task);
     // 确认框里不放目录名（网盘里的名字，常常来自别人的分享），说清是多大一片
     const local = await countUnder(task, [rel]);

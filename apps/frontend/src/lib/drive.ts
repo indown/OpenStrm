@@ -13,6 +13,12 @@ export const DRIVE_FULL_LABEL: Record<DriveKind, string> = { "115": "115 网盘"
  */
 export const isMountLayerKind = (kind: string | undefined): boolean => kind === "openlist" || kind === "cd2";
 
+/**
+ * 能不能选「双向同步」（.claude/plans/meta-sync.md）：要能往网盘传文件。这一版只有 115 接了上传。
+ * 后端按 Provider 有没有 write.upload 判断、保存任务时会再拦一道；接了别家的上传要两边一起动
+ */
+export const supportsMetaSync = (kind: string | undefined): boolean => kind === "115";
+
 const labelOf = (kind?: string): string => DRIVE_LABEL[(kind ?? "") as DriveKind] ?? "";
 
 /** 账号 + 网盘类型：`kuake（夸克）`；账号名字本身已经说明了是哪家就不重复（`115`） */

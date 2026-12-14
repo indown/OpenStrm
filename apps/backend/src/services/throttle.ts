@@ -5,6 +5,8 @@
  *   life      网盘监控的轮询
  *   offline   云下载的列表 / 添加：界面上刷列表不该和取直链抢同一个槽位
  *   download  文件下载：只有并发上限，不占接口的节奏
+ *   upload    元数据双向同步把文件传到对象存储那一步：同 download，只有并发上限（用接口并发数），不占接口的节奏；
+ *             要上传凭证那个请求是 115 的接口，照常走 normal
  *
  * 调用方只说账号和通道，每秒几个、并发多少都在这里按设置定——以前四个调用点各读一遍设置、各带一个兜底值。
  * 设置改了，已经建好的限流器原地换成新值，不用重启、不用等在跑的任务结束。
@@ -20,7 +22,7 @@ import { moduleLogger } from "../lib/logger.js";
 
 const log = moduleLogger("throttle");
 
-export type ThrottleChannel = "normal" | "life" | "offline" | "download";
+export type ThrottleChannel = "normal" | "life" | "offline" | "download" | "upload";
 
 /**
  * 排队的先后：Bottleneck 的优先级 0～9，数字小的先发，默认 5；链在节奏上的通道会把它一起带给节奏。
@@ -60,7 +62,7 @@ const concurrencyOf = (channel: ThrottleChannel, values: ThrottleValues): number
   channel === "download" ? values.downloadConcurrency : values.requestConcurrency;
 
 interface AccountLimiters {
-  /** 接口请求的节奏：这个账号除 download 以外的通道共用 */
+  /** 接口请求的节奏：这个账号除 download、upload 以外的通道共用 */
   pace: Bottleneck;
   channels: Map<ThrottleChannel, Bottleneck>;
 }
@@ -122,8 +124,9 @@ function channelLimiter(account: string, channel: ThrottleChannel): Bottleneck {
   let limiter = entry.channels.get(channel);
   if (!limiter) {
     limiter = new Bottleneck({ maxConcurrent: concurrencyOf(channel, values) });
-    // 下载打的是 CDN，不是网盘接口：每个下载之前都要先取到直链，取链是按节奏来的，下载开始得再密也密不过它
-    if (channel !== "download") limiter.chain(entry.pace);
+    // 下载打的是 CDN，不是网盘接口：每个下载之前都要先取到直链，取链是按节奏来的，下载开始得再密也密不过它。
+    // 上传同理：传到对象存储之前先要向 115 要凭证，那一步按节奏来
+    if (channel !== "download" && channel !== "upload") limiter.chain(entry.pace);
     entry.channels.set(channel, limiter);
   }
   return limiter;

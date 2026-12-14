@@ -7,7 +7,10 @@ export interface TaskDefinition {
   originPath: string;
   targetPath: string;
   strmPrefix?: string;
+  /** 老字段：只认它的老版本靠它。新代码一律读 extraFilesMode（后端 lib/extra-files-mode.ts 的 extraFilesModeOf） */
   removeExtraFiles?: boolean;
+  /** 本地多余文件怎么办：sync 双向同步（白名单内的元数据两边对齐）/ delete 删掉 / ignore 不管。没有就按 removeExtraFiles 算 */
+  extraFilesMode?: ExtraFilesMode;
   enablePathEncoding?: boolean;
   enable302?: boolean;
   cronExpression?: string;
@@ -17,6 +20,62 @@ export interface TaskDefinition {
   organize?: TaskOrganizeSettings;
   /** 复制到 OpenList：这个任务落下新文件时要不要复制走 */
   copyToOpenlist?: TaskCopySettings;
+}
+
+/**
+ * 任务的「本地多余文件」三档（.claude/plans/meta-sync.md）：
+ *   sync    双向同步：下载扩展名名单里的元数据（nfo、图片、字幕）两边对齐，本地有网盘没有的传上去；名单外的同「删除」
+ *   delete  网盘上没有的本地文件删掉
+ *   ignore  本地不删
+ */
+export type ExtraFilesMode = "sync" | "delete" | "ignore";
+
+/** 双向同步这一轮跳过的原因：都是「下一轮再说」，计数写进执行记录，一直跳过也看得出来 */
+export type MetaSkipReason =
+  /** 导出里有、115 搜索还没收录 */
+  | "not-indexed"
+  /** 搜索里有、路径还原不出来或者对不上导出 */
+  | "path-mismatch"
+  /** 本地刚改过（Emby 可能还在写） */
+  | "recent"
+  /** 本地是 0 字节 */
+  | "empty"
+  /** 本地有两个只差大小写的文件，配到网盘上同一个 */
+  | "case-conflict"
+  /** 本地文件读不了（算 sha1 时出错） */
+  | "unreadable"
+  /** 一轮要删的本地元数据太多，像是导出不全，这一轮不删 */
+  | "mass-delete";
+
+/** 后台上传的进度：在内存里跑，结果写回交来清单的那次同步的执行记录 */
+export interface MetaUploadSummary {
+  planned: number;
+  uploaded: number;
+  /** 其中替换掉网盘上旧版本的 */
+  replaced: number;
+  failed: number;
+  /** 重查时发现不用传了（网盘上已经有同内容的、网盘那边变了交给下一轮） */
+  skipped: number;
+  /**
+   * running 还在传 / done 传完 / stopped 停下了（账号问题、整理进行中、任务改了档，原因在 reason）/
+   * handed-off 下一轮同步交来了新清单，剩下的归它 / interrupted 进程重启时还没传完（启动后会自动补跑一轮）
+   */
+  state: "running" | "done" | "stopped" | "handed-off" | "interrupted";
+  reason?: string;
+}
+
+/** 双向同步这一轮做了什么（执行记录的摘要里） */
+export interface MetaSyncSummary {
+  /** 网盘较新、下载覆盖了本地的 */
+  overwritten: number;
+  /** 父目录或者对应的视频在网盘上没了、本地删掉的 */
+  deletedLocal: number;
+  skipped?: Partial<Record<MetaSkipReason, number>>;
+  /** 双向同步这一步没做成：这一轮白名单文件一个都没动（strm 照常） */
+  error?: string;
+  /** 跳过了一部分动作的提醒（比如一轮要删的太多） */
+  warning?: string;
+  upload?: MetaUploadSummary;
 }
 
 /**
@@ -105,11 +164,15 @@ export interface TaskExecutionHistory {
     stopped?: TaskStopInfo;
     /** 最后失败的那几个文件（新记录才有）：看详情不用把整份日志翻一遍 */
     recentFailures?: FailedFileBrief[];
+    /** 双向同步档才有 */
+    meta?: MetaSyncSummary;
   };
   taskInfo: {
     account: string;
     originPath: string;
     targetPath: string;
     removeExtraFiles: boolean;
+    /** 新记录才有；老记录按 removeExtraFiles 看 */
+    extraFilesMode?: ExtraFilesMode;
   };
 }

@@ -56,6 +56,7 @@ export const taskInputSchema = z.looseObject({
   // 尾斜杠在入口统一去掉：三条写入链路都是 `${prefix}/${path}` 直接拼，带着它写出来的就是 `http://h/d//tv/…`
   strmPrefix: z.string().transform(normalizeStrmPrefix).optional(),
   removeExtraFiles: z.boolean().optional(),
+  extraFilesMode: z.enum(["sync", "delete", "ignore"]).optional(),
   enablePathEncoding: z.boolean().optional(),
   enable302: z.boolean().optional(),
   cronExpression: cronExpressionSchema.optional(),

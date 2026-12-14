@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpFromLine,
   CheckCircle2,
   History,
   Loader2,
@@ -39,6 +40,7 @@ import {
   type LogState,
   groupFailures,
   type FailureGroup,
+  type UploadRow,
 } from "./events";
 
 /** 列表最多渲染最近这么多行：任务动辄几千个文件，全部渲染会把页面拖死 */
@@ -447,7 +449,9 @@ function TaskLogView({ taskId, executionId }: { taskId: string; executionId?: st
                       : filter !== "all"
                         ? "没有这一类的文件"
                         : connection === "history"
-                          ? "这条记录没有文件级日志"
+                          ? state.uploads.size > 0
+                            ? "这一轮没有要生成或下载的文件，元数据上传见下面"
+                            : "这条记录没有文件级日志"
                           : state.starting
                             ? (
                               <span className="inline-flex items-center gap-2">
@@ -463,6 +467,7 @@ function TaskLogView({ taskId, executionId }: { taskId: string; executionId?: st
               </div>
             </div>
           </div>
+          {state.uploads.size > 0 && <UploadList uploads={state.uploads} />}
         </>
       )}
     </div>
@@ -546,6 +551,46 @@ function FailureGroups({ groups, taskId, onFilter }: { groups: FailureGroup[]; t
           </div>
         );
       })}
+    </section>
+  );
+}
+
+const UPLOAD_ACTION_LABEL: Record<NonNullable<UploadRow["action"]>, string> = { upload: "传上去了", replace: "替换了网盘上的旧版本", skip: "不用传" };
+
+/** 元数据双向同步的后台上传：同步结束之后才跑，逐个文件写在这次执行记录里 */
+function UploadList({ uploads }: { uploads: Map<string, UploadRow> }) {
+  const all = [...uploads.values()];
+  const count = (pick: (u: UploadRow) => boolean) => all.filter(pick).length;
+  const failed = count((u) => Boolean(u.error));
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted/40 px-3 py-2 text-xs">
+        <span className="flex items-center gap-1.5 font-medium">
+          <ArrowUpFromLine className="size-3.5 text-muted-foreground" />
+          元数据上传
+        </span>
+        <span className="tabular-nums text-muted-foreground">传上去 {count((u) => u.action === "upload")}</span>
+        <span className="tabular-nums text-muted-foreground">替换 {count((u) => u.action === "replace")}</span>
+        <span className="tabular-nums text-muted-foreground">不用传 {count((u) => u.action === "skip")}</span>
+        {failed > 0 && <span className="tabular-nums text-destructive">失败 {failed}</span>}
+        {all.length > MAX_ROWS && <span className="ml-auto text-muted-foreground">只显示最近 {MAX_ROWS} 条</span>}
+      </div>
+      <div className="max-h-[40vh] overflow-y-auto">
+        {all.slice(-MAX_ROWS).map((u) => (
+          <div key={u.path} className="flex items-start gap-3 border-b px-4 py-2 last:border-b-0">
+            <span className="mt-0.5 shrink-0">
+              {u.error ? <XCircle className="size-4 text-destructive" /> : u.action === "skip" ? <Square className="size-4 text-muted-foreground" /> : <CheckCircle2 className="size-4 text-success" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm break-all">{u.path}</div>
+              {(u.error || u.message) && (
+                <div className={`text-xs break-all ${u.error ? "text-destructive" : "text-muted-foreground"}`}>{u.message ?? u.error}</div>
+              )}
+            </div>
+            <span className="shrink-0 text-xs text-muted-foreground">{u.error ? "失败" : u.action ? UPLOAD_ACTION_LABEL[u.action] : ""}</span>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }

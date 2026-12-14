@@ -79,6 +79,7 @@ import type {
   TelegramNotifySettings,
   UpdateStatus,
   Cd2CheckResult,
+  MetaUploadSummary,
 } from "@openstrm/shared";
 
 /** 改标题弹框：这部作品在 TMDB 上的译名、原名、英文名和别名 */
@@ -108,6 +109,8 @@ export type TaskRow = TaskDefinition & {
    * null 是不在设置页（挂载层账号的任务，得在任务里把复制关掉）
    */
   copyBlockedAt?: CopyEngine | "copy" | null;
+  /** 元数据双向同步的后台上传在跑：进度（current 是正在传的本地相对路径，pending 是这一批还没轮到的）；没在跑是 null */
+  metaUpload?: (MetaUploadSummary & { current: string[]; pending: number }) | null;
 };
 /** 表单提交的任务字段；必填项由后端 schema 把关，这里只描述形状 */
 export type TaskInput = Partial<Omit<TaskDefinition, "id">> & { strmType?: string };
@@ -121,6 +124,8 @@ export type StartTaskResult = {
   willDeleteExtraFiles?: boolean;
   /** 比如"远端为空，已跳过清理"这类不算失败但该让人知道的事 */
   warning?: string;
+  /** 双向同步排进后台上传的元数据个数（同步结束后才传） */
+  metaUploads?: number;
 };
 
 export type DriveKind = "115" | "quark" | "openlist" | "cd2";

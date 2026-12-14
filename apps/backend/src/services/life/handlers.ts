@@ -19,6 +19,7 @@ import { resolveInDataDir } from "../../paths.js";
 import { decodeSegments, strmContent, toStrmPath } from "../strm/naming.js";
 import { isDirectoryEntry, pathExists, removeEmptyParents } from "../../lib/fs.js";
 import { isStagingDir } from "../strm/staging.js";
+import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 
 export interface LifeContext {
   provider: DriveProvider;
@@ -106,6 +107,26 @@ function downloadExts(ctx: Pick<LifeContext, "settings">): Set<string> {
 }
 
 export { toStrmPath };
+
+/** 这个任务是双向同步档、这个文件在白名单（下载扩展名）里：监控对它另有规矩（.claude/plans/meta-sync.md「监控」） */
+function isMetaSynced(ctx: Pick<LifeContext, "settings">, task: TaskDefinition, relFile: string): boolean {
+  return extraFilesModeOf(task) === "sync" && downloadExts(ctx).has(extOf(relFile));
+}
+
+/**
+ * 本地有没有这个元数据文件：文件名不分大小写（同双向同步的配对规则）。115 上传会把扩展名改成小写，
+ * 本地的 Poster.JPG 传上去回来的事件是 Poster.jpg，按原名找会以为没有、再下一份
+ */
+async function localHasMeta(saveDir: string, relFile: string): Promise<boolean> {
+  const full = path.join(saveDir, relFile);
+  if (await pathExists(full)) return true;
+  const want = path.basename(relFile).toLowerCase();
+  try {
+    return (await fsp.readdir(path.dirname(full))).some((name) => name.toLowerCase() === want);
+  } catch {
+    return false;
+  }
+}
 
 /** 本地对应文件的最终落盘路径（strm 类换扩展名，下载类保持原名） */
 export function localPathFor(match: TaskMatch, ctx: Pick<LifeContext, "settings">, relFile: string): string | null {
@@ -202,6 +223,8 @@ async function materializeFolder(
       }
       const childMatch = matchTask(ctx, childPan);
       if (!childMatch) continue;
+      // 双向同步档：同单个文件的新增事件，本地已经有的元数据不下（不然会把 Emby 刚改写的本地盖掉，或者多下一份小写扩展名的）
+      if (isMetaSynced(ctx, childMatch.task, childMatch.relPath) && (await localHasMeta(childMatch.saveDir, childMatch.relPath))) continue;
       try {
         const kind = await materializeFile(ctx, childMatch, childMatch.relPath, childPan, e.token);
         if (kind === "strm") counters.strm++;
@@ -292,6 +315,12 @@ export async function handleCreate(ctx: LifeContext, ev: ChangeEvent): Promise<H
     return { ...done(`目录 ${panPath} → strm ${c.strm} / 下载 ${c.download}`, c.strm + c.download > 0), arrived: true };
   }
 
+  // 双向同步档：本地已经有了就不下，交给下一轮同步比内容。后台上传传上去的文件回来的事件落在这里——
+  // 不跳过的话会再下一份，而且要是 Emby 刚改写过本地，会被刚传上去的旧内容盖掉
+  if (isMetaSynced(ctx, match.task, match.relPath) && (await localHasMeta(match.saveDir, match.relPath))) {
+    return skipped(`双向同步：本地已经有 ${match.relPath}，下一轮同步比内容`);
+  }
+
   const kind = await materializeFile(ctx, match, match.relPath, panPath, ev.token);
   if (kind === "skip") return skipped(`${panPath} 扩展名不在 strm/下载白名单`);
   return { ...done(`${kind}: ${panPath}`), arrived: true };
@@ -312,6 +341,11 @@ export async function handleRemove(ctx: LifeContext, ev: ChangeEvent): Promise<H
   if (match.relPath === "") {
     ctx.log("warn", `${panPath} 是任务 ${match.task.id} 的 originPath 本身，拒绝整目录删除`);
     return skipped("命中任务根目录，不做删除");
+  }
+  // 双向同步档：网盘上单个元数据文件删了不删本地（两边都不删，下一轮会再传上去）。后台上传替换时先删旧的，
+  // 那条删除事件也落在这里——要是跟着删了本地，新的又没传成，两边就都没了。整个目录删了照旧
+  if (!ev.isDir && isMetaSynced(ctx, match.task, match.relPath)) {
+    return skipped(`双向同步：网盘上删了 ${match.relPath}，本地不删，下一轮会再传上去`);
   }
 
   const target = ev.isDir ? path.join(match.saveDir, match.relPath) : localPathFor(match, ctx, match.relPath);

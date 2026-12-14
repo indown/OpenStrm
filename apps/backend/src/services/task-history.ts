@@ -1,9 +1,9 @@
-import type { TaskExecutionHistory, TaskExecutionSummary } from "@openstrm/shared";
+import type { ExtraFilesMode, MetaUploadSummary, TaskExecutionHistory, TaskExecutionSummary } from "@openstrm/shared";
 import * as repo from "../db/repositories/task-history.js";
 
 export function createTaskExecution(
   taskId: string,
-  taskInfo: { account: string; originPath: string; targetPath: string; removeExtraFiles?: boolean },
+  taskInfo: { account: string; originPath: string; targetPath: string; removeExtraFiles?: boolean; extraFilesMode?: ExtraFilesMode },
 ): TaskExecutionHistory {
   const execution: TaskExecutionHistory = {
     id: `${taskId}_${Date.now()}`,
@@ -17,6 +17,7 @@ export function createTaskExecution(
       originPath: taskInfo.originPath,
       targetPath: taskInfo.targetPath,
       removeExtraFiles: taskInfo.removeExtraFiles || false,
+      ...(taskInfo.extraFilesMode ? { extraFilesMode: taskInfo.extraFilesMode } : {}),
     },
   };
   repo.insert(execution);
@@ -29,6 +30,18 @@ export function updateTaskExecution(executionId: string, updates: Partial<TaskEx
 
 export function addLogsToTaskExecution(executionId: string, lines: string[]): void {
   repo.appendLogs(executionId, lines);
+}
+
+/**
+ * 只改摘要里双向同步的上传进度（其余字段原样留着）：后台上传在同步结束之后才跑，写的是那次已经结束的执行记录。
+ * 这次执行没有双向同步的摘要（理论上不会）就补一个空壳
+ */
+export function patchMetaUpload(executionId: string, patch: Partial<MetaUploadSummary>): void {
+  repo.patchSummary(executionId, (summary) => {
+    const meta = summary.meta ?? { overwritten: 0, deletedLocal: 0 };
+    const upload: MetaUploadSummary = { planned: 0, uploaded: 0, replaced: 0, failed: 0, skipped: 0, state: "running", ...meta.upload, ...patch };
+    return { ...summary, meta: { ...meta, upload } };
+  });
 }
 
 export function completeTaskExecution(

@@ -2,11 +2,16 @@
  * 115 的 Provider：只是现有 cloud-115/{client,share}.ts 的适配层，那两个文件原样保留。
  * 分享能力已经接上；变更监控（生活事件）在 services/life/sources/cloud115.ts。
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import axios from "axios";
 import type { Account115 } from "@openstrm/shared";
 import { readAppSettings } from "../../../db/repositories/settings.js";
 import { PermanentError } from "../../../lib/errors.js";
-import { Cloud115ApiError, Cloud115Error, exportDirParse, fsBatchRename, fsDeleteMany, fsDirGetId, fsMkdir, fsMove, getDownloadUrlWeb, getIdToPath, listDirEntries, type DriveEntry as RawEntry } from "../../cloud-115/client.js";
+import { Cloud115ApiError, Cloud115Error, exportDirParse, fsBatchRename, fsDeleteMany, fsDirGetId, fsMkdir, fsMove, fsSearchFiles, getDownloadUrlWeb, getIdToPath, listDirEntries, type DriveEntry as RawEntry } from "../../cloud-115/client.js";
+import { isLandedUnknown, uploadFile115, type Uploaded115 } from "../../cloud-115/upload.js";
+import { sha1OfFile } from "../../../lib/fs.js";
+import { moduleLogger } from "../../../lib/logger.js";
+import { isStagingDir } from "../../strm/staging.js";
 import { dropSubtree, repathSubtree } from "../../../db/repositories/life.js";
 import {
   getShareData,
@@ -17,7 +22,7 @@ import {
   shareExtractPayload,
   type ShareAttr,
 } from "../../cloud-115/share.js";
-import { forgetPathsUnder, rememberPath, rememberPaths } from "../../cloud-115/path-resolver.js";
+import { forgetPathsUnder, rememberPath, rememberPaths, resolveDirPath } from "../../cloud-115/path-resolver.js";
 import { Cloud115ChangeSource } from "../../life/sources/cloud115.js";
 import { buildTree, collectFilesAndTopEmptyDirs, findExportedDir } from "../../task/tree.js";
 import { classifyAccountIssue } from "../errors.js";
@@ -32,6 +37,8 @@ import {
   type DriveNode,
   type DriveProvider,
   type DriveWriteOps,
+  type ListMetaOptions,
+  type MetaFileEntry,
   type ReceiveItem,
   type ReceiveResult,
   type ShareEntry,
@@ -40,6 +47,7 @@ import {
   type ShareProvider,
   type ShareRef,
   type ShareSession,
+  type UploadSource,
   type WriteNode,
 } from "../types.js";
 
@@ -63,7 +71,14 @@ function toDriveEntry(raw: RawEntry): DriveEntry {
     size: r.s != null ? Number(r.s) : undefined,
     hash: r.sha ?? undefined,
     token: r.pc || undefined,
+    ...(contentAtOf(r) ? { contentAt: contentAtOf(r) } : {}),
   };
+}
+
+/** tp（上传时间，秒）→ 毫秒：115 文件不能原地改，内容变了就是新传一份；改名移动刷新的是 te / tu（2026-12-11 真机） */
+function contentAtOf(r: RawEntry): number | undefined {
+  const tp = Number(r.tp);
+  return Number.isFinite(tp) && tp > 0 ? tp * 1000 : undefined;
 }
 
 function toShareEntry(it: ShareAttr): ShareEntry {
@@ -180,10 +195,22 @@ class Cloud115Share implements ShareProvider {
   }
 }
 
+const log = moduleLogger("cloud115");
+
+/** 上传结果没拿到、列目录核对时，115 的上传时间允许比本机早这么多（两边时钟差） */
+const LANDED_CLOCK_SLACK_MS = 5 * 60_000;
+
 interface ClientDeps {
   fsDirGetId: typeof fsDirGetId;
+  fsSearchFiles: typeof fsSearchFiles;
+  resolveDirPath: typeof resolveDirPath;
+  uploadFile115: typeof uploadFile115;
+  /** 上传结果没拿到时核对用的列目录 */
+  listDirEntries: typeof listDirEntries;
+  /** 核对隔多久列一次：115 登记可能慢几秒 */
+  landedCheckDelaysMs: number[];
 }
-const realDeps: ClientDeps = { fsDirGetId };
+const realDeps: ClientDeps = { fsDirGetId, fsSearchFiles, resolveDirPath, uploadFile115, listDirEntries, landedCheckDelaysMs: [0, 2000, 4000] };
 let deps: ClientDeps = { ...realDeps };
 /** 测试用：换掉打 115 的函数；传 null 恢复 */
 export function setCloud115ProviderDeps(partial: Partial<ClientDeps> | null): void {
@@ -192,6 +219,8 @@ export function setCloud115ProviderDeps(partial: Partial<ClientDeps> | null): vo
 
 /** 115 批量接口一次带多少个：改名 / 移动接口没写上限，保守一点 */
 const WRITE_BATCH = 50;
+/** 按后缀递归搜一页最多多少条（115 的上限） */
+const SEARCH_PAGE = 1150;
 
 export class Cloud115Provider implements DriveProvider {
   readonly kind = "115" as const;
@@ -286,6 +315,64 @@ export class Cloud115Provider implements DriveProvider {
     return collectFilesAndTopEmptyDirs(dir.children ?? []);
   }
 
+  /**
+   * 元数据双向同步用：任务目录里扩展名在 exts 里的文件。每个扩展名按后缀递归搜一次（不分大小写，一次只能一个），
+   * 搜到的只有父目录 id，靠路径缓存（内存 → path_cache → 接口）还原成路径。还原出来不在 knownPaths 里的，
+   * 这个父目录绕开缓存再还原一次；还对不上的照样回，由调用方按「对不上导出」跳过
+   */
+  async listMetaFiles(path: string, exts: readonly string[], opts: ListMetaOptions = {}): Promise<MetaFileEntry[]> {
+    const root = await this.resolvePath(path, opts.signal);
+    if (!root?.isDir) throw new RemoteDirNotFoundError(path);
+    const rootPath = `/${splitPath(path).join("/")}`;
+    // 任务目录就是网盘根目录时 rootPath 是 "/"，子孙的前缀就是它本身，不是 "//"
+    const prefix = rootPath === "/" ? "/" : `${rootPath}/`;
+    const ctx = this.ctx(opts.signal);
+    const raw: RawEntry[] = [];
+    const seen = new Set<string>();
+    const suffixes = [...new Set(exts.map((e) => e.replace(/^\./, "").toLowerCase()).filter(Boolean))];
+    for (const suffix of suffixes) {
+      for (let offset = 0; ; offset += SEARCH_PAGE) {
+        const page = await deps.fsSearchFiles(root.id, suffix, { ...ctx, offset, limit: SEARCH_PAGE });
+        for (const e of page.data) {
+          if (e.fid === undefined || e.fid === null) continue;
+          const id = String(e.fid);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          raw.push(e);
+        }
+        if (page.data.length < SEARCH_PAGE || offset + SEARCH_PAGE >= page.count) break;
+      }
+    }
+    const dirOf = new Map<string, string | null>();
+    const refreshed = new Set<string>();
+    const relOf = (dir: string | null, name: string): string | null => {
+      if (dir === null) return null;
+      const abs = joinPan(dir, name);
+      return abs.startsWith(prefix) ? abs.slice(prefix.length) : null;
+    };
+    const out: MetaFileEntry[] = [];
+    for (const e of raw) {
+      const parent = String(e.cid);
+      if (!dirOf.has(parent)) dirOf.set(parent, await deps.resolveDirPath(this.account, parent));
+      let rel = relOf(dirOf.get(parent) ?? null, e.n);
+      if ((rel === null || (opts.knownPaths && !opts.knownPaths.has(rel))) && !refreshed.has(parent)) {
+        refreshed.add(parent);
+        dirOf.set(parent, await deps.resolveDirPath(this.account, parent, { fresh: true }));
+        rel = relOf(dirOf.get(parent) ?? null, e.n);
+      }
+      if (rel === null || isStagingDir(rel)) continue;
+      const contentAt = contentAtOf(e);
+      out.push({
+        path: rel,
+        id: String(e.fid),
+        size: Number(e.s ?? 0) || 0,
+        ...(e.sha ? { hash: String(e.sha).toUpperCase() } : {}),
+        ...(contentAt ? { contentAt } : {}),
+      });
+    }
+    return out;
+  }
+
   async downloadLink(path: string, opts?: { token?: string; signal?: AbortSignal }): Promise<DriveLink> {
     let pickcode: string | number | undefined = opts?.token;
     if (!pickcode) pickcode = await getIdToPath({ path, userAgent: userAgent(), accountInfo: this.account, signal: opts?.signal });
@@ -374,5 +461,52 @@ class Cloud115Write implements DriveWriteOps {
     await fsDeleteMany([node.id], this.ctx(signal));
     dropSubtree(node.path);
     forgetPathsUnder(this.account.name, node.path);
+  }
+
+  /**
+   * 网页端上传（cloud-115/upload.ts）。存下来的名字扩展名是小写的，回的 name 就是它。
+   * 不清进程内的目录缓存：首轮一传几万个，每传一个清一次，界面、302 这些用缓存的都要重新打 115；
+   * 上传前查重的那次列目录本来就绕开缓存
+   */
+  async upload(parent: { id: string; path: string }, name: string, source: UploadSource, signal?: AbortSignal): Promise<DriveEntry> {
+    const startedAt = Date.now();
+    let r: Uploaded115;
+    try {
+      r = await deps.uploadFile115(parent.id, name, source, this.ctx(signal));
+    } catch (err) {
+      if (!isLandedUnknown(err) || signal?.aborted) throw err;
+      const found = await this.findLanded(parent.id, name, source.path, startedAt, signal);
+      if (!found) throw err;
+      log.warn({ account: this.account.name, dir: parent.path, name: found.name, err: err instanceof Error ? err.message : String(err) }, "上传的结果没拿到，列目录看到这一份已经在了，按传上去算");
+      r = found;
+    }
+    rememberPath({ fileId: r.fileId, parentId: parent.id, name: r.name, path: joinPan(parent.path, r.name), isDir: false, accountName: this.account.name });
+    return {
+      id: r.fileId,
+      name: r.name,
+      isDir: false,
+      size: r.size,
+      ...(r.sha1 ? { hash: r.sha1 } : {}),
+      ...(r.ptime > 0 ? { contentAt: r.ptime * 1000 } : {}),
+    };
+  }
+
+  /**
+   * 上传结果没拿到（见 cloud-115/upload.ts 的 isLandedUnknown）：绕开缓存列父目录，找同名（115 会把扩展名改小写，所以不分大小写）、
+   * sha1 和本地一样、上传时间不早于这次开始的那一份。115 登记可能慢几秒，隔一会儿再看。
+   * 上传前那次查重已经确认过没有内容一样的同名文件，所以找到的就是这一次传的
+   */
+  private async findLanded(parentId: string, name: string, localPath: string, startedAt: number, signal?: AbortSignal): Promise<Uploaded115 | null> {
+    const sha1 = await sha1OfFile(localPath);
+    const want = name.toLowerCase();
+    for (const delay of deps.landedCheckDelaysMs) {
+      if (delay > 0) await sleep(delay, undefined, { signal });
+      const hit = (await deps.listDirEntries(parentId, this.ctx(signal), undefined, { fresh: true })).find(
+        (e) =>
+          e.fid !== undefined && e.fid !== null && e.n.toLowerCase() === want && String(e.sha ?? "").toUpperCase() === sha1 && Number(e.tp) * 1000 >= startedAt - LANDED_CLOCK_SLACK_MS,
+      );
+      if (hit) return { fileId: String(hit.fid), name: hit.n, size: Number(hit.s ?? 0), sha1, ptime: Number(hit.tp) || 0 };
+    }
+    return null;
   }
 }

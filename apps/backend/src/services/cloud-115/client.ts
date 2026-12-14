@@ -126,7 +126,11 @@ interface ExportDirParseOptions {
  */
 const dirIdCache = new LRUCache<string, { id: number }>({ max: 5000, ttl: 10 * 60 * 1000 });
 /** 网盘目录项：n 名字、fid 文件 id、cid 目录 id、fc 类别、sha 文件哈希（目录为空） */
-export type DriveEntry = { n: string; fid: number; cid: number; fc: number; sha?: string | null };
+/**
+ * files 接口的原始条目。目录只有 cid；文件有 fid（cid 是父目录）、s 大小、sha 是 sha1、pc 是 pick_code、
+ * tp 上传时间（秒，改名移动都不变）、te 修改时间（改名会刷新），drive-notes「网页端上传、同名文件、递归搜索」
+ */
+export type DriveEntry = { n: string; fid: number; cid: number; fc: number; sha?: string | null; s?: number | string; pc?: string; tp?: number | string; te?: number | string };
 const filesListCache = new LRUCache<string, { data: DriveEntry[]; count?: number }>({ max: 2000, ttl: 5 * 60 * 1000 });
 const pickcodeCache = new LRUCache<string, string>({ max: 20_000, ttl: 30 * 60 * 1000 });
 /** 按 id 取 pickcode 的缓存键：files/file 和 files/get_info 两条路喂的是同一份缓存，键必须一个算法 */
@@ -402,6 +406,29 @@ export async function listDirEntries(
     if (items.length < limit || (count !== undefined && all.length >= count)) break;
   }
   return all;
+}
+
+/**
+ * GET files 按后缀递归搜：给了 suffix、不给 cur，就是 cid 这棵子树里所有这个后缀的文件（一次只能一个后缀，写成 nfo,jpg 回
+ * errno 20021；不分大小写）。一页最多 1150 条，按 offset 翻页（2026-12-11 真机验过）。元数据双向同步用。
+ * 不走进程内的目录缓存：搜索结果没有别人复用，缓存住了反而看不到刚传上去的
+ */
+export async function fsSearchFiles(
+  cid: string,
+  suffix: string,
+  { offset = 0, limit = 1150, userAgent, accountInfo, signal, priority }: RequestCtx & { offset?: number; limit?: number },
+): Promise<{ data: DriveEntry[]; count: number }> {
+  const params = new URLSearchParams({ cid, suffix, offset: String(offset), limit: String(limit) });
+  const resp = await request115<{ data?: DriveEntry[]; count?: number | string }>(`https://webapi.115.com/files?${params}`, {
+    method: "GET",
+    userAgent,
+    ensureOk: true,
+    useCommonHeaders: true,
+    accountInfo,
+    signal,
+    priority,
+  });
+  return { data: resp.data ?? [], count: Number(resp.count ?? 0) || 0 };
 }
 
 /* ------------------------ HTTP helpers (real 115 APIs) ------------------------ */

@@ -105,6 +105,16 @@ export function appendLogs(executionId: string, lines: string[]): void {
     .run();
 }
 
+/** 读出摘要、交给 fn 改、写回（读改写在一个事务里：后台上传和下一轮同步可能前后脚写同一条） */
+export function patchSummary(executionId: string, fn: (summary: TaskExecutionHistory["summary"]) => TaskExecutionHistory["summary"]): void {
+  db.transaction((tx) => {
+    const row = tx.select({ summary: taskHistory.summary }).from(taskHistory).where(eq(taskHistory.id, executionId)).get();
+    if (!row) return;
+    const current = safeParse(row.summary, { totalFiles: 0, downloadedFiles: 0, deletedFiles: 0 }) as TaskExecutionHistory["summary"];
+    tx.update(taskHistory).set({ summary: JSON.stringify(fn(current)) }).where(eq(taskHistory.id, executionId)).run();
+  });
+}
+
 export function complete(
   executionId: string,
   status: "completed" | "failed" | "cancelled",

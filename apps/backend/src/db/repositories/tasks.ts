@@ -1,6 +1,7 @@
 import { eq, notInArray, sql } from "drizzle-orm";
 import type { TaskDefinition } from "@openstrm/shared";
 import { normalizeTaskCopy } from "../../lib/after-copy.js";
+import { extraFilesPatch } from "../../lib/extra-files-mode.js";
 import { db } from "../client.js";
 import { tasks } from "../schema.js";
 
@@ -36,7 +37,8 @@ export function getTask(id: string): TaskDefinition | null {
 
 /** id 重复会抛主键冲突，调用方负责生成唯一 id。返回存进去的样子（旧字段归一过的） */
 export function insertTask(task: TaskDefinition): TaskDefinition {
-  const stored = normalizeTaskDef(task);
+  // 「本地多余文件」的档位和老字段对齐（lib/extra-files-mode.ts）
+  const stored = normalizeTaskDef({ ...task, ...extraFilesPatch(null, task) });
   db.insert(tasks).values({ id: stored.id, ...columns(stored) }).run();
   return stored;
 }
@@ -47,7 +49,7 @@ export function updateTask(id: string, patch: Partial<TaskDefinition>): TaskDefi
   return db.transaction((tx) => {
     const current = getTask(id);
     if (!current) return null;
-    const merged: TaskDefinition = normalizeTaskDef({ ...current, ...patch, id });
+    const merged: TaskDefinition = normalizeTaskDef({ ...current, ...patch, ...extraFilesPatch(current, patch), id });
     tx.update(tasks)
       .set({ ...columns(merged), updatedAt: sql`(unixepoch())` })
       .where(eq(tasks.id, id))

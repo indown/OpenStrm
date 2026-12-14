@@ -25,6 +25,7 @@ import { api, type TaskRow } from "@/lib/api";
 import { usePolling } from "@/hooks/use-polling";
 import { apiErrorBody, apiErrorMessage } from "@/lib/axios";
 import { accountLabel } from "@/lib/drive";
+import { extraFilesModeOf } from "@/lib/extra-files";
 import { fmtTime } from "@/lib/format";
 import { NAMING_LABEL, RUN_STATUS_META, TRIGGER_LABEL, handPicked, isBusyStatus, notifyOrganizeChanged } from "@/lib/organize";
 import Link from "next/link";
@@ -613,11 +614,11 @@ export function RunView({
           </div>
         )}
 
-        {run.naming === "local" && run.status === "ready" && task && (task.removeExtraFiles || task.cronExpression) && (
+        {run.naming === "local" && run.status === "ready" && task && (extraFilesModeOf(task) !== "ignore" || task.cronExpression) && (
           <div className="flex items-start gap-1 text-xs text-warning">
             <AlertTriangle className="mt-0.5 size-3 shrink-0" />
             <span>
-              {task.removeExtraFiles ? "任务开着「删除本地多余文件」：执行前别跑同步，不然改过名的 strm 会被当多余删掉。" : ""}
+              {extraFilesModeOf(task) !== "ignore" ? "任务的本地多余文件是「删除」或「双向同步」档：执行前别跑同步，不然改过名的 strm 会被当多余删掉。" : ""}
               {task.cronExpression ? "任务有定时同步：整理进行中那一轮会跳过，建议先把这次整理执行完。" : ""}
             </span>
           </div>

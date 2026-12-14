@@ -28,7 +28,17 @@ export interface FileRow extends FailureInfo {
   error?: string;
 }
 
+/** 元数据双向同步的后台上传写进执行记录的一行（同步结束之后才写，只在历史里有） */
+export interface UploadRow {
+  path: string;
+  /** upload 新传 / replace 替换了网盘上的旧版本 / skip 重查时发现不用传；失败的是 null，原因在 error */
+  action: "upload" | "replace" | "skip" | null;
+  error?: string;
+  message?: string;
+}
+
 export type LogEvent =
+  | ({ type: "upload" } & UploadRow)
   /** 启动阶段：正在读取远端目录，文件清单还没出来（只有实时流会发） */
   | { type: "starting"; at: number | null }
   | { type: "start"; total: number; strmTotal: number; downloadTotal: number; at: number | null }
@@ -67,6 +77,8 @@ export interface LogState {
   finalMessage: string | null;
   /** 整轮停的原因 */
   stopped: TaskStopInfo | null;
+  /** 元数据后台上传的逐个文件（和上面的下载分开算，不进进度和计数） */
+  uploads: Map<string, UploadRow>;
 }
 
 export function createLogState(): LogState {
@@ -83,6 +95,7 @@ export function createLogState(): LogState {
     fatalError: null,
     finalMessage: null,
     stopped: null,
+    uploads: new Map(),
   };
 }
 
@@ -157,6 +170,16 @@ export function normalizeEvent(raw: unknown): LogEvent | null {
     };
   }
   const path = typeof obj.filePath === "string" ? obj.filePath : "";
+  if (obj.kind === "upload" && path) {
+    const a = obj.uploadAction;
+    return {
+      type: "upload",
+      path,
+      action: a === "upload" || a === "replace" || a === "skip" ? a : null,
+      ...(str(obj.error) ? { error: str(obj.error) } : {}),
+      ...(str(obj.message) ? { message: str(obj.message) } : {}),
+    };
+  }
   if (typeof obj.error === "string") {
     if (path) {
       return {
@@ -188,9 +211,12 @@ export function normalizeEvent(raw: unknown): LogEvent | null {
 /** 把一批事件折进状态。返回新对象（files 是浅拷贝），旧状态不动 */
 export function applyEvents(state: LogState, events: LogEvent[]): LogState {
   if (events.length === 0) return state;
-  const next: LogState = { ...state, files: new Map(state.files) };
+  const next: LogState = { ...state, files: new Map(state.files), uploads: new Map(state.uploads) };
   for (const ev of events) {
     switch (ev.type) {
+      case "upload":
+        next.uploads.set(ev.path, { path: ev.path, action: ev.action, ...(ev.error ? { error: ev.error } : {}), ...(ev.message ? { message: ev.message } : {}) });
+        break;
       case "starting":
         next.starting = true;
         break;

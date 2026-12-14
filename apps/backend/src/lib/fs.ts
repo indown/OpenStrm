@@ -1,6 +1,14 @@
-import type { Dirent } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, type Dirent } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+
+/** 文件内容的 sha1，大写十六进制（和 115 回的写法一样） */
+export async function sha1OfFile(file: string): Promise<string> {
+  const hash = createHash("sha1");
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest("hex").toUpperCase();
+}
 
 export async function pathExists(p: string): Promise<boolean> {
   try {

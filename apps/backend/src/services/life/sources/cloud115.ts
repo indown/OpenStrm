@@ -209,10 +209,13 @@ export class Cloud115ChangeSource implements ChangeSource {
     const accountName = this.account.name;
 
     if (kind === "remove") {
-      // 缓存里没有就用 parent_id 反推；两样都没有就只能跳过
+      // 缓存里没有就用 parent_id 反推；两样都没有就只能跳过。
+      // 115 的删除事件 parent_id 一律是 "0"（2026-12-14 真机：子目录里删的文件也是），不是真的父目录。拿它反推就成了根目录，
+      // 别处删掉的文件会被算成根目录下的同名文件，同步根目录的任务就会删错本地文件。只有给了真父目录（不是 0、不是空）才反推
       let path = lookupCachedPath(accountName, fileId);
       if (!path) {
-        const dir = await resolveDirPath(this.account, parentId);
+        const realParent = parentId !== "" && parentId !== "0" && parentId !== "undefined" && parentId !== "null";
+        const dir = realParent ? await resolveDirPath(this.account, parentId) : null;
         if (!dir) return { ...base, kind, path: name, oldPath: null, problem: `无法确定 ${name} 的路径，跳过删除` };
         path = joinPanPath(dir, name);
       }

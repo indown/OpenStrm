@@ -4,8 +4,10 @@ import { apiErrorBody } from "@/lib/axios";
 
 /** 后端 startTask 的 message 是固定的英文句式，界面上说成人话；个数用结构化的 total */
 export function describeStart(res: StartTaskResult): string {
-  if (typeof res.total === "number") return `开始处理 ${res.total} 个文件`;
-  if (res.message === "no files to download") return "本地已是最新，没有需要处理的文件";
+  // 双向同步排了上传的：同步结束后在后台传，说一句，不然「没有需要处理的文件」会让人以为什么都没做
+  const uploads = res.metaUploads ? `，${res.metaUploads} 个元数据在后台往网盘传` : "";
+  if (typeof res.total === "number") return `开始处理 ${res.total} 个文件${uploads}`;
+  if (res.message === "no files to download") return uploads ? `本地已是最新${uploads}` : "本地已是最新，没有需要处理的文件";
   return res.message;
 }
 

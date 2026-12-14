@@ -22,6 +22,8 @@ export const KEY = {
   /** 首次启动写入默认设置后落下的标记。名字是 v1 JSON 迁移时代留下的，改了老库就会被重新 seed */
   seededMarker: "__migrated_from_json__",
   lifeCursor: (account: string) => `life.cursor.${account}`,
+  /** 双向同步一轮要删的太多时第一次碰到的时间（见 meta-sync/decide.ts 的 MASS_DELETE_CONFIRM_MS） */
+  metaMassDelete: (taskId: string) => `meta.massDelete.${taskId}`,
   lifeAppFallback: (account: string) => `life.appFallback.${account}`,
   offlineFollowups: "offline.followups",
   /** 「复制到 OpenList」的队列；和回执一样是运行状态，不进 app. */

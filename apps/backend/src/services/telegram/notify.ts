@@ -28,6 +28,7 @@ const TRIGGER_LABEL: Record<TaskTrigger, string> = {
   telegram: "Telegram",
   share: "转存",
   agent: "智能体",
+  resume: "补跑",
 };
 
 /* ------------------------------- 去重 ------------------------------- */

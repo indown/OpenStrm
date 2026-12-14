@@ -44,7 +44,7 @@ export const syncStartTool = defineTool({
   name: "sync_start",
   title: "开始同步",
   description:
-    "开始一次同步：把任务的网盘目录和本地 strm 目录对齐，缺的生成 strm、下载字幕等附件。会访问网盘接口；任务开了「删除本地多余文件」的话也会删本地多出来的 strm。立刻返回，不等同步做完：拉目录树阶段是 starting，之后用 sync_status 带 waitSeconds 等结果。任务已经在跑就直接返回当前状态，不会重复开跑。",
+    "开始一次同步：把任务的网盘目录和本地 strm 目录对齐，缺的生成 strm、下载字幕等附件。会访问网盘接口；本地多余文件的档位是「删除」或「双向同步」的话也会删本地多出来的 strm；「双向同步」档还会把本地的元数据（nfo、图片、字幕）和网盘对齐，本地有网盘没有的在同步结束后传上网盘（替换网盘上的旧版本时旧的进回收站）。立刻返回，不等同步做完：拉目录树阶段是 starting，之后用 sync_status 带 waitSeconds 等结果。任务已经在跑就直接返回当前状态，不会重复开跑。",
   scope: "run",
   toolset: "sync",
   annotations: { readOnly: false, destructive: false, idempotent: true, openWorld: true },

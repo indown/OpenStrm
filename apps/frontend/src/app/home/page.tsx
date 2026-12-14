@@ -60,6 +60,7 @@ import { startTaskWithToast } from "@/lib/task-start";
 import { apiErrorBody, apiErrorMessage } from "@/lib/axios";
 import { LAYER_META } from "@/lib/mount-layer";
 import { normTargetDir } from "@/lib/openlist-copy";
+import { EXTRA_FILES_MODE_HINT, extraFilesModeOf } from "@/lib/extra-files";
 import { AddTaskDialog } from "./components/AddTaskDialog";
 
 /** 有任务在跑时的状态轮询间隔 */
@@ -101,6 +102,14 @@ function describeRun(run: TaskExecutionSummary): string {
   if (run.status === "running") return "进行中";
   const parts = [`${run.summary.downloadedFiles}/${run.summary.totalFiles} 个文件`];
   if (run.summary.deletedFiles) parts.push(`清理 ${run.summary.deletedFiles} 个`);
+  // 双向同步：后台上传在同步结束之后才跑，进度写回这次执行的摘要
+  const meta = run.summary.meta;
+  if (meta?.error) parts.push("元数据这一轮没动");
+  const up = meta?.upload;
+  if (up && up.planned > 0) {
+    const verb = up.state === "running" ? "上传中" : up.state === "done" ? "上传" : up.state === "interrupted" ? "上传中断" : up.state === "handed-off" ? "上传交给下一轮" : "上传停了";
+    parts.push(`元数据${verb} ${up.uploaded}/${up.planned}${up.failed > 0 ? `，失败 ${up.failed}` : ""}`);
+  }
   return parts.join("，");
 }
 
@@ -226,9 +235,11 @@ function HomeContent() {
     router.replace("/home");
   }, [wantNew, wantEdit, loaded, data, router]);
 
-  // 有任务在跑时每 5 秒刷一次状态；页面切到后台不刷，切回来立刻刷一次
+  // 有任务在跑时每 5 秒刷一次状态；页面切到后台不刷，切回来立刻刷一次。
+  // 元数据双向同步的后台上传在同步结束（任务锁放了）之后才跑，不算 processing：也要刷，不然卡片上的上传进度一直不动
   const hasProcessing = data.some((task) => task.status === "processing");
-  usePolling(() => fetchTasks(true), POLL_INTERVAL_MS, { enabled: hasProcessing });
+  const hasMetaUpload = data.some((task) => task.metaUpload);
+  usePolling(() => fetchTasks(true), POLL_INTERVAL_MS, { enabled: hasProcessing || hasMetaUpload });
 
   /* ---- 海报墙：整个 strm 库的作品。纯装饰：有任务在跑或在启动就淡出，把「在动」让给那一行 ---- */
   // 任务表的指纹：增删任务、改本地目录才重拉，每 5 秒的状态轮询不会触发
@@ -403,6 +414,34 @@ function HomeContent() {
     if (at === "openlist" || at === "cd2") return `/settings#${LAYER_META[at].anchor}`;
     return "/settings#openlist-copy";
   };
+  /**
+   * 双向同步档的任务：一个「双向同步」标；后台上传在跑时给进度，失败了另给一个。点开是执行历史（上传的逐个文件记在里面）
+   */
+  const metaBadges = (task: TaskRow) => {
+    if (extraFilesModeOf(task) !== "sync") return null;
+    const up = task.metaUpload;
+    return (
+      <>
+        <Badge variant="secondary" className="shrink-0 px-1.5 py-0" title={EXTRA_FILES_MODE_HINT.sync}>
+          双向同步
+        </Badge>
+        {up && (
+          <button type="button" onClick={() => openHistory(task)} title={up.current.length > 0 ? `正在传：${up.current.join("、")}` : "元数据后台上传"}>
+            <StatusBadge tone="info" pulse className="tabular-nums">
+              上传 {up.uploaded}/{up.planned}
+            </StatusBadge>
+          </button>
+        )}
+        {up && up.failed > 0 && (
+          <button type="button" onClick={() => openHistory(task)} title="失败的原因在执行历史里">
+            <StatusBadge tone="danger" className="tabular-nums">
+              上传失败 {up.failed}
+            </StatusBadge>
+          </button>
+        )}
+      </>
+    );
+  };
   const copyBadges = (task: TaskRow) => {
     const stat = copyStats.get(task.id);
     if (!task.copyToOpenlist?.enabled && !stat) return null;
@@ -477,6 +516,7 @@ function HomeContent() {
                   302
                 </Badge>
               )}
+              {metaBadges(task)}
               {copyBadges(task)}
             </div>
           </div>
@@ -589,6 +629,7 @@ function HomeContent() {
                   302
                 </Badge>
               )}
+              {metaBadges(task)}
               {copyBadges(task)}
             </div>
           </div>

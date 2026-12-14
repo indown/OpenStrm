@@ -8,6 +8,7 @@ import { getRun, getRunHints, getUnit, insertRun, listItems, listRunsByStatus, l
 import { readAppSettings } from "../../db/repositories/settings.js";
 import { listTasks, getTask } from "../../db/repositories/tasks.js";
 import { isAbortError } from "../../lib/errors.js";
+import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 import { HttpError, upstreamError } from "../../lib/http-error.js";
 import { resolveInDataDir } from "../../paths.js";
 import { driveErrorToHttp } from "../drive/errors.js";
@@ -707,7 +708,7 @@ async function previewLocal(
     s.truncated ? `本地 strm 超过 ${ORGANIZE_LIMITS.MAX_FILES} 个，只读了前面的` : "",
   ].filter(Boolean);
   jobLog(job, `本地 ${s.strms} 个 strm：对上范围里 ${s.matched} 个文件，${s.moving} 个要改名 / 挪动，${s.unchanged} 个已经一样${extras.length > 0 ? `；${extras.join("；")}` : ""}`);
-  if (task.removeExtraFiles) jobLog(job, "注意：任务开着「删除本地多余文件」，执行前别跑同步，不然改过名的 strm 会被当多余删掉");
+  if (extraFilesModeOf(task) !== "ignore") jobLog(job, "注意：任务的本地多余文件是「删除」或「双向同步」档，执行前别跑同步，不然改过名的 strm 会被当多余删掉");
   if (task.cronExpression) jobLog(job, "注意：任务有定时同步，整理进行中那一轮会跳过；建议先把这次整理执行完");
   signal.throwIfAborted();
 
