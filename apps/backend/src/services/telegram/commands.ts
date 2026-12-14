@@ -33,7 +33,18 @@ import { KIND_LABEL, findShareLink, providerFor, providerForTask, shareForLink }
 import { AGENT_TOOLSETS } from "../../db/repositories/api-tokens.js";
 import { findPendingOAuthRequestByCode, getOAuthRequest, normalizePairingCode } from "../../db/repositories/oauth.js";
 import { approveOAuthRequest, denyOAuthRequest, pendingRequestInfo, presetScopes, type ApproveResult } from "../oauth/authorize.js";
-import { FOLLOW_ACCEPT_ACTION, FOLLOW_REJECT_ACTION, FOLLOW_SEARCH_ACTION, OAUTH_APPROVE_ACTION, OAUTH_DENY_ACTION, oauthRequestText } from "./notify.js";
+import {
+  FOLLOW_ACCEPT_ACTION,
+  FOLLOW_REJECT_ACTION,
+  FOLLOW_SEARCH_ACTION,
+  OAUTH_APPROVE_ACTION,
+  OAUTH_DENY_ACTION,
+  SUBSCRIBE_ACCEPT_ACTION,
+  SUBSCRIBE_REJECT_ACTION,
+  oauthRequestText,
+} from "./notify.js";
+import { getSubscription } from "../../db/repositories/subscriptions.js";
+import { nameOf as subscriptionName, resolveCandidate } from "../subscribe/service.js";
 import type { DriveKind, ShareListPage } from "../drive/types.js";
 import { applyRelink, continuedFollows, previewRelink, resolvePending, type RelinkResult } from "../follow/service.js";
 import { listWholeShareDir } from "../drive/share-walk.js";
@@ -156,6 +167,8 @@ export interface CommandDeps {
   relinkFollow(followId: string, link: string): Promise<{ ok: boolean; message: string }>;
   /** 「找到一条像是新一期的链接」通知上的两个按钮：接受就续上，拒绝就不再提。name 是订阅名（订阅没了是空串） */
   resolveFollowPending(followId: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string }>;
+  /** 订阅「找到一条，等你确认」通知上的两个按钮：接受就入库，拒绝就不再提。name 是订阅的名字（订阅没了是空串） */
+  resolveSubscribeCandidate(id: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string }>;
 }
 
 /** 后端 startTask 的 message 是固定的英文句式，这里说成人话（和任务页保持一致）；个数用结构化的 total */
@@ -311,6 +324,17 @@ const realDeps: CommandDeps = {
       const r = await resolvePending(followId, code, action, { allow: STRONG_RELATIONS });
       if (action === "reject" || !r.preview) return { ok: true, name, message: "好，这条链接不再提了" };
       return { name, ...relinkOutcome({ follow: r.follow, preview: r.preview }) };
+    } catch (err) {
+      return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
+    }
+  },
+  resolveSubscribeCandidate: async (id, code, action) => {
+    const s = getSubscription(id);
+    const name = s ? subscriptionName(s) : "";
+    try {
+      const r = await resolveCandidate(id, code, action);
+      if (action === "reject") return { ok: true, name, message: "好，这条不再提了" };
+      return { ok: true, name, message: r.run?.text ?? "入库了" };
     } catch (err) {
       return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
     }
@@ -1202,6 +1226,25 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
         const r = await deps.resolveFollowPending(followId, code, accept ? "accept" : "reject");
         const head = r.name ? `追更「<b>${esc(r.name)}</b>」` : "追更";
+        await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`));
+        return;
+      }
+      case SUBSCRIBE_ACCEPT_ACTION:
+      case SUBSCRIBE_REJECT_ACTION: {
+        // 订阅「找到一条，等你确认」通知上的按钮：和追更的候选一样，谁在白名单里谁能点；接受会往网盘里转存，和贴链接转存同一个开关
+        const [subId, code] = arg.split(":");
+        const accept = action === SUBSCRIBE_ACCEPT_ACTION;
+        if (!subId || !code) return;
+        if (accept) {
+          const denied = browsePerm(settings, "share");
+          if (denied) {
+            await bot.answerCallback(q.id, denied, { alert: true });
+            return;
+          }
+        }
+        await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
+        const r = await deps.resolveSubscribeCandidate(subId, code, accept ? "accept" : "reject");
+        const head = r.name ? `订阅「<b>${esc(r.name)}</b>」` : "订阅";
         await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`));
         return;
       }

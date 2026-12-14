@@ -23,6 +23,7 @@ export const AREA_LABEL: Record<AccountHealthArea, string> = {
   library: "收藏夹",
   upload: "元数据上传",
   check: "检测",
+  subscribe: "订阅",
 };
 
 /** 网盘原话留多长：够看清是哪句，别把一整页 HTML（115 的风控页）存进库 */

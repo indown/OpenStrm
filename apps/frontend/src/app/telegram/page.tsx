@@ -46,7 +46,7 @@ const NOTIFY: Array<{ key: keyof TelegramNotifySettings; label: string; hint: st
   { key: "taskFailed", label: "任务失败", hint: "有文件失败、启动失败（定时触发的也算），带原因。" },
   { key: "accountAlert", label: "网盘账号异常", hint: "115 / 夸克 cookie 失效或被封控时提醒，同一原因一小时只发一次。" },
   { key: "offline", label: "云下载", hint: "从任务目录下载完成并生成 strm，或回执失败。" },
-  { key: "follow", label: "分享追更", hint: "追更到新文件、分享失效、长期没更新时提醒。" },
+  { key: "follow", label: "追更和订阅", hint: "追更到新文件、分享失效、长期没更新时提醒；订阅入库了、找到拿不准的（带「转存」按钮）、上线很久还没找到时也提醒。" },
   { key: "embyNew", label: "Emby 入库", hint: "Emby 把新条目收进媒体库时提醒（按剧聚合），需要配好 Emby 地址和 API Key。" },
   { key: "organize", label: "整理", hint: "整理执行完成、自动整理生成了待确认的清单时提醒。" },
   { key: "library", label: "收藏的分享失效", hint: "每天巡检发现收藏夹里的分享失效了时提醒（你正在用时发现的只在网页上说）。" },

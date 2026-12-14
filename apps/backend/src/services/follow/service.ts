@@ -220,6 +220,10 @@ export interface CreateFollowInput {
   intervalMinutes?: number;
   name?: string;
   libraryId?: string | null;
+  /** 按片名找新链接的关键词（订阅转成追更时带过来）；不给是空串（自动取） */
+  keyword?: string;
+  /** 找新链接：不给按默认（分享不再变、又配了资源搜索的开成 auto）。分享会自己更新的网盘上给了也当 off */
+  find?: ShareFollowFind;
 }
 
 export async function createFollow(input: CreateFollowInput): Promise<ShareFollowSummary> {
@@ -268,9 +272,9 @@ export async function createFollow(input: CreateFollowInput): Promise<ShareFollo
     recent: [],
     organized: [],
     sharerId: "",
-    keyword: "",
+    keyword: (input.keyword ?? "").trim(),
     // 分享不再变的网盘靠新链接续：配了资源搜索的，新建的订阅默认按片名找（老订阅升级后是关的，见迁移 0031）
-    find: share.frozen && pansouConn() ? "auto" : "off",
+    find: !share.frozen ? "off" : (input.find ?? (pansouConn() ? "auto" : "off")),
     links: [],
     examined: [],
     pending: [],

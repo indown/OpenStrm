@@ -121,6 +121,51 @@ export const shareFollowPendingSchema = z.object({
   action: z.enum(["accept", "reject"]),
 });
 
+/* ------------------------------- 订阅 ------------------------------- */
+
+const airDateSchema = z
+  .string()
+  .trim()
+  .regex(/^(\d{4}-\d{2}-\d{2})?$/, "日期要写成 2026-12-20 这样");
+
+/** 订阅弹框要的：作品是哪一部 */
+export const subscribePrepareSchema = z.object({
+  mediaType: z.enum(["movie", "tv"]),
+  tmdbId: z.number().int().positive(),
+});
+
+export const subscriptionCreateSchema = z.object({
+  mediaType: z.enum(["movie", "tv"]),
+  tmdbId: z.number().int().positive(),
+  season: z.number().int().min(1).max(200).optional(),
+  keyword: z.string().max(100).optional(),
+  airFrom: airDateSchema.optional(),
+  airTo: airDateSchema.optional(),
+  taskId: z.string().min(1, "taskId is required"),
+  subPath: z.string().max(500).optional(),
+  mode: z.enum(["auto", "ask"]).optional(),
+  organize: z.boolean().nullable().optional(),
+  followId: z.string().max(100).optional(),
+});
+
+export const subscriptionPatchSchema = z.object({
+  keyword: z.string().max(100).optional(),
+  airFrom: airDateSchema.optional(),
+  airTo: airDateSchema.optional(),
+  taskId: z.string().min(1).optional(),
+  subPath: z.string().max(500).optional(),
+  mode: z.enum(["auto", "ask"]).optional(),
+  organize: z.boolean().nullable().optional(),
+  followId: z.string().max(100).optional(),
+  enabled: z.boolean().optional(),
+});
+
+/** 等人点头的候选：接受（照它入库）或拒绝（不再提） */
+export const subscriptionPendingSchema = z.object({
+  code: z.string().trim().min(1, "code is required").max(64),
+  action: z.enum(["accept", "reject"]),
+});
+
 /** 换链接：apply 不给只回预览；dirId 从新链接里的哪个目录看起；via 记这条链接是从哪个入口来的 */
 export const shareFollowRelinkSchema = z.object({
   link: z.string().trim().min(1, "link is required").max(2000),
@@ -319,6 +364,21 @@ export const settingsPatchSchema = z.looseObject({
       blockWords: z
         .array(z.string().trim().max(30, "屏蔽词每个最多 30 个字"))
         .max(50, "屏蔽词最多 50 个")
+        .transform((list) => list.filter((w, i) => w && list.findIndex((x) => x.toLowerCase() === w.toLowerCase()) === i))
+        .optional(),
+    })
+    .optional(),
+  /** 订阅入库时挑资源的偏好 */
+  subscribe: z
+    .looseObject({
+      prefer: z.enum(["2160p", "1080p"]).optional(),
+      hdr: z.enum(["prefer", "avoid", "any"]).optional(),
+      maxMovieGb: z.number().positive("大小上限要大于 0").max(1000, "大小上限最多 1000 GB").optional(),
+      maxEpisodeGb: z.number().positive("大小上限要大于 0").max(1000, "大小上限最多 1000 GB").optional(),
+      // 不要的词：去空白、去空、去重（不分大小写），和资源搜索的屏蔽词一个规矩
+      excludeWords: z
+        .array(z.string().trim().max(30, "不要的词每个最多 30 个字"))
+        .max(50, "不要的词最多 50 个")
         .transform((list) => list.filter((w, i) => w && list.findIndex((x) => x.toLowerCase() === w.toLowerCase()) === i))
         .optional(),
     })

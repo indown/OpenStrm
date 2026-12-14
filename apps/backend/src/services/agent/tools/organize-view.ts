@@ -102,6 +102,7 @@ const TRIGGER_TEXT: Record<OrganizeTrigger, string> = {
   offline: "云下载",
   monitor: "网盘监控",
   copy: "复制到 OpenList",
+  subscribe: "订阅",
 };
 
 export const taskText = (task: TaskDefinition | undefined): string => (task ? `${task.account} · ${task.originPath}` : "（已删除的任务）");

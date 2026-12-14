@@ -232,6 +232,13 @@
       "when": 1797024505589,
       "tag": "0032_meta_sync_state",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797285859146,
+      "tag": "0033_subscriptions",
+      "breakpoints": true
     }
   ]
 }

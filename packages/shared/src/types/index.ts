@@ -9,6 +9,7 @@ export type {
   LifePullMode,
   LifeEventMode,
   PansouSettings,
+  SubscribeSettings,
   LibrarySettings,
   ProxyPathMapping,
   ProxyRouteAction,
@@ -98,6 +99,21 @@ export type {
   FollowRelinkItem,
   FollowRelinkPreview,
 } from "./follow.js";
+export type {
+  Subscription,
+  SubscriptionCandidate,
+  SubscriptionExamined,
+  SubscriptionMediaType,
+  SubscriptionMode,
+  SubscriptionPhase,
+  SubscriptionResult,
+  SubscriptionRun,
+  SubscriptionStatus,
+  SubscriptionSummary,
+  SubscriptionVerdict,
+  SubscribePrepare,
+  SubscribePrepareSeason,
+} from "./subscribe.js";
 export type {
   OrganizeAction,
   OrganizeAttention,

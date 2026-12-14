@@ -41,6 +41,7 @@ import {
 import { toast } from "sonner";
 import type { ShareFollowFind, ShareFollowPending, ShareFollowRun, ShareFollowSummary } from "@openstrm/shared";
 import { FollowRelinkDialog } from "@/components/FollowRelinkDialog";
+import { UpcomingSection } from "./components/UpcomingSection";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { EmptyState } from "@/components/empty-state";
@@ -290,6 +291,8 @@ export default function FollowPage() {
           </div>
         )}
       </PageHeader>
+
+      <UpcomingSection onFollowsChanged={() => void load(true)} />
 
       {!loaded ? (
         <TableSkeleton rows={4} />

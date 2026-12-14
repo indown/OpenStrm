@@ -68,6 +68,8 @@ import resourceRoute from "./routes/resource/index.js";
 // 分享追更
 import followRoute from "./routes/follow/index.js";
 import { startFollowWatcher, stopFollowWatcher } from "./services/follow/service.js";
+import subscribeRoute from "./routes/subscribe/index.js";
+import { startSubscribeWatcher, stopSubscribeWatcher } from "./services/subscribe/service.js";
 
 // Emby 入库通知
 import { startEmbyNewWatcher, stopEmbyNewWatcher } from "./services/emby/library-new.js";
@@ -180,6 +182,7 @@ await app.register(shareRoute);
 await app.register(cloudOfflineRoute);
 await app.register(copyRoute);
 await app.register(followRoute);
+await app.register(subscribeRoute);
 await app.register(resourceRoute);
 
 // Library routes
@@ -292,6 +295,7 @@ try {
   void migrateLegacyCopyMount().catch((err) => app.log.warn({ err }, "旧的「复制到 OpenList」配置换算失败"));
   // 分享追更：有开着的订阅就接着按周期检查
   startFollowWatcher();
+  startSubscribeWatcher();
   // Emby 入库通知：循环常驻，开关和配置每轮现查
   startEmbyNewWatcher();
   // Telegram 轮询同理：上次是开着的就自动恢复，别让每次重启都得有人去界面上再按一次
@@ -319,6 +323,7 @@ async function shutdown() {
   // 元数据上传：正在传的给几秒传完（替换别停在「旧的删了、新的还没传」），没传完的记成中断，启动后补跑
   try { await shutdownMetaUploads(); } catch { /* ignore */ }
   try { await stopFollowWatcher(); } catch { /* ignore */ }
+  try { await stopSubscribeWatcher(); } catch { /* ignore */ }
   try { await stopEmbyNewWatcher(); } catch { /* ignore */ }
   try { flushEmbyRefresh(); } catch { /* ignore */ }
   // 攒着还没发出去的挂载层刷新也发掉（最多等两秒）：整理刚做完就重启容器，不能让缓存半小时都是旧名字

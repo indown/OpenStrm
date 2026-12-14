@@ -33,7 +33,7 @@ export type OrganizeNaming = "tmdb" | "local";
  * 谁发起的：手动、智能体、转存、追更、云下载、网盘监控、复制到 OpenList。
  * manual 和 agent 是人（或替人办事的 agent）挑的目录，范围照手动的规则来；其余是自动触发给的新增路径
  */
-export type OrganizeTrigger = "manual" | "agent" | "share" | "follow" | "offline" | "monitor" | "copy";
+export type OrganizeTrigger = "manual" | "agent" | "share" | "follow" | "offline" | "monitor" | "copy" | "subscribe";
 
 /** 计划项的动作；delete 只有用户在冲突上选了删除 / 覆盖才会有 */
 export type OrganizeAction = "keep" | "rename" | "move" | "mkdir" | "rmdir" | "skip" | "conflict" | "delete";
@@ -328,8 +328,10 @@ export interface OrganizeHint {
   seasonFallback: number | null;
   /** 片名（归一过）：文件名写了片名、又对不上就不沿用 */
   titles: string[];
-  /** 从哪来，写进识别理由和单元说明：追更名 */
+  /** 从哪来，写进识别理由和单元说明：追更名 / 订阅的片名 */
   label: string;
+  /** 谁给的提示：不给是追更（照上次整理的结果给）；subscribe 是订阅入库时按订的那一部给 */
+  origin?: "follow" | "subscribe";
 }
 
 export interface OrganizeRun {

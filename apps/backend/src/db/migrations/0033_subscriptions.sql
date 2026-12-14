@@ -1,0 +1,37 @@
+CREATE TABLE `subscriptions` (
+	`id` text PRIMARY KEY NOT NULL,
+	`media_type` text NOT NULL,
+	`tmdb_id` integer NOT NULL,
+	`season` integer DEFAULT 0 NOT NULL,
+	`title` text DEFAULT '' NOT NULL,
+	`original_title` text DEFAULT '' NOT NULL,
+	`year` text DEFAULT '' NOT NULL,
+	`poster_url` text DEFAULT '' NOT NULL,
+	`titles` text DEFAULT '[]' NOT NULL,
+	`years` text DEFAULT '[]' NOT NULL,
+	`keyword` text DEFAULT '' NOT NULL,
+	`air_from` text DEFAULT '' NOT NULL,
+	`air_to` text DEFAULT '' NOT NULL,
+	`task_id` text NOT NULL,
+	`sub_path` text DEFAULT '' NOT NULL,
+	`mode` text DEFAULT 'auto' NOT NULL,
+	`organize` integer,
+	`follow_id` text DEFAULT '' NOT NULL,
+	`enabled` integer DEFAULT true NOT NULL,
+	`status` text DEFAULT 'idle' NOT NULL,
+	`last_error` text DEFAULT '' NOT NULL,
+	`error_streak` integer DEFAULT 0 NOT NULL,
+	`last_checked_at` integer,
+	`next_check_at` integer DEFAULT 0 NOT NULL,
+	`resumed_at` integer,
+	`missing_notified` integer DEFAULT false NOT NULL,
+	`examined` text DEFAULT '[]' NOT NULL,
+	`pending` text DEFAULT '[]' NOT NULL,
+	`result` text,
+	`recent` text DEFAULT '[]' NOT NULL,
+	`created_at` integer DEFAULT (unixepoch()) NOT NULL,
+	`updated_at` integer DEFAULT (unixepoch()) NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `subscriptions_work_uniq` ON `subscriptions` (`media_type`,`tmdb_id`,`season`);--> statement-breakpoint
+CREATE INDEX `subscriptions_due_idx` ON `subscriptions` (`enabled`,`next_check_at`);

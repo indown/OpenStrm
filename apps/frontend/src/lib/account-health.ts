@@ -12,6 +12,7 @@ export const HEALTH_AREA_LABEL: Record<AccountHealthArea, string> = {
   library: "收藏夹",
   upload: "元数据上传",
   check: "检测",
+  subscribe: "订阅",
 };
 
 /** 「3 分钟前」。now 由调用方给，测试里钉住 */

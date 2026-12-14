@@ -63,6 +63,10 @@ import type {
   ShareFollowFind,
   ShareFollowRun,
   ShareFollowSummary,
+  SubscribePrepare,
+  SubscriptionMode,
+  SubscriptionRun,
+  SubscriptionSummary,
   StrmAllPostersResult,
   StrmDeleteResult,
   StrmFileInfo,
@@ -359,7 +363,7 @@ export type LifeEventRow = {
 
 export type CopyStatus = "pending" | "done" | "skipped" | "failed";
 export type CopyStage = "waiting" | "copying";
-export type CopyTrigger = "offline" | "share" | "follow" | "monitor" | "manual";
+export type CopyTrigger = "offline" | "share" | "follow" | "monitor" | "manual" | "subscribe";
 
 /** 复制队列里的一条；和后端 services/copy/queue.ts 的 CopyRecord 对齐 */
 export interface CopyItem {
@@ -636,6 +640,38 @@ export type FollowPatch = Partial<{
   keyword: string;
 }>;
 
+/* ------------------------------- 订阅 ------------------------------- */
+
+export interface SubscribeWatcherStatus {
+  running: boolean;
+  lastTickAt: number | null;
+  lastError: string | null;
+  /** 正在找的订阅 id */
+  checking: string[];
+}
+/** searchConfigured：配了资源搜索（订阅到时间要靠它找） */
+export type SubscribeListResponse = { items: SubscriptionSummary[]; watcher: SubscribeWatcherStatus; searchConfigured: boolean };
+export type SubscribeCreateInput = {
+  mediaType: "movie" | "tv";
+  tmdbId: number;
+  /** 剧集订哪一季 */
+  season?: number;
+  /** 搜索关键词；空着用片名 */
+  keyword?: string;
+  /** 上线时间 YYYY-MM-DD：确切日期只给起点；一段时间给起止；都空是已经上线 / 不知道 */
+  airFrom?: string;
+  airTo?: string;
+  taskId: string;
+  subPath?: string;
+  mode?: SubscriptionMode;
+  /** 转存后整理：null 跟任务设置 */
+  organize?: boolean | null;
+  /** 剧集：续到哪条已有的 115 追更 */
+  followId?: string;
+};
+export type SubscribePatch = Partial<Omit<SubscribeCreateInput, "mediaType" | "tmdbId" | "season">> & { enabled?: boolean };
+export type SubscribeCheckResult = { subscription: SubscriptionSummary; run: SubscriptionRun | null };
+
 export type TelegramNotifyPrefs = Required<TelegramNotifySettings>;
 export type TelegramPermissions = { allowTaskStart: boolean; allowOfflineAdd: boolean; allowShareReceive: boolean; allowOAuthApproval: boolean };
 export interface TelegramBotStatus {
@@ -796,6 +832,28 @@ export const api = {
     resolvePending: (id: string, code: string, action: "accept" | "reject") =>
       data(
         axiosInstance.post<{ follow: ShareFollowSummary; preview?: FollowRelinkPreview }>(`/api/follow/${encodeURIComponent(id)}/pending`, { code, action }, { timeout: 180_000 }),
+      ),
+  },
+
+  subscribe: {
+    list: () => data(axiosInstance.get<SubscribeListResponse>("/api/subscribe")),
+    /** 订阅弹框要的：TMDB 上的日期、各季、本地已有、同一部已有的追更和订阅 */
+    prepare: (mediaType: "movie" | "tv", tmdbId: number) =>
+      data(axiosInstance.post<SubscribePrepare>("/api/subscribe/prepare", { mediaType, tmdbId }, { timeout: 30_000 })),
+    create: (input: SubscribeCreateInput) => data(axiosInstance.post<SubscriptionSummary>("/api/subscribe", input, { timeout: 30_000 })),
+    update: (id: string, patch: SubscribePatch) => data(axiosInstance.put<SubscriptionSummary>(`/api/subscribe/${encodeURIComponent(id)}`, patch)),
+    remove: (id: string) => data(axiosInstance.delete<{ success: true }>(`/api/subscribe/${encodeURIComponent(id)}`)),
+    /** 立即找一次：要搜、打开几条分享，找到合格的还要转存，可能要等一两分钟 */
+    check: (id: string) =>
+      data(axiosInstance.post<SubscribeCheckResult>(`/api/subscribe/${encodeURIComponent(id)}/check`, undefined, { timeout: 300_000 })),
+    /** 等人点头的候选：接受（照它入库）或拒绝（不再提） */
+    resolvePending: (id: string, code: string, action: "accept" | "reject") =>
+      data(
+        axiosInstance.post<{ subscription: SubscriptionSummary; run?: SubscriptionRun }>(
+          `/api/subscribe/${encodeURIComponent(id)}/pending`,
+          { code, action },
+          { timeout: 300_000 },
+        ),
       ),
   },
 

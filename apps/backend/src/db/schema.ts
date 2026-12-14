@@ -382,6 +382,57 @@ export const shareFollows = sqliteTable(
   }),
 );
 
+/* ------------------------------- 订阅（还没上线的片先订上） ------------------------------- */
+
+/**
+ * 订一部作品（电影，或剧集的某一季）：到上线时间按片名找资源，挑合格的入库；剧集入库后转成追更（share_follows）。
+ * 时间戳除 created_at / updated_at（unix 秒）外都是 ms。JSON 列的形状见 shared 的 types/subscribe.ts
+ */
+export const subscriptions = sqliteTable(
+  "subscriptions",
+  {
+    id: text("id").primaryKey(),
+    mediaType: text("media_type").notNull(),
+    tmdbId: integer("tmdb_id").notNull(),
+    /** 剧集订的那一季；电影是 0（不用 null：唯一索引里 null 互不相等，同一部电影就能订两次） */
+    season: integer("season").notNull().default(0),
+    title: text("title").notNull().default(""),
+    originalTitle: text("original_title").notNull().default(""),
+    year: text("year").notNull().default(""),
+    posterUrl: text("poster_url").notNull().default(""),
+    titles: text("titles").notNull().default("[]"),
+    years: text("years").notNull().default("[]"),
+    keyword: text("keyword").notNull().default(""),
+    airFrom: text("air_from").notNull().default(""),
+    airTo: text("air_to").notNull().default(""),
+    taskId: text("task_id").notNull(),
+    subPath: text("sub_path").notNull().default(""),
+    mode: text("mode").notNull().default("auto"),
+    /** 转存后整理：null 跟任务设置 */
+    organize: integer("organize", { mode: "boolean" }),
+    followId: text("follow_id").notNull().default(""),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    status: text("status").notNull().default("idle"),
+    lastError: text("last_error").notNull().default(""),
+    errorStreak: integer("error_streak").notNull().default(0),
+    lastCheckedAt: integer("last_checked_at"),
+    nextCheckAt: integer("next_check_at").notNull().default(0),
+    resumedAt: integer("resumed_at"),
+    missingNotified: integer("missing_notified", { mode: "boolean" }).notNull().default(false),
+    examined: text("examined").notNull().default("[]"),
+    pending: text("pending").notNull().default("[]"),
+    result: text("result"),
+    recent: text("recent").notNull().default("[]"),
+    createdAt: integer("created_at").notNull().default(sql`(unixepoch())`),
+    updatedAt: integer("updated_at").notNull().default(sql`(unixepoch())`),
+  },
+  (t) => ({
+    // 同一部同一季只订一次：两条会各找各的、各存一份
+    workUniq: uniqueIndex("subscriptions_work_uniq").on(t.mediaType, t.tmdbId, t.season),
+    dueIdx: index("subscriptions_due_idx").on(t.enabled, t.nextCheckAt),
+  }),
+);
+
 /* ------------------------------- 整理与规范化命名 ------------------------------- */
 
 /**

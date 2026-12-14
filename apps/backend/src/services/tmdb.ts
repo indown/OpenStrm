@@ -317,3 +317,78 @@ export async function getSeasonEpisodes(apiKey: string, tvId: number, season: nu
   const eps = (resp.data?.episodes ?? []) as Array<{ episode_number: number; name?: string }>;
   return eps.map((e) => ({ episode: e.episode_number, name: e.name ?? "" }));
 }
+
+/**
+ * 上线时间（订阅弹框预填、认片用的年份）：电影带上各地区的上映日期（release_dates），剧集带上各季首播日和下一集。
+ * 不进缓存：只在建订阅、打开订阅弹框时问一次，要的就是最新的
+ */
+export interface TmdbAirInfo {
+  /** TMDB 的状态原文（Released / Post Production / Returning Series …） */
+  status: string;
+  overview: string;
+  /** 电影的主上映日（release_date，多半是首映 / 院线）；剧集是空串 */
+  releaseDate: string;
+  /** 电影：各地区各类上映日期（type：1 首映、2 小范围院线、3 院线、4 数字版、5 实体、6 电视），日期 YYYY-MM-DD */
+  releases: Array<{ country: string; type: number; date: string }>;
+  /** 剧集：首播日 */
+  firstAirDate: string;
+  /** 剧集：各季（含特别篇 0 季），首播日 YYYY-MM-DD，没有是空串 */
+  seasons: Array<{ season: number; name: string; airDate: string; episodeCount: number }>;
+  /** 剧集：下一集 */
+  nextEpisode: { season: number; episode: number; airDate: string } | null;
+}
+
+interface RawAirInfo {
+  status?: string;
+  overview?: string;
+  release_date?: string;
+  first_air_date?: string;
+  release_dates?: { results?: Array<{ iso_3166_1?: string; release_dates?: Array<{ type?: number; release_date?: string }> }> };
+  seasons?: Array<{ season_number?: number; name?: string; air_date?: string | null; episode_count?: number }>;
+  next_episode_to_air?: { season_number?: number; episode_number?: number; air_date?: string | null } | null;
+}
+
+const dayOf = (s: string | null | undefined): string => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "");
+
+export function toAirInfo(raw: RawAirInfo, mediaType: "movie" | "tv"): TmdbAirInfo {
+  const releases: TmdbAirInfo["releases"] = [];
+  if (mediaType === "movie") {
+    for (const r of raw.release_dates?.results ?? []) {
+      for (const d of r.release_dates ?? []) {
+        const date = dayOf(d.release_date);
+        if (date && typeof d.type === "number") releases.push({ country: r.iso_3166_1 ?? "", type: d.type, date });
+      }
+    }
+    releases.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  const next = raw.next_episode_to_air;
+  return {
+    status: raw.status ?? "",
+    overview: raw.overview ?? "",
+    releaseDate: mediaType === "movie" ? dayOf(raw.release_date) : "",
+    releases,
+    firstAirDate: mediaType === "tv" ? dayOf(raw.first_air_date) : "",
+    seasons:
+      mediaType === "tv"
+        ? (raw.seasons ?? [])
+            .filter((s) => typeof s.season_number === "number")
+            .map((s) => ({ season: s.season_number!, name: s.name ?? "", airDate: dayOf(s.air_date), episodeCount: s.episode_count ?? 0 }))
+        : [],
+    nextEpisode:
+      mediaType === "tv" && next && typeof next.season_number === "number" && typeof next.episode_number === "number"
+        ? { season: next.season_number, episode: next.episode_number, airDate: dayOf(next.air_date) }
+        : null,
+  };
+}
+
+export async function getAirInfo(apiKey: string, mediaType: "movie" | "tv", id: number, language = "zh-CN"): Promise<TmdbAirInfo | null> {
+  await throttleTmdb();
+  const resp = await axios.get(`${TMDB_BASE}/${mediaType}/${id}`, {
+    params: { language, ...(mediaType === "movie" ? { append_to_response: "release_dates" } : {}) },
+    headers: headers(apiKey),
+    timeout: 15000,
+    validateStatus: (s) => s === 200 || s === 404,
+  });
+  if (resp.status === 404) return null;
+  return toAirInfo(resp.data as RawAirInfo, mediaType);
+}

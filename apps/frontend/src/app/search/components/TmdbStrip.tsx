@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
-import { Check, Film, Tv } from "lucide-react";
+import { BellPlus, Check, Film, Tv } from "lucide-react";
+import { SubscribeDialog, type SubscribeTarget } from "@/components/SubscribeDialog";
 import { api, type TmdbSearchResult } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -47,6 +48,8 @@ export function TmdbStrip({ keyword, selected, year, onSelect }: TmdbStripProps)
   const [loading, setLoading] = useState(() => Boolean(keyword) && Date.now() >= unavailableUntil);
   /** 加载失败的海报（TMDB 的图片在国内常被墙）：退回图标，别把 alt 文字画在卡片上 */
   const [broken, setBroken] = useState<ReadonlySet<string>>(new Set());
+  /** 订阅弹框：选中一部以后，说明那一行的「订阅」按钮打开它 */
+  const [subscribing, setSubscribing] = useState<SubscribeTarget | null>(null);
 
   useEffect(() => {
     setItems([]);
@@ -106,13 +109,29 @@ export function TmdbStrip({ keyword, selected, year, onSelect }: TmdbStripProps)
 
   return (
     <div className="space-y-1.5">
-      <p className="text-xs text-muted-foreground">
-        {picked
-          ? year
-            ? `标题里带 ${year} 的已经标出来了；再点一次取消`
-            : "已选这一部；再点一次取消"
-          : "是哪一部？点一下按 TMDB 上的名字搜，标题里年份对得上的会标出来"}
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          {picked
+            ? year
+              ? `标题里带 ${year} 的已经标出来了；再点一次取消`
+              : "已选这一部；再点一次取消"
+            : "是哪一部？点一下按 TMDB 上的名字搜，标题里年份对得上的会标出来；选中以后能订阅"}
+        </span>
+        {picked && (picked.mediaType === "movie" || picked.mediaType === "tv") && (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+            title="还没上线、或者现在搜不到合格的：订上，到时间自动找、自动入库"
+            onClick={() =>
+              setSubscribing({ mediaType: picked.mediaType === "tv" ? "tv" : "movie", tmdbId: picked.id, title: picked.title, year: picked.year, posterUrl: picked.posterUrl })
+            }
+          >
+            <BellPlus className="size-3.5" />
+            订阅：上线后自动入库
+          </button>
+        )}
       </p>
+      <SubscribeDialog target={subscribing} onOpenChange={(o) => !o && setSubscribing(null)} />
       <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
         {items.map((r) => {
           const key = tmdbKeyOf(r);

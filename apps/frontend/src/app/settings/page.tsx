@@ -20,7 +20,7 @@ import { downloadBackupWithToast } from "@/lib/backup";
 import { useModKey } from "@/hooks/use-mod-key";
 import { apiErrorMessage } from "@/lib/axios";
 import { FEATURES } from "@/lib/features";
-import type { AccountInfo, AppSettings, Cd2Settings, OpenlistCopySettings, OrganizeSettings, ResourceStatus, UpdateSettings } from "@openstrm/shared";
+import type { AccountInfo, AppSettings, Cd2Settings, OpenlistCopySettings, OrganizeSettings, ResourceStatus, SubscribeSettings, UpdateSettings } from "@openstrm/shared";
 import { MountSection } from "./components/MountSection";
 import { CopySection } from "./components/CopySection";
 import { tidyMounts } from "@/lib/mount-layer";
@@ -31,6 +31,7 @@ import { AgentSection } from "./components/AgentSection";
 import { PathMappingsEditor, RouteRulesEditor } from "./components/EmbyProxyRules";
 import { PlaybackDiagnoseButton } from "./components/PlaybackDiagnoseButton";
 import { SectionNav, type Section } from "./components/SectionNav";
+import { SubscribeSection } from "./components/SubscribeSection";
 
 /** 右侧导航的顺序就是页面顺序；id 对应各 section 上的锚点 */
 const SECTIONS: Section[] = [
@@ -40,6 +41,7 @@ const SECTIONS: Section[] = [
   { id: "emby", title: "Emby" },
   { id: "tmdb", title: "TMDB" },
   { id: "pansou", title: "资源搜索" },
+  { id: "subscribe", title: "订阅" },
   { id: "library", title: "收藏夹" },
   ...(FEATURES.hdhiveSearch ? [{ id: "hdhive", title: "HDHive" }] : []),
   { id: "mount", title: "网盘挂载" },
@@ -232,6 +234,8 @@ const schema = z.object({
     baseUrl: FEATURES.hdhiveSearch ? httpUrl("填 http:// 或 https:// 开头的地址") : z.string(),
   }),
   library: z.object({ patrol: z.boolean() }),
+  // 大小上限的输入框自己拦着不合法的（只把合法的写回来），这里原样带回去
+  subscribe: z.custom<SubscribeSettings>(),
   openlistCopy: z.custom<OpenlistCopySettings>(),
   cd2: z.custom<Cd2Settings>(),
   organize: z.custom<OrganizeSettings>(),
@@ -288,6 +292,7 @@ function fromSettings(s: AppSettings): SettingsValues {
     },
     hdhive: { apiKey: s.hdhive?.apiKey ?? "", baseUrl: s.hdhive?.baseUrl ?? "" },
     library: { patrol: s.library?.patrol !== false },
+    subscribe: s.subscribe ?? {},
     openlistCopy: s.openlistCopy ?? {},
     cd2: s.cd2 ?? {},
     organize: s.organize ?? {},
@@ -342,6 +347,7 @@ function toSettings(v: SettingsValues): AppSettings {
     pansou: v.pansou,
     hdhive: v.hdhive,
     library: v.library,
+    subscribe: v.subscribe,
     // 路径输入打字时原样留着（不然中间的空格打不进去），这里统一去两头空白：⌘S 不失焦就保存的也存不进空白
     openlistCopy: {
       ...v.openlistCopy,
@@ -980,6 +986,14 @@ export default function SettingsPage() {
               <p className="text-xs text-muted-foreground">
                 还没有的话：README「资源搜索」一节有 docker compose 片段，带网页的 PanSou 镜像自带一批 TG 频道和插件，起来就能搜（纯接口的镜像要自己配，裸起几乎搜不到东西）；国内要搜 TG 频道得给它配代理（PROXY），只开插件也能用。网上的公共实例有限流、说关就关，不建议长期用。
               </p>
+            </section>
+
+            <section id="subscribe" className="scroll-mt-20 space-y-4 rounded-xl border bg-card p-6">
+              <h2 className="text-base font-medium">订阅</h2>
+              <p className="text-sm text-muted-foreground">
+                资源搜索里选中一部作品就能订阅：到了上线时间按片名找资源，挑合格的转存进任务目录，剧集入库后转成追更。这里定挑的时候先要什么、不要什么，所有订阅共用一份；订阅本身在「追更」页管。
+              </p>
+              <FormField control={form.control} name="subscribe" render={({ field }) => <SubscribeSection value={field.value ?? {}} onChange={field.onChange} />} />
             </section>
 
             <section id="library" className="scroll-mt-20 space-y-4 rounded-xl border bg-card p-6">

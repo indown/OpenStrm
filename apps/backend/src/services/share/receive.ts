@@ -57,15 +57,15 @@ export interface SaveSelectionOpts {
    * 不给用任务上的，再没有用设置页的。给了却这次不会复制的是调用方传错了，直接拒
    */
   copyDstDir?: string;
-  /** 复制队列里记的来源，不给就是「分享转存」；追更复用这条路时写成「追更」 */
+  /** 复制队列里记的来源，不给就是「分享转存」；追更、订阅复用这条路时写成「追更」「订阅」 */
   copyTrigger?: CopyTrigger;
   /**
    * 调用方为这次转存建出来的目录（ensureSaveDir 回的那层：subPath 本身或它上级里最上面新建的那层）。它只装这次的条目，
    * 交给整理时整个交过去，挪空了跟着删（自动整理会删腾空了的新增目录）；不给就交条目，落点目录留着
    */
   createdDir?: string;
-  /** 整理记录里的来源，不给就是「转存」；追更复用这条路时写成「追更」 */
-  organizeTrigger?: Extract<OrganizeTrigger, "share" | "follow">;
+  /** 整理记录里的来源，不给就是「转存」；追更、订阅复用这条路时写成「追更」「订阅」 */
+  organizeTrigger?: Extract<OrganizeTrigger, "share" | "follow" | "subscribe">;
   /** 交给整理时带上的识别提示（追更按上次整理同一个目录的结果给），按落地后的文件路径对 */
   organizeHints?: OrganizeHint[];
 }

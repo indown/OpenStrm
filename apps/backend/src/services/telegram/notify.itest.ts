@@ -167,6 +167,45 @@ test("追更找到一条像是新一期的链接（找到先问）：带「转�
   }
 });
 
+test("订阅：等你确认的带两个按钮；入库了、本地已有、还没找到、停了、出错各一句；归在追更通知的开关下", async () => {
+  const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
+  setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));
+  try {
+    const id = "0b9d3c1e-7a52-4f0e-9c1d-2f6a8b4e5d11";
+    assert.equal(
+      await notify({ type: "subscribe-candidate", id, name: "沙丘2", code: "swhsc313zrk", title: "沙丘2 <4K>", total: 2, files: ["沙丘2.mkv", "沙丘2.ass"], evidence: "片名「沙丘2」对得上，但没有年份可对", size: "18.0 GB", source: "chan" }),
+      true,
+    );
+    assert.match(withButtons[0].text, /订阅：找到一条，等你确认<\/b>\n沙丘2\n沙丘2 &lt;4K&gt;（chan）\n片名「沙丘2」对得上，但没有年份可对\n2 个文件，18\.0 GB：沙丘2\.mkv、沙丘2\.ass/);
+    assert.deepEqual(withButtons[0].buttons, [
+      [
+        { text: "✅ 转存这 2 个", callback_data: `spa:${id}:swhsc313zrk` },
+        { text: "不是这个", callback_data: `spr:${id}:swhsc313zrk` },
+      ],
+    ]);
+    assert.ok(withButtons[0].buttons[0].every((b) => b.callback_data.length <= 64), "回调数据不超过 64 字节");
+  } finally {
+    setButtonSender(null);
+  }
+
+  assert.equal(
+    await notify({ type: "subscribe-done", id: "s1", name: "繁花 第 1 季", files: ["E01.mkv", "E02.mkv"], total: 2, target: "tv/繁花 (2023)/Season 1", generated: 2, link: "繁花 4K", follow: "繁花 第 1 季", followMode: "created" }),
+    true,
+  );
+  assert.match(sent.at(-1)!.text, /订阅入库了<\/b>\n繁花 第 1 季\nE01\.mkv、E02\.mkv\n→ tv\/繁花 \(2023\)\/Season 1，已生成 2 个 strm\n来自：繁花 4K\n已转成追更「繁花 第 1 季」/);
+  assert.equal(await notify({ type: "subscribe-done", id: "s2", name: "沙丘2", files: [], total: 0, target: "", generated: 0, link: "", note: "本地已经有了（acc · movies · 沙丘2 (2024)），没有再转存" }), true);
+  assert.match(sent.at(-1)!.text, /订阅：已经有了<\/b>\n沙丘2\n本地已经有了/);
+  assert.equal(await notify({ type: "subscribe-missing", id: "s1", name: "沙丘2", days: 14 }), true);
+  assert.match(sent.at(-1)!.text, /过了上线时间 14 天还没找到/);
+  assert.equal(await notify({ type: "subscribe-timeout", id: "s1", name: "沙丘2", days: 60 }), true);
+  assert.match(sent.at(-1)!.text, /订阅已停<\/b>/);
+  assert.equal(await notify({ type: "subscribe-failed", id: "s9", name: "沙丘2", detail: "资源搜索出错" }), true);
+  assert.equal(await notify({ type: "subscribe-failed", id: "s9", name: "沙丘2", detail: "资源搜索出错" }), false, "同一条一小时只说一次");
+
+  replaceAppSettings({ ...baseline, telegram: { botToken: "t", chatId: "-100", notify: { follow: false } } });
+  assert.equal(await notify({ type: "subscribe-missing", id: "s1", name: "沙丘2", days: 14 }), false);
+});
+
 test("追更失效 / 停更：配了资源搜索就带「搜替代资源」按钮，没配就是普通通知", async () => {
   const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
   setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));

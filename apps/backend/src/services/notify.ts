@@ -62,6 +62,31 @@ export type NotifyEvent =
   | { type: "follow-expired"; id: string; name: string; reason: string }
   /** 太久没更新，订阅已自动暂停 */
   | { type: "follow-stale"; id: string; name: string; days: number }
+  /**
+   * 订阅入库了：电影存完、剧集转成了追更（created）或续到了已有的追更（continued）；本地已经有了、没转存的 total 是 0、note 说明。
+   * link 是来自哪条链接（帖子标题或分享码）
+   */
+  | {
+      type: "subscribe-done";
+      id: string;
+      name: string;
+      files: string[];
+      total: number;
+      target: string;
+      generated: number;
+      link: string;
+      follow?: string;
+      followMode?: "created" | "continued";
+      note?: string;
+    }
+  /** 订阅找到一条等人确认的（证据不够强，或订阅设的是一律先问）。title 是帖子标题（第三方写的）；id + code 给「转存」「不是这个」按钮用 */
+  | { type: "subscribe-candidate"; id: string; name: string; code: string; title: string; total: number; files: string[]; evidence: string; size: string; source?: string }
+  /** 过了上线日这么多天还没找到（提醒一次） */
+  | { type: "subscribe-missing"; id: string; name: string; days: number }
+  /** 太久没找到，订阅停了 */
+  | { type: "subscribe-timeout"; id: string; name: string; days: number }
+  /** 订阅连续几次出错；按订阅 id 一小时只说一次 */
+  | { type: "subscribe-failed"; id: string; name: string; detail: string }
   /** 收藏夹巡检确认有分享失效了（正在用时发现的由界面当场说，不推） */
   | { type: "library-expired"; shareCode: string; shareTitle: string; sources: number }
   /** OpenStrm 有新版本（默认关，同一个版本只推一次） */

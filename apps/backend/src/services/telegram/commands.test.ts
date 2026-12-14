@@ -195,6 +195,12 @@ const deps: Partial<CommandDeps> = {
     calls.push({ fn: "resolveFollowPending", args: { followId, code, action } });
     return { name: follows[followId]?.name ?? "", ...(action === "accept" ? relinkResult : { ok: true, message: "好，这条链接不再提了" }) };
   },
+  resolveSubscribeCandidate: async (id, code, action) => {
+    calls.push({ fn: "resolveSubscribeCandidate", args: { id, code, action } });
+    return action === "accept"
+      ? { ok: true, name: "沙丘2", message: "入库了：1 个文件 → movies/沙丘2 (2024)，生成 1 个 strm" }
+      : { ok: true, name: "沙丘2", message: "好，这条不再提了" };
+  },
 };
 
 const msg = (text: string, o: { user?: number; chat?: number; type?: string } = {}): TelegramUpdate => ({
@@ -547,6 +553,28 @@ test("贴 115 分享链接：是某条追更的新一期时，最前面多一个
   await handleUpdate(bot, msg(LINK));
   await handleUpdate(bot, cb(sent[0].buttons![0][0].callback_data));
   assert.match(edited[edited.length - 1].text, /❌ 追更「<b>凡人修仙传 &lt;2020&gt;<\/b>」\n这条链接已经续过这条订阅了/);
+});
+
+test("订阅「找到一条，等你确认」通知上的按钮：转存要「允许转存分享」开着；转存 / 不是这个各走各的，结果改在原消息上", async () => {
+  await handleUpdate(bot, cb("spa:s1:swhsc313zrk"));
+  assert.equal(calls.length, 0, "开关关着不转存");
+  assert.equal(answered[answered.length - 1], "分享转存功能已关闭");
+
+  settings.telegram!.allowShareReceive = true;
+  await handleUpdate(bot, cb("spa:s1:swhsc313zrk"));
+  assert.deepEqual(calls, [{ fn: "resolveSubscribeCandidate", args: { id: "s1", code: "swhsc313zrk", action: "accept" } }]);
+  assert.match(edited[edited.length - 1].text, /✅ 订阅「<b>沙丘2<\/b>」\n入库了：1 个文件/);
+
+  settings.telegram!.allowShareReceive = false;
+  calls.length = 0;
+  await handleUpdate(bot, cb("spr:s1:swhsc313zrk"));
+  assert.deepEqual(calls, [{ fn: "resolveSubscribeCandidate", args: { id: "s1", code: "swhsc313zrk", action: "reject" } }]);
+  assert.match(edited[edited.length - 1].text, /🚫 订阅「<b>沙丘2<\/b>」\n好，这条不再提了/);
+
+  calls.length = 0;
+  await handleUpdate(bot, cb("spr:s1:swhsc313zrk", { user: 7 }));
+  await handleUpdate(bot, cb("spr:s1"));
+  assert.equal(calls.length, 0);
 });
 
 test("「找到一条像是新一期的链接」通知上的按钮：转存要「允许转存分享」开着；转存 / 不是这个各走各的，结果改在原消息上", async () => {

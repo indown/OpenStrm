@@ -547,6 +547,15 @@ test("PUT /api/settings：资源搜索的屏蔽词去空白、去空、不分大
   assert.equal(tooMany.statusCode, 400);
 });
 
+test("PUT /api/settings：订阅偏好的不要的词同屏蔽词一个规矩；分辨率、HDR 只认给定的几种；大小上限要大于 0", async () => {
+  const ok = await call("PUT", "/api/settings", { subscribe: { prefer: "1080p", hdr: "avoid", maxMovieGb: 20, maxEpisodeGb: 2.5, excludeWords: [" 韩版 ", "", "HC", "hc"] } });
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual(readAppSettings().subscribe, { prefer: "1080p", hdr: "avoid", maxMovieGb: 20, maxEpisodeGb: 2.5, excludeWords: ["韩版", "HC"] });
+  for (const bad of [{ prefer: "720p" }, { hdr: "maybe" }, { maxMovieGb: 0 }, { excludeWords: Array.from({ length: 51 }, (_, i) => `w${i}`) }]) {
+    assert.equal((await call("PUT", "/api/settings", { subscribe: bad })).statusCode, 400, JSON.stringify(bad));
+  }
+});
+
 test("PUT /api/settings：PanSou 换了地址、密码还是掩码，存着的密码不跟着去新地址（清掉）；地址只是多了 / 或 /api 不算换", async () => {
   await call("PUT", "/api/settings", { pansou: { baseUrl: "http://pansou:8888", username: "admin", password: "pansou-pw-1234" } });
   const masked = (await call("GET", "/api/settings")).json().pansou;

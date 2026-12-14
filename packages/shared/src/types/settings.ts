@@ -118,6 +118,8 @@ export type AppSettings = {
   agent?: AgentSettings;
   /** 资源搜索：对接用户自己部署的 PanSou */
   pansou?: PansouSettings;
+  /** 订阅：上线后自动入库时挑资源的偏好 */
+  subscribe?: SubscribeSettings;
   /** 影库：收藏的分享抄目录树建索引 */
   library?: LibrarySettings;
 } & Record<string, unknown>;
@@ -187,6 +189,22 @@ export type PansouSettings = {
   checkLinks?: boolean;
   /** 屏蔽词：标题或标签里带任何一个（不分大小写）的结果不显示。网页、Telegram、智能体都生效 */
   blockWords?: string[];
+};
+
+/**
+ * 订阅入库时挑资源的偏好（全局一份）。分辨率、杜比视界 / HDR 只影响先后：合格的都收，只是排后面；
+ * 大小上限和不要的词是硬条件，超了、带了就不要
+ */
+export type SubscribeSettings = {
+  /** 先要哪一档分辨率；另一档也收，排后面。不填是 2160p */
+  prefer?: "2160p" | "1080p";
+  /** 杜比视界 / HDR：prefer 排前面、avoid 排后面（设备放不了的）、any 不管。不填是 any */
+  hdr?: "prefer" | "avoid" | "any";
+  /** 单个视频的大小上限（GB），超过的不要；不填不限 */
+  maxMovieGb?: number;
+  maxEpisodeGb?: number;
+  /** 不要的词：帖子标题、分享里的文件名或目录名带任何一个（不分大小写）就不要。和资源搜索的屏蔽词叠加 */
+  excludeWords?: string[];
 };
 
 /**

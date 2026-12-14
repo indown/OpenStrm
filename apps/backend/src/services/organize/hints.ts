@@ -11,8 +11,11 @@ import type { ParsedRule } from "./rules.js";
 import { baseOf, dirOf, relOf } from "./run-state.js";
 import { titlesOfName, type Unit } from "./units.js";
 
-/** 识别理由、单元说明里的来源：「追更「某剧」上次的整理」 */
-export const hintSource = (h: Pick<OrganizeHint, "label">): string => `追更「${h.label}」上次的整理`;
+/** 提示是谁给的：「追更「某剧」」/「订阅「某片」」 */
+const hintGiver = (h: Pick<OrganizeHint, "label" | "origin">): string => (h.origin === "subscribe" ? `订阅「${h.label}」` : `追更「${h.label}」`);
+
+/** 识别理由、单元说明里的来源：「追更「某剧」上次的整理」/「订阅「某片」」 */
+export const hintSource = (h: Pick<OrganizeHint, "label" | "origin">): string => (h.origin === "subscribe" ? hintGiver(h) : `${hintGiver(h)}上次的整理`);
 
 const sameHint = (a: OrganizeHint, b: OrganizeHint): boolean =>
   a.mediaType === b.mediaType && a.tmdbId === b.tmdbId && a.season === b.season && a.seasonFallback === b.seasonFallback && a.episodeOffset === b.episodeOffset;
@@ -29,7 +32,7 @@ export function hintFor(unit: Unit, hints: readonly OrganizeHint[]): { hint: Org
   const first = covered.find((h): h is OrganizeHint => !!h);
   if (!first) return { hint: null };
   const source = hintSource(first);
-  if (covered.some((h) => !h)) return { hint: null, note: `这部作品里还有不是追更「${first.label}」这次带来的文件，没沿用${source}` };
+  if (covered.some((h) => !h)) return { hint: null, note: `这部作品里还有不是${hintGiver(first)}这次带来的文件，没沿用${source}` };
   if (covered.some((h) => !sameHint(h!, first))) return { hint: null, note: `这批文件带的追更提示不一样，没沿用${source}` };
   const titles = new Set(first.titles);
   const off = titles.size > 0 ? videos.find((v) => v.parsed.titles.length > 0 && !v.parsed.titles.some((t) => titles.has(normalizeTitle(t)))) : undefined;

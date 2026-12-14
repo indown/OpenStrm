@@ -107,6 +107,7 @@ export const COPY_TRIGGER_LABEL: Record<CopyTrigger, string> = {
   follow: "追更",
   monitor: "网盘监控",
   manual: "手动",
+  subscribe: "订阅",
 };
 
 /* ------------------------------- 依赖注入 ------------------------------- */

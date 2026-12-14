@@ -150,6 +150,27 @@ function render(event: NotifyEvent): string {
       return `⚠️ <b>收藏夹里的分享失效了</b>\n${esc(event.shareTitle)}${event.sources > 1 ? `（收了 ${event.sources} 处）` : ""}\n里面的资源已经转存不了；到「收藏夹」页可以找替代、更新链接或清理。`;
     case "follow-stale":
       return `💤 <b>追更已暂停</b>\n${esc(event.name)}\n${event.days} 天没有更新，先停下不再检查；要继续到「追更」页点「继续」。`;
+    case "subscribe-done": {
+      if (event.total === 0) return `📌 <b>订阅：已经有了</b>\n${esc(event.name)}\n${esc(event.note ?? "")}`;
+      const shown = event.files.map(esc).join("、");
+      const more = event.total > event.files.length ? ` 等 ${event.total} 个` : "";
+      const follow =
+        event.followMode === "created" ? `\n已转成追更「${esc(event.follow ?? "")}」，之后的集接着追` : event.followMode === "continued" ? `\n已续到追更「${esc(event.follow ?? "")}」` : "";
+      const note = event.note ? `\n⚠️ ${esc(event.note)}` : "";
+      return `🎬 <b>订阅入库了</b>\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm\n来自：${esc(event.link)}${follow}${note}`;
+    }
+    case "subscribe-candidate": {
+      const shown = event.files.map(esc).join("、");
+      const more = event.total > event.files.length ? ` 等 ${event.total} 个` : "";
+      const from = event.source ? `（${esc(event.source)}）` : "";
+      return `🔎 <b>订阅：找到一条，等你确认</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}\n要转存吗？`;
+    }
+    case "subscribe-missing":
+      return `⏳ <b>订阅：还没找到</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到合格的资源，之后每天找一次。日期不对的话到「追更」页改一下。`;
+    case "subscribe-timeout":
+      return `💤 <b>订阅已停</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到，先停下不再找；要继续到「追更」页点「继续」。`;
+    case "subscribe-failed":
+      return `❌ <b>订阅出错</b>\n${esc(event.name)}\n${esc(event.detail)}`;
     case "update-available":
       return `🆕 <b>OpenStrm 有新版本</b>\n${esc(event.current)} → <b>${esc(event.version)}</b>\n${esc(event.url)}\n升级前记得在「设置」里下载一次备份。`;
     case "emby-new": {
@@ -230,6 +251,9 @@ export const FOLLOW_SEARCH_ACTION = "fsr";
 /** 「找到一条像是新一期的链接」通知里的两个按钮：`fpa:<订阅 id>:<分享码>` 转存、`fpr:<订阅 id>:<分享码>` 不是这个 */
 export const FOLLOW_ACCEPT_ACTION = "fpa";
 export const FOLLOW_REJECT_ACTION = "fpr";
+/** 订阅「找到一条，等你确认」通知里的两个按钮：`spa:<订阅 id>:<分享码>` 转存、`spr:<订阅 id>:<分享码>` 不是这个 */
+export const SUBSCRIBE_ACCEPT_ACTION = "spa";
+export const SUBSCRIBE_REJECT_ACTION = "spr";
 
 const SCOPE_TEXT: Record<string, string> = { read: "查看", run: "运行", write: "改网盘", danger: "危险操作" };
 
@@ -361,6 +385,33 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
         if (throttled(`follow-failed:${event.id}`)) return false;
         text = render(event);
         break;
+      // 订阅是追更的前一段（剧集入库后就转成追更），归在同一个开关下
+      case "subscribe-done":
+      case "subscribe-missing":
+      case "subscribe-timeout":
+        if (!prefs.follow) return false;
+        text = render(event);
+        break;
+      case "subscribe-failed":
+        if (!prefs.follow) return false;
+        if (throttled(`subscribe-failed:${event.id}`)) return false;
+        text = render(event);
+        break;
+      case "subscribe-candidate": {
+        if (!prefs.follow) return false;
+        text = render(event);
+        if (!text) break;
+        const data = `${event.id}:${event.code}`;
+        // 回调数据最多 64 字节：订阅 id（uuid）加分享码放得下；放不下的只发文字，让人去追更页点
+        if (data.length + 4 > 64) break;
+        await buttonSender(telegram.chatId, text, [
+          [
+            { text: `✅ 转存这 ${event.total} 个`, callback_data: `${SUBSCRIBE_ACCEPT_ACTION}:${data}` },
+            { text: "不是这个", callback_data: `${SUBSCRIBE_REJECT_ACTION}:${data}` },
+          ],
+        ]);
+        return true;
+      }
       case "library-expired":
         if (!prefs.library) return false;
         text = render(event);

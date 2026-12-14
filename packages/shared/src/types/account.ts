@@ -43,7 +43,7 @@ export type AccountInfo = Account115 | AccountOpenlist | AccountQuark | AccountC
 /* ------------------------------- 账号状态 ------------------------------- */
 
 /** 在哪撞上的：同步任务 / 网盘监控 / 追更 / 收藏夹 / 元数据上传 / 账户页的「检测」 */
-export type AccountHealthArea = "task" | "monitor" | "follow" | "library" | "upload" | "check";
+export type AccountHealthArea = "task" | "monitor" | "follow" | "library" | "upload" | "check" | "subscribe";
 
 /** 一处撞上的账号问题。同一个 area 只留最近的一条，那一处又访问成功了就清掉 */
 export interface AccountHealthEntry {

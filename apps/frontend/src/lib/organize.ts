@@ -105,6 +105,7 @@ export const TRIGGER_LABEL: Record<OrganizeTrigger, string> = {
   offline: "云下载",
   monitor: "监控",
   copy: "复制到 OpenList",
+  subscribe: "订阅",
 };
 
 /** 命名来源 */

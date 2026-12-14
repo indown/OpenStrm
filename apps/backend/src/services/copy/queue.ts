@@ -17,7 +17,7 @@ import { copyEngineLabel, copyEngineOf } from "./paths.js";
 import { KEY } from "../../db/keys.js";
 
 /** 谁把这条活儿丢进来的，给界面和通知看 */
-export type CopyTrigger = "offline" | "share" | "follow" | "monitor" | "manual";
+export type CopyTrigger = "offline" | "share" | "follow" | "monitor" | "manual" | "subscribe";
 export type CopyStatus = "pending" | "done" | "skipped" | "failed";
 /** pending 的两个阶段：waiting=等产物在 OpenList 里可见；copying=已提交，盯复制任务 */
 export type CopyStage = "waiting" | "copying";

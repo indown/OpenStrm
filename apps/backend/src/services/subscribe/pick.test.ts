@@ -1,0 +1,128 @@
+/**
+ * 订阅：搜到的帖子里挑哪几条去打开（pick.ts）。
+ *
+ *   CONFIG_DIR=... DATA_DIR=... pnpm test:file src/services/subscribe/pick.test.ts
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ResourceHit } from "@openstrm/shared";
+import { titleTags } from "../pansou/tags.js";
+import { describeSkipped, hasExcludedWord, pickCandidates, seasonRangeOf, yearsInText, yearsMismatch, type PickInput } from "./pick.js";
+
+const hit = (code: string, title: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
+  key: `115:${code}`,
+  kind: "115",
+  panType: "115",
+  panLabel: "115",
+  url: `https://115.com/s/${code}?password=8023`,
+  password: "8023",
+  title,
+  tags: titleTags(title),
+  source: { type: "tg", name: "chan" },
+  action: "share",
+  ...over,
+});
+
+const base = (over: Partial<PickInput>): PickInput => ({
+  hits: [],
+  kind: "115",
+  seen: new Set(),
+  years: ["2024"],
+  season: 0,
+  airFrom: "",
+  excludeWords: [],
+  limit: 5,
+  ...over,
+});
+const codes = (over: Partial<PickInput>) => pickCandidates(base(over)).candidates.map((c) => c.code);
+
+test("标题里的年份：体积、分辨率、帧率的数字不算", () => {
+  assert.deepEqual(yearsInText("沙丘2 (2024) 4K"), ["2024"]);
+  assert.deepEqual(yearsInText("沙丘2【2048MB】2160p 2024年"), ["2024"]);
+  assert.deepEqual(yearsInText("1080p 60fps"), []);
+  assert.deepEqual(yearsInText("沙丘 2021 + 沙丘2 2024"), ["2021", "2024"]);
+  assert.equal(yearsMismatch(["2023"], ["2024"]), false, "差 1 年以内算对上（跨年上映）");
+  assert.equal(yearsMismatch(["2021"], ["2024"]), true);
+  assert.equal(yearsMismatch(["2021", "2024"], ["2024"]), false, "合集帖：有一个对上就算");
+  assert.equal(yearsMismatch([], ["2024"]), false, "没写年份不算对不上");
+  assert.equal(yearsMismatch(["2021"], []), false, "订阅这边没有年份也不算");
+  // 订剧集的第 2 季以后只看下限：开播以后的年份都行
+  assert.equal(yearsMismatch(["2026"], ["2015"], true), false);
+  assert.equal(yearsMismatch(["2014"], ["2015"], true), false, "差 1 年以内照样算");
+  assert.equal(yearsMismatch(["2010"], ["2015"], true), true);
+});
+
+test("季的标签：单季和范围", () => {
+  assert.deepEqual(seasonRangeOf(titleTags("庆余年 第二季 4K")), [2, 2]);
+  assert.deepEqual(seasonRangeOf(titleTags("权力的游戏 S01-S08 合集")), [1, 8]);
+  assert.equal(seasonRangeOf(titleTags("庆余年 4K")), null);
+});
+
+test("不要的词：中文按子串、英文按整段（TC 不会藏掉 The Witcher）", () => {
+  assert.equal(hasExcludedWord("沙丘2 抢先版", ["抢先"]), "抢先");
+  assert.equal(hasExcludedWord("The Witcher S04", ["TC"]), null);
+  assert.equal(hasExcludedWord("XX.2024.TC.1080p", ["TC"]), "TC");
+  assert.equal(hasExcludedWord("XX", []), null);
+});
+
+test("只要任务那家网盘的；看过的、被追更用过的不打开；同一个码只算一次", () => {
+  const hits = [
+    hit("aaa", "沙丘2 4K"),
+    hit("qqq", "沙丘2 夸克", { key: "quark:qqq", kind: "quark" }),
+    hit("bbb", "沙丘2 1080p"),
+    hit("aaa", "沙丘2 4K 重发"),
+  ];
+  const out = pickCandidates(base({ hits, seen: new Set(["bbb"]) }));
+  assert.deepEqual(
+    out.candidates.map((c) => c.code),
+    ["aaa"],
+  );
+  assert.equal(out.total, 2, "别家网盘的不算搜到的，重复的只算一次");
+  assert.deepEqual(out.skipped, { seen: 1 });
+  assert.equal(out.candidates[0].password, "8023");
+  assert.equal(out.candidates[0].source, "chan");
+});
+
+test("凭帖子就能排除的：枪版、带不要的词、年份对不上、不是这一季", () => {
+  const hits = [
+    hit("cam", "沙丘2 抢先版 HDCAM"),
+    hit("ex", "沙丘2 韩版"),
+    hit("old", "沙丘 (2021) 4K"),
+    hit("ok", "沙丘2 (2024) 4K HDR"),
+  ];
+  const out = pickCandidates(base({ hits, excludeWords: ["韩版"] }));
+  assert.deepEqual(
+    out.candidates.map((c) => c.code),
+    ["ok"],
+  );
+  assert.deepEqual(out.skipped, { cam: 1, excluded: 1, "other-year": 1 });
+  assert.equal(describeSkipped(out.skipped), "1 条枪版、1 条带不要的词、1 条年份对不上");
+
+  const tv = [hit("s1", "庆余年 第一季 全46集"), hit("s2", "庆余年 第二季 更新至12集"), hit("all", "庆余年 第1-2季 合集"), hit("none", "庆余年 4K")];
+  assert.deepEqual(codes({ hits: tv, season: 2, years: ["2019", "2024"] }), ["s2", "all", "none"]);
+  // 第 3 季还没定日子（只有开播年）：帖子写新一季的年份照样打开
+  assert.deepEqual(codes({ hits: [hit("s3", "某剧 第三季 (2026) 4K")], season: 3, years: ["2015"] }), ["s3"]);
+});
+
+test("填了上线日的：上线日前 2 天以前发的不打开（枪版、预告、同名老片）；没日期的帖子不管", () => {
+  const at = (d: string) => new Date(`${d}T12:00:00`).toISOString();
+  const hits = [
+    hit("early", "沙丘2 4K", { publishedAt: at("2026-12-01") }),
+    hit("grace", "沙丘2 4K", { publishedAt: at("2026-12-18") }),
+    hit("after", "沙丘2 4K", { publishedAt: at("2026-12-21") }),
+    hit("nodate", "沙丘2 4K"),
+  ];
+  const out = pickCandidates(base({ hits, airFrom: "2026-12-20" }));
+  assert.deepEqual(
+    out.candidates.map((c) => c.code),
+    ["after", "grace", "nodate"],
+    "新发的在前，没日期的排最后",
+  );
+  assert.deepEqual(out.skipped, { early: 1 });
+  assert.deepEqual(codes({ hits }), ["after", "grace", "early", "nodate"], "没填上线日的不按发布时间筛");
+});
+
+test("每轮上限", () => {
+  const hits = Array.from({ length: 9 }, (_, i) => hit(`c${i}`, "沙丘2"));
+  assert.equal(codes({ hits, limit: 5 }).length, 5);
+});

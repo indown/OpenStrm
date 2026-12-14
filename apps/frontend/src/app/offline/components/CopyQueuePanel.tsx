@@ -37,6 +37,7 @@ const TRIGGER_LABEL: Record<CopyItem["trigger"], string> = {
   follow: "追更",
   monitor: "网盘监控",
   manual: "手动",
+  subscribe: "订阅",
 };
 
 /** 事后归档源文件：除了归档成了，其余都提示原因 */
