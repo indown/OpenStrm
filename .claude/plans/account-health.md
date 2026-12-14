@@ -303,3 +303,14 @@
 | 有问题的账号 | 空 |
 
 lab 后端日志没有告警和报错；容器又 `docker rm -f` 了，监控自启还是关着；lab 目录照旧留着。
+
+## 发布（2026-12-14）
+
+**v2.30.0-rc.2**（预发布，`main` 没动，仍是 192bf7a v2.29.0）：
+
+- 提交：4792ae4 `feat(account)` + dad0121 `docs(plans)`（顺带 rc.1 之后 iOS 端 cookie 上传的记录）+ ad227a0 `chore(release): v2.30.0-rc.2`；tag 注释 `v2.30.0-rc.2`，范围 7dac4dc..ad227a0。
+- 发前：改好版本号之后跑了 typecheck / lint / 前端 61 / 前端生产构建 / 后端全量 1995。
+- 21:00 UTC `git push origin v2 v2.30.0-rc.2`；21:12 UTC Release 四作业 + CI@v2 全绿（12 分钟）。Docker Hub `v2.30.0-rc.2` = 80b196a9e1f4（amd64 + arm64），`latest` 还是 1737ea0eae86（v2.29.0）；GitHub Release 是 prerelease。
+- 没有迁移（账号状态存在 settings 表的 `account.health` 键里），没有新设置项。
+- 升级说明交给用户手动贴，要点：账户页「状态」列、「检测」、保存后自动检测、修复按钮；侧栏角标、任务页账号徽标、日志页链接、智能体 overview 的 `problem`；换好凭据后网盘监控自己补起。行为变化：OpenList 登录被拒算登录失效、429 算被风控（任务起不来时 Telegram 改发账号告警）；账户页改了 OpenList 的凭据会作废缓存的登录令牌；115 的检测多一次 App 接口的只读请求。
+- 转正前：维护者在服务器上用一段时间，重点看账号失效时的提示和监控补起。
