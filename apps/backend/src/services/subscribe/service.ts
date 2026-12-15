@@ -509,7 +509,8 @@ export function updateSubscriptionSettings(id: string, input: UpdateSubscription
   const resume = input.enabled === true && !s.enabled;
   if (input.enabled !== undefined) patch.enabled = input.enabled;
   if (resume) Object.assign(patch, { resumedAt: now, status: "idle", lastError: "", errorStreak: 0, missingNotified: false });
-  if (datesChanged) patch.missingNotified = false;
+  // 改了上线时间：「多久没找到」从这一刻重新算。订了两个多月才说「已经上线」的，不能找一次没找到就停了
+  if (datesChanged) Object.assign(patch, { resumedAt: now, missingNotified: false });
   if (resume || datesChanged) patch.nextCheckAt = firstCheckAt({ ...s, ...patch }, now);
   const updated = updateSubscription(id, patch) ?? s;
   if (updated.enabled) startSubscribeWatcher();

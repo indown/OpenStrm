@@ -145,7 +145,7 @@ export interface Subscription {
   lastCheckedAt: number | null;
   /** ms；循环挑到期的看它 */
   nextCheckAt: number;
-  /** 停了以后人点「继续」的时间（ms）：「多久没找到」从这一刻重新算 */
+  /** 停了以后人点「继续」、或者改了上线时间的时间（ms）：「多久没找到」从这一刻重新算 */
   resumedAt: number | null;
   /** 「上线这么久还没找到」提醒过了 */
   missingNotified: boolean;

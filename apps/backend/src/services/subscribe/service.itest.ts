@@ -684,6 +684,23 @@ test("过了上线日 14 天还没找到提醒一次，60 天停下；继续以�
   assert.equal(row.missingNotified, false);
 });
 
+test("订了两个多月才改日期：改成「已经上线」、过去的某天，都从改的这一刻重新算多久没找到，不会找一次就停", async () => {
+  for (const airFrom of ["", "2027-01-20"]) {
+    notified = [];
+    replaceSubscriptions([]);
+    now = T0;
+    const s = await subscribeDune({ airFrom: "2027-06-01" });
+    now = T0 + 70 * DAY;
+    assert.equal(updateSubscriptionSettings(s.id, { airFrom }).phase, "warm", airFrom);
+    await checkSubscription(s.id);
+    assert.equal(getSubscription(s.id)!.enabled, true, airFrom);
+    assert.deepEqual(notified.map((e) => e.type), [], "刚说了已经上线，还谈不上「很久没找到」");
+    now += 61 * DAY;
+    await checkSubscription(s.id);
+    assert.equal(getSubscription(s.id)!.enabled, false, "再过 60 天照样停");
+  }
+});
+
 test("订一部早就上线了的（日期是两年前）：马上开始找，不会一订上就停", async () => {
   const s = await subscribeDune({ airFrom: "2024-04-16" });
   assert.equal(s.phase, "warm");
