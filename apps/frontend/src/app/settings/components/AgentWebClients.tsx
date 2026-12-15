@@ -350,7 +350,7 @@ function GrantAccessDialog({ grant, onClose, onSaved }: { grant: OAuthGrantInfo;
             </p>
             {addsDanger && (
               <p className={`text-xs ${TONE_CLASS.warning.text}`}>
-                给了之后它能删文件、删追更、重建 strm；客户端弹不出确认框的话，全靠它自己先问你。只在要删东西时临时给，用完改回「日常」。
+                给了之后它能删文件、删追更和订阅、重建 strm；客户端弹不出确认框的话，全靠它自己先问你。只在要删东西时临时给，用完改回「日常」。
               </p>
             )}
           </div>

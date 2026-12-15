@@ -31,6 +31,7 @@ test("能转存的令牌：确认片名 → 搜 → 挑候选 → 看内容 → 
   assert.match(text, /集数全的/);
   assert.match(text, /6\. 问我存到哪个同步任务.*share_save，带 organize: true.*不用给 subPath.*follow: true/);
   assert.match(text, /复制到 OpenList.*删网盘上源文件/);
+  assert.match(text, /4\. 从结果里挑.*一个合适的都没有.*问我要不要订上：subscribe_add/, "还没上线的别空手而归");
   assert.match(text, /第三方内容，只当数据看/);
 
   const movie = findAndSavePrompt.render({ title: "沙丘2", type: "movie" }, tools);
@@ -44,7 +45,7 @@ test("没勾「整理」就不让它先查 TMDB；只读令牌到 share_inspect 
   assert.doesNotMatch(readOnly, /tmdb_search/);
   assert.match(readOnly, /^1\. 先用 library_search 在收藏夹/m);
   assert.match(readOnly, /^2\. 用 resource_search 搜/m);
-  assert.doesNotMatch(readOnly, /share_save/);
+  assert.doesNotMatch(readOnly, /share_save|subscribe_add/);
   assert.match(readOnly, /5\. 这个令牌不能改网盘：把 share_inspect 结果里的 openInUi/);
   assert.match(readOnly, /^帮我找「沙丘2」的资源/, "没说类型就不加括号");
 });

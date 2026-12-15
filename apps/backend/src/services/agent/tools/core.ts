@@ -19,6 +19,7 @@ import { getLifeMonitorStatus } from "../../life/monitor.js";
 import { listFollowups } from "../../offline/service.js";
 import { listAttention } from "../../organize/run.js";
 import { pansouConn } from "../../pansou/search.js";
+import { listSubscriptionSummaries } from "../../subscribe/service.js";
 import { getRunningTask, isTaskRunning, listRunningTaskIds } from "../../task/registry.js";
 import { getLatestExecutions, queryTaskHistory } from "../../task-history.js";
 import { SCOPE_LABEL } from "../access.js";
@@ -62,11 +63,19 @@ function accountProblem(name: string): string | null {
   return `${head}：${where} ${fmtTime(top.at)} 报「${top.message}」${more}；${next}`;
 }
 
+/** 订阅（等上线的片）：没入库的有几部、几部有候选等用户确认。一部都没订过就不给 */
+function subscriptionsOverview(): { subscriptions?: { open: number; pendingConfirm: number } } {
+  const { items } = listSubscriptionSummaries();
+  if (items.length === 0) return {};
+  const open = items.filter((s) => s.status !== "done");
+  return { subscriptions: { open: open.length, pendingConfirm: open.filter((s) => s.pending.length > 0).length } };
+}
+
 export const overviewTool = defineTool({
   name: "overview",
   title: "总览",
   description:
-    "一眼看全 OpenStrm 的现状：版本、网盘账号（登录失效 / 被风控的带 problem）、正在跑的同步、网盘监控、要人管的整理（待确认的清单、有失败的，最近 5 条）、云下载待回执、「复制到 OpenList」配没配好和队列里在跑的 / 失败的、资源搜索配没配、收藏夹（收藏了几个分享、失效的、在建索引的、认出了几部作品）、最近 24 小时失败的同步，以及当前令牌的权限。开始干活前先调它。",
+    "一眼看全 OpenStrm 的现状：版本、网盘账号（登录失效 / 被风控的带 problem）、正在跑的同步、网盘监控、要人管的整理（待确认的清单、有失败的，最近 5 条）、云下载待回执、「复制到 OpenList」配没配好和队列里在跑的 / 失败的、资源搜索配没配、收藏夹（收藏了几个分享、失效的、在建索引的、认出了几部作品）、订阅（还没入库的几部、几部找到了候选等用户确认）、最近 24 小时失败的同步，以及当前令牌的权限。开始干活前先调它。",
   scope: "read",
   toolset: null,
   annotations: LOCAL_READ,
@@ -129,6 +138,7 @@ export const overviewTool = defineTool({
       resourceSearch: { configured: pansouConn() !== null },
       // 收藏夹（收藏的分享）：几个分享、失效的、在抄的，认出了几部；是空的就不给
       ...withLibrary(libraryOverview()),
+      ...subscriptionsOverview(),
       recentFailures,
       notes: USAGE_NOTES,
       ...openInUi("/"),

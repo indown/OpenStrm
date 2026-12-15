@@ -1172,6 +1172,271 @@
     }
   },
   {
+    "name": "subscribe_list",
+    "scope": "read",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "show": {
+          "type": "string",
+          "enum": [
+            "open",
+            "pending",
+            "done",
+            "all"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "subscribe_add",
+    "scope": "write",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": true
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "tv"
+          ]
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "tmdbId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "season": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "subPath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "airFrom": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "airTo": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto"
+          ]
+        },
+        "continueFollow": {
+          "type": "boolean"
+        },
+        "organize": {
+          "type": "boolean"
+        },
+        "keyword": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "dryRun": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "subscribe_update",
+    "scope": "write",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "airFrom": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "airTo": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "task": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "subPath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto"
+          ]
+        },
+        "keyword": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "subscribe_check",
+    "scope": "write",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": true
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "subscribe_pick",
+    "scope": "write",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": true
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        }
+      },
+      "required": [
+        "subscription",
+        "code",
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "subscribe_delete",
+    "scope": "danger",
+    "toolset": "follow",
+    "annotations": {
+      "readOnly": false,
+      "destructive": true,
+      "idempotent": true,
+      "openWorld": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "strm_search",
     "scope": "read",
     "toolset": "strm",

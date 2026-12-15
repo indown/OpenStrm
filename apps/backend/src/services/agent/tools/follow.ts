@@ -126,7 +126,7 @@ const LIST_MAX = 50;
 export const followListTool = defineTool({
   name: "follow_list",
   title: "追更订阅",
-  description: `列出追更订阅：盯住一个网盘分享里的目录，把新增的文件转存到某个同步任务并生成 strm。夸克的分享会跟着更新，订阅定时重列；115 的分享建好后不会更新，订阅带 updates 一行，新集靠 follow_relink 把新链接续上（find 是它会不会自己按片名找新链接，pending 是找到了、等人点头的候选）。每条带状态（正常 / 出错 / 分享失效 / 很久没更新自动暂停）、检查间隔、上次检查和上次有更新的时间、最近几次有动静的检查；整理过的带 organized：分享里各目录的新文件交给整理时照着认的作品、季（season 强制，seasonIfMissing 只给没写季的文件）、集偏移。可按名字或任务过滤、只看出了问题的；默认 ${LIST_DEFAULT} 条，最多 ${LIST_MAX} 条。给了 follow 就只看这一条的详情。`,
+  description: `列出追更订阅：盯住一个网盘分享里的目录，把新增的文件转存到某个同步任务并生成 strm（还没上线、还没有资源的片在 subscribe_list 里）。夸克的分享会跟着更新，订阅定时重列；115 的分享建好后不会更新，订阅带 updates 一行，新集靠 follow_relink 把新链接续上（find 是它会不会自己按片名找新链接，pending 是找到了、等人点头的候选）。每条带状态（正常 / 出错 / 分享失效 / 很久没更新自动暂停）、检查间隔、上次检查和上次有更新的时间、最近几次有动静的检查；整理过的带 organized：分享里各目录的新文件交给整理时照着认的作品、季（season 强制，seasonIfMissing 只给没写季的文件）、集偏移。可按名字或任务过滤、只看出了问题的；默认 ${LIST_DEFAULT} 条，最多 ${LIST_MAX} 条。给了 follow 就只看这一条的详情。`,
   scope: "read",
   toolset: "follow",
   annotations: LOCAL_READ,

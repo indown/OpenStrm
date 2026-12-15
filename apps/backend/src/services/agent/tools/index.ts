@@ -22,6 +22,7 @@ import {
   tmdbSearchTool,
 } from "./organize.js";
 import { followCheckTool, followDeleteTool, followListTool, followRelinkTool, followUpdateTool } from "./follow.js";
+import { subscribeAddTool, subscribeCheckTool, subscribeDeleteTool, subscribeListTool, subscribePickTool, subscribeUpdateTool } from "./subscribe.js";
 import { strmCheckTool, strmDeleteTool, strmFixTool, strmRebuildTool, strmSearchTool, strmVerifyTool } from "./strm.js";
 import { resourceSearchTool } from "./resource.js";
 import { libraryAddTool, libraryMatchTool, librarySearchTool, librarySourcesTool, libraryWorkTool, libraryWorksTool } from "./library.js";
@@ -59,6 +60,12 @@ export const AGENT_TOOLS: readonly ToolDef[] = [
   followUpdateTool,
   followRelinkTool,
   followDeleteTool,
+  subscribeListTool,
+  subscribeAddTool,
+  subscribeUpdateTool,
+  subscribeCheckTool,
+  subscribePickTool,
+  subscribeDeleteTool,
   strmSearchTool,
   strmCheckTool,
   strmVerifyTool,
