@@ -166,6 +166,7 @@ scripts/lab.mjs db                 # 只读拷 config/openstrm.db，升到最新
 scripts/lab.mjs up                 # 后端，127.0.0.1:4100；改了代码 down backend 再 up
 scripts/lab.mjs web                # next dev，127.0.0.1:3223
 scripts/lab.mjs pansou up          # 资源搜索，起好自动接到 lab 后端；openlist 同理，cd2、emby 只起容器
+scripts/lab.mjs telegram up        # 假的 Telegram，接到 lab 后端；telegram say <话>、telegram tap <按钮> 在终端里用机器人
 scripts/lab.mjs api GET /api/task  # 带登录调接口
 scripts/lab.mjs log                # 后端日志里的告警和报错
 scripts/lab.mjs down               # 全停；rm 连目录一起删

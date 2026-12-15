@@ -17,6 +17,7 @@ const port = (name, fallback) => Number(process.env[name]) || fallback;
 export const PORTS = {
   backend: port("LAB_BACKEND_PORT", 4100),
   web: port("LAB_WEB_PORT", 3223),
+  telegram: port("LAB_TELEGRAM_PORT", 4101),
   openlist: port("LAB_OPENLIST_PORT", 5245),
   pansou: port("LAB_PANSOU_PORT", 8888),
   cd2: port("LAB_CD2_PORT", 19798),

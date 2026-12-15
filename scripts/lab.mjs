@@ -13,6 +13,7 @@ import { openLab } from "./lab/browser.mjs";
 import { die, ensureLab, file, LAB, LabError, logTail, PORTS, portInUse, readMeta, readText, REPO, running, say, start, stop, waitHttp, writeMeta } from "./lab/core.mjs";
 import { saveKey } from "./lab/key.mjs";
 import { labContainers, service, stopServices } from "./lab/services.mjs";
+import { TELEGRAM, telegram } from "./lab/telegram.mjs";
 
 const HELP = `用法：scripts/lab.mjs <命令>
 lab 目录用 LAB_DIR 指定，默认 /tmp/openstrm-lab；所有端口只绑 127.0.0.1
@@ -48,6 +49,11 @@ lab 目录用 LAB_DIR 指定，默认 /tmp/openstrm-lab；所有端口只绑 127
       --wait <表达式>     等这个 JS 表达式为真再截
                         多步的冒烟写临时脚本，引 scripts/lab/browser.mjs（用法在文件开头）
   log                   后端日志里的告警和报错
+  telegram up           起一个假的 Telegram，http://127.0.0.1:4101，把 lab 后端接上去、几个开关都打开。
+                        消息按真接口的规矩校验。lab 后端的 Telegram 地址一律指到这里，碰不到真机器人
+  telegram say <话>      对机器人说一句，打印它回了什么
+  telegram tap <按钮>    点一个按钮：写按钮上的字，写一部分也行；最近那条消息上的优先
+  telegram show [几条]   最近几条消息
 
 外部服务（Docker。本机没有镜像时要加 --pull 才下载）
   openlist up|down      端口 ${PORTS.openlist}，本地存储挂在 /lab；后端开着就自动加成账号 lab-openlist
@@ -57,10 +63,10 @@ lab 目录用 LAB_DIR 指定，默认 /tmp/openstrm-lab；所有端口只绑 127
 
 收尾
   status                现在起着什么、lab 目录里有什么
-  down [backend | web]  停掉这里起的进程和容器，lab 目录留着；写了名字就只停那一个
+  down [backend | web | telegram]  停掉这里起的进程和容器，lab 目录留着；写了名字就只停那一个
   rm                    先 down，再删 lab 目录
 
-端口被占就用环境变量换：LAB_BACKEND_PORT、LAB_WEB_PORT、LAB_OPENLIST_PORT、LAB_PANSOU_PORT、LAB_CD2_PORT、EMBY_PORT`;
+端口被占就用环境变量换：LAB_BACKEND_PORT、LAB_WEB_PORT、LAB_TELEGRAM_PORT、LAB_OPENLIST_PORT、LAB_PANSOU_PORT、LAB_CD2_PORT、EMBY_PORT`;
 
 const BACKEND_DIR = path.join(REPO, "apps", "backend");
 const DB = file("config", "openstrm.db");
@@ -196,7 +202,7 @@ async function up(args) {
   const preloads = [...(o.fake ? ["./src/test/lab/fake-world.ts"] : []), ...(o.import ?? []).map((f) => pathToFileURL(path.resolve(f)).href)];
   start("backend", process.execPath, ["--import", "tsx", ...preloads.flatMap((p) => ["--import", p]), "src/index.ts"], {
     cwd: BACKEND_DIR,
-    env: { ...LAB_ENV, BACKEND_PORT: String(PORTS.backend), BACKEND_HOST: "127.0.0.1", ...proxy },
+    env: { ...LAB_ENV, BACKEND_PORT: String(PORTS.backend), BACKEND_HOST: "127.0.0.1", TELEGRAM_API_BASE: TELEGRAM, ...proxy },
   });
   if (!(await waitHttp(`${BACKEND}/api/health`, { alive: () => running("backend") }))) {
     await stop("backend");
@@ -280,7 +286,7 @@ function status() {
   if (!meta) return say(`${LAB}：还没建`);
   say(`lab 目录：${LAB}（${execFileSync("du", ["-sh", LAB], { encoding: "utf8" }).split("\t")[0].trim()}）`);
   say(meta.db ? `隔离库：${meta.db.source === "empty" ? "全新的空库" : `拷自 ${meta.db.source}，里面有网盘凭据；任务用的网盘目录 /${meta.db.dir}`}` : "隔离库：没有");
-  for (const [name, p] of [["backend", PORTS.backend], ["web", PORTS.web]]) if (running(name)) say(`${name} 开着：http://127.0.0.1:${p}`);
+  for (const [name, p] of [["backend", PORTS.backend], ["web", PORTS.web], ["telegram", PORTS.telegram]]) if (running(name)) say(`${name} 开着：http://127.0.0.1:${p}`);
   for (const c of labContainers()) say(`容器 ${c.name}：${c.status}`);
   const disk = fs.statfsSync(LAB);
   say(`磁盘还剩 ${((disk.bavail * disk.bsize) / 1024 ** 3).toFixed(0)} GB`);
@@ -288,14 +294,14 @@ function status() {
 
 async function stopAll() {
   const stopped = [];
-  for (const name of ["web", "backend"]) if (await stop(name)) stopped.push(name);
+  for (const name of ["web", "backend", "telegram"]) if (await stop(name)) stopped.push(name);
   stopped.push(...(await stopServices()));
   say(stopped.length > 0 ? `停了：${stopped.join("、")}` : "没有在跑的");
 }
 
 async function down(args) {
   const [only] = options(args, {}, 1)._;
-  if (only !== undefined && !["backend", "web"].includes(only)) die("只停一个的写法：down backend、down web；容器用 scripts/lab.mjs <服务> down");
+  if (only !== undefined && !["backend", "web", "telegram"].includes(only)) die("只停一个的写法：down backend、down web、down telegram；容器用 scripts/lab.mjs <服务> down");
   if (!readMeta()) return say(`${LAB}：还没建，没什么要停的`);
   if (only) return say((await stop(only)) ? `停了：${only}` : `${only} 没在跑`);
   await stopAll();
@@ -315,7 +321,7 @@ async function rm() {
 // lab 目录里有网盘 cookie 和口令：建出来的东西只有自己能读
 process.umask(0o077);
 
-const COMMANDS = { db, mkdir, key, up, web, api, shot, log, status, down, rm };
+const COMMANDS = { db, mkdir, key, up, web, api, shot, log, telegram, status, down, rm };
 const [command, ...rest] = process.argv.slice(2);
 try {
   if (!command || ["help", "-h", "--help"].includes(command)) console.log(HELP);
