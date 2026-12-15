@@ -141,6 +141,7 @@
 
 ## OpenList
 
+- 起一个实验用的：`scripts/lab.mjs openlist up`。建 admin、把本地目录挂成 `/lab`、关掉 `sign_all`、接到 lab 后端都在里面；下面几条是它为什么这么写。
 - 在 OpenList 之外建 / 改名的目录要先对父目录 `fs/list` 带 `refresh: true`，不然子目录「object not found」、`fs/put` 报「该目录名称已存在」。
 - 容器 v4.1 之后不是 root 跑：`docker run … -e PUID=0 -e PGID=0`，bind 进去的 data / media 目录 `chmod 777`，不然起来就退出。
 - `/d/` 直链免签名要把 `sign_all` 设成 false；guest 列目录仍 401，Emby 只需要 `/d/`。
@@ -152,24 +153,36 @@
 
 ## Emby 与播放
 
-- `scripts/emby-lab.sh up|main|down` 起一次性 Emby 环境；本机常跑 8096 的话用 `EMBY_PORT=8097`。真 Emby 的响应形状（`MediaSource.Id` 的 `mediasource_` 前缀、strm 条目的 Container、PlaybackInfo 默认给 TranscodingUrl）假 Emby 验不出来。
+- `scripts/lab.mjs emby up|main|down` 起一次性 Emby 环境（转给 `scripts/emby-lab.sh`，端口换成 8097，不和自己常跑的 8096 撞）。真 Emby 的响应形状（`MediaSource.Id` 的 `mediasource_` 前缀、strm 条目的 Container、PlaybackInfo 默认给 TranscodingUrl）假 Emby 验不出来。
 - 用浏览器验播放前先查 `document.visibilityState`：后台 / 隐藏标签页里 Chrome 推迟加载媒体元素，播放器转圈、代理日志里没有流请求，不是代理的问题。hidden 时改用页面里 `fetch(url, {redirect: "manual"})` 看是否 302，再 `curl` 带浏览器 UA + Referer + `Sec-Fetch-Dest: video` 取直链。
 - PlaybackInfo 要带 DeviceProfile 才能看出 `SupportsDirectPlay` / `DirectStreamUrl` 指向哪。
 
 ## 实验环境的通用做法
 
-- 配置库只读拷贝：`sqlite3 "file:config/openstrm.db?mode=ro&immutable=1" ".backup <lab>/openstrm.db"`。
+- 环境用 `scripts/lab.mjs` 起（`help` 有全部用法）：隔离库、后端、前端、无头 Chrome、OpenList / PanSou / CD2 / Emby 的容器都在里面。下面是它没管、或者值得知道原因的。
+- 只读拷配置库（2026-12-15 试出来的）：有进程开着库的时候，最近的改动还在 `-wal` 里，用 `immutable=1` 读不到，**也不报错**，拿到的就是旧值；没进程开着的时候，不带 `immutable=1` 去读，SQLite 又会在原库旁边留下 `-wal` / `-shm`。所以看旁边有没有非空的 `-wal` 再决定带不带，`lab.mjs db` 就是这么拷的。手工拷的话先停后端，再 `sqlite3 "file:config/openstrm.db?mode=ro&immutable=1" ".backup <目标>"`。
+- SQLite 删掉的行还留在空闲页里（`secure_delete` 默认关）：要把库给别人看，或者指望「删了就没了」，得 `vacuum`。
+- 切断出站网络：`HTTP_PROXY` / `HTTPS_PROXY` 指到一个没人听的端口，**大小写两种变量都要设**，axios 先看小写的；`fetch` 要另外给 `NODE_USE_ENV_PROXY=1` 才认代理。
 - 造超时：真网盘上等不来超时，可以给 lab 后端 `tsx --import` 一个预加载，往 axios 加拦截器按规则注入 `ECONNABORTED`，分「请求不发出去」和「请求照发但回话丢掉」两种（后者测「其实做成了」）。界面列目录会先把注入用掉；115 全量同步的导出树会调删除接口删临时文件，注入删除时别同时跑同步。
 - 探测脚本错误只打 `name / code / message`；整个 axios 错误对象里有请求头，请求头里有 cookie。
 - 磁盘：Docker 里删掉的文件要容器退了才释放；实验结束 `docker rm -f`，必要时 `docker system df` 看构建缓存。
-- 只看界面、不碰真网盘：给 scratch 后端 `node --import tsx --import <预加载>` 一个预加载，里面 `setDriveProviderFactory` 把账号接到 `src/test/fake-drive.ts` 的 FakeDrive 上（树里预置好目录和文件），账号 cookie 随便填；同步、归档、清理、监控都能在假网盘上走（2026-10-28 清理归档的冒烟就是这么做的）。
+- 只看界面、不碰真网盘：`lab.mjs db --empty` 再 `up --fake`，预加载是 `apps/backend/src/test/lab/fake-world.ts`（FakeDrive 加一套配好的分享、TMDB、搜索结果、海报）。场景不够就往它的几张表里加；只这一次用的写个预加载，`up --fake --import <文件>`。
+- 浏览器冒烟不用等扩展连上：`lab.mjs shot` 截一页，多步的引 `scripts/lab/browser.mjs`，用法和坑写在那个文件开头。扩展操作的窗口在后台时，定时器会变慢、点击常到不了页面，无头 Chrome 没这两样。
+- 自己的 `next dev` 开着时别在同一份代码里跑 `pnpm build:frontend`：会盖掉它的 `.next`，页面全黑，只能重启 dev。
 
 ### 直链 403 先查 UA（2026-11-05）
 
 - 115 直链和取链时的 User-Agent 绑定：实验脚本里拿 `provider.downloadLink` 之后自己 `openRangeSource` 读，不带设置里的 `user-agent` 就一律 403，换文件、等两分钟都没用；带上就 206。看到 403 先查 UA，再怀疑同文件连接上限。
 
+### PanSou lab（2026-12-15）
+
+- `scripts/lab.mjs pansou up`，用纯接口版 `ghcr.io/fish2018/pansou:latest`（arm64 压缩后 13 MB，跑起来约 57 MB 内存）。镜像自己不带频道和插件，名单在上游仓库的 `docker-compose.yml` 里；脚本从那里取环境变量，容器自己起（只绑本机、不自启、不挂卷）。实测 111 个频道、71 个插件。
+- 搜「末日地堡」：头一次 9.7 秒、456 条（115 的 15 条），十几秒后再搜 468 条，走缓存 0.1 秒。
+- 频道、代理都是环境变量：改 lab 目录里的 `pansou/docker-compose.yml`，`pansou down` 再 `up`。
+
 ### CD2 lab 实例（2026-11-09）
 
+- 起法在 `scripts/lab.mjs cd2 up` 里（照下面几条写的）；登录、扫码、生成令牌要在它的网页上手动做。
 - 镜像 `cloudnas/clouddrive2:latest`（2026-11-09 跑起来是 v1.1.3）：只挂 `-v …:/Config` 不够，还要 `-e CLOUDDRIVE_HOME=/Config`，不然登录状态 / 云盘授权 / API 令牌都留在容器层里，`docker rm` 就没了（这次的 lab 就是这样，收尾也就不用撤销令牌）。gRPC 是 19798 上的明文 h2c，浏览器登录页也在这个端口。
 - API 令牌按权限勾：「读」才能列目录 / forceRefresh；复制引擎要「复制」+「查看传输任务」，少了后者 `GetCopyTasks` 回 `PERMISSION_DENIED 7（get transfer tasks permission required）`，队列会改按目标目录核对；`GetAllCloudApis` 又是另一项权限，没勾就读不到事件监听状态。
 - CD2 对 115 开放平台自己会跟外部改动（撤销 11 秒后不刷新也列到了原名，多半是它的云盘事件监听），我们的 forceRefresh 对这种云盘多余但无害；对没有事件监听的云盘才有用，这次验不了。
