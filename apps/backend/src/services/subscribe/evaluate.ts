@@ -38,6 +38,8 @@ export interface WorkSpec {
   season: number;
   /** 认片用的写法（归一过，见 specTitles） */
   titles: ReadonlySet<string>;
+  /** 片名原来的写法（中文名、原名）。归一过的写法没有空格和大小写（duneparttwo），说理由时换回这里的 */
+  names?: readonly string[];
   /** 认片用的年份 */
   years: readonly string[];
 }
@@ -214,7 +216,7 @@ interface Video {
   /** 上级目录名，近的在前 */
   dirs: string[];
   identity: Identity;
-  /** 对上的那种写法（给人看） */
+  /** 对上的那种写法（归一过；给人看之前过一遍 nameOf） */
   matched: string;
   /** 文件名 / 目录名里写的年份 */
   year: string | null;
@@ -534,17 +536,18 @@ function buildGroup(
 
 function evidenceOf(videos: Video[], spec: WorkSpec, strong: boolean, yearOk: (v: Video) => boolean, hintSeason: number | null): string {
   const tv = spec.mediaType === "tv";
+  const nameOf = (v: Video) => spec.names?.find((n) => normalizeTitle(n) === v.matched) ?? v.matched;
   const head = videos[0];
   const seasonText = (v: Video) => (v.season !== null ? `，第 ${v.season} 季` : hintSeason !== null ? `，标题写着第 ${hintSeason} 季` : "，没写是第几季");
   if (videos.every((v) => v.identity === "id")) return `文件名里写着 tmdbid=${spec.tmdbId}${tv ? seasonText(head) : ""}`;
   if (strong) {
     const v = videos.find((x) => x.identity === "title") ?? head;
-    const year = v.year ?? "标题里的年份";
-    return `片名「${v.matched}」和年份 ${year} 都对得上${tv ? seasonText(v) : ""}`;
+    const year = v.year ? `年份 ${v.year} ` : "标题里的年份";
+    return `片名「${nameOf(v)}」和${year}都对得上${tv ? seasonText(v) : ""}`;
   }
   const weak = videos.find((v) => v.identity === "hint");
-  if (weak) return `文件名里没写片名，只有分享 / 帖子标题对得上「${weak.matched}」`;
+  if (weak) return `文件名里没写片名，只有分享 / 帖子标题对得上「${nameOf(weak)}」`;
   const noYear = videos.find((v) => v.identity === "title" && !yearOk(v));
-  if (noYear) return `片名「${noYear.matched}」对得上，但没有年份可对`;
+  if (noYear) return `片名「${nameOf(noYear)}」对得上，但没有年份可对`;
   return `片名对得上${tv ? `，但文件里没写是第几季（订的是第 ${spec.season} 季）` : ""}`;
 }

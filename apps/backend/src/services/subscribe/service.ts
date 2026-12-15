@@ -535,7 +535,14 @@ function prefsOf(settings: AppSettings): EvalPrefs {
   };
 }
 
-const specOf = (s: Subscription): WorkSpec => ({ mediaType: s.mediaType, tmdbId: s.tmdbId, season: s.season, titles: new Set(s.titles), years: s.years });
+const specOf = (s: Subscription): WorkSpec => ({
+  mediaType: s.mediaType,
+  tmdbId: s.tmdbId,
+  season: s.season,
+  titles: new Set(s.titles),
+  names: [s.title, s.originalTitle],
+  years: s.years,
+});
 
 /** 不再打开的分享码：看过的（会长的分享上会变的结论过一阵作废）、等人点头的、被追更用过的、入库用过的 */
 function seenCodes(s: Subscription, frozen: boolean, now: number): Set<string> {

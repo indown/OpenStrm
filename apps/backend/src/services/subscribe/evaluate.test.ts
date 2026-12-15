@@ -90,6 +90,17 @@ test("tmdbid 对上的不看年份；写着别的 tmdbid 的不是这一部", ()
   rejected(run(DUNE2, [f("沙丘2(tmdbid=438631).mkv")]), "unrelated");
 });
 
+test("理由是给人看的：外文片名写回原来的样子，年份从标题来的就说标题", () => {
+  const names = ["沙丘2", "Dune: Part Two"];
+  assert.match(ok(run({ ...DUNE2, names }, [f("Dune.Part.Two.2024.2160p.mkv")])).evidence, /^片名「Dune: Part Two」和年份 2024 都对得上$/);
+  assert.match(ok(run({ ...DUNE2, names }, [f("沙丘2.2024.2160p.mkv")])).evidence, /^片名「沙丘2」和年份 2024 都对得上$/);
+  assert.match(ok(run({ ...DUNE2, names }, [f("Dune.Part.Two.2160p.mkv")])).evidence, /^片名「Dune: Part Two」对得上，但没有年份可对$/);
+  // 文件里没写年份、帖子标题里写了：2026-12-15 真机上看到的是「和年份 标题里的年份 都对得上」
+  assert.match(ok(run({ ...DUNE2, names }, [f("沙丘2.2160p.mkv")], { postTitle: "沙丘2 (2024) 4K" })).evidence, /^片名「沙丘2」和标题里的年份都对得上$/);
+  // 对上的是别名：没有原来的写法可换，照比对用的说
+  assert.match(ok(run({ ...DUNE2, names }, [f("沙丘：第二部.2024.2160p.mkv")])).evidence, /^片名「沙丘第二部」和年份 2024 都对得上$/);
+});
+
 test("没有年份可对的是弱证据；片名只在分享 / 帖子标题里的也是弱证据", () => {
   const g = ok(run(DUNE2, [f("沙丘2.WEB-DL.2160p.mkv")]));
   assert.equal(g.strong, false);
