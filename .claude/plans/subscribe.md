@@ -427,3 +427,13 @@ TMDB 新加 `getAirInfo`：电影 `release_dates`（按地区、按类型：院�
 
 测试：工具 16 条（`routes/mcp/mcp-subscribe.itest.ts`）；订阅服务加 6 条、挑帖子和认片各加 1 条、追更加 1 条、元数据同步加 1 条改 1 条，前端加 1 条。全量后端 2102 条、前端 68 条通过。
 
+## 发布（2026-12-15，v2.30.0-rc.5）
+
+- 发布提交 `bf29907`（`chore(release): v2.30.0-rc.5`，只改三个 package.json 的版本号），tag `v2.30.0-rc.5`（注释同名），18:44 UTC `git push origin v2 v2.30.0-rc.5`；main 没动（仍是 v2.29.0 的 `192bf7a`）。
+- 带的提交：`d98a64d` fix(subscribe)、`1891238` fix(follow)、`3ff2906` fix(sync)、`e625508` feat(agent)（订阅的六个工具）、`194c2e3` fix(subscribe)（候选理由的文案），另有 lab 脚本 `68151ab` / `83336a3` / `7355885` 和几个 `docs(plans)`。
+- 没有新迁移、没有新设置。多一个运行状态键 `subscribe.inflight`（正在转存的剧集）。
+- 发前：`pnpm typecheck && pnpm lint && pnpm test`（后端 2102、前端 68）、`pnpm build`；中等强度评审 12 条全修。推送前把这 11 个提交和本地库里的凭据比过，没有撞上的。
+- 18:56 UTC 前 Release 四个作业和 CI@v2 都绿。Docker Hub `v2.30.0-rc.5` = `37481a8f073e`（amd64 + arm64），`latest` 没动（`1737ea0eae86`，v2.29.0）；GitHub Release 是预发布。
+- 升级说明比 rc.4 多：智能体能管订阅了（ChatGPT 缓存工具列表，要手动刷新；「追更」工具集改叫「追更和订阅」，以前建的令牌不用重新勾）；片名带年份样数字的订得到了；剧集转存到一半重启不再漏集；暂停、删掉、换任务当场算数；等确认的不再被挤掉；停容器不再等订阅和追更全找完；元数据上传等整理时重启了会补跑。
+- 还没验：真的 AI 客户端（Claude、ChatGPT）说一句话订一部；自动模式真入一部刚上线的片；安卓端 cookie 上传元数据。
+
