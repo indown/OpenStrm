@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchKey, matchTextOf, titleTags } from "./tags.js";
+import { matchKey, matchTextOf, titleSeasons, titleTags } from "./tags.js";
 
 const cases: Array<[string, string[]]> = [
   // 电影
@@ -107,6 +107,17 @@ test("集数、季的边角：第1080集不是 1080p，「S01-4K」不是第 1-4
   assert.deepEqual(titleTags("权力的游戏 全5季"), ["第 1-5 季"]);
   assert.deepEqual(titleTags("速度与激情系列第十部"), []);
   assert.deepEqual(titleTags("1.5  GB"), ["1.5G"]);
+});
+
+test("标题里写到的每一处季：并列的几季都认（标签照旧只留第一个），范围、全N季照旧，「S01-4K」不是范围", () => {
+  assert.deepEqual(titleSeasons("末日地堡 (2023) 第一季+第三季 4K 内封简繁"), [[1, 1], [3, 3]]);
+  assert.deepEqual(titleTags("末日地堡 (2023) 第一季+第三季 4K 内封简繁"), ["4K", "中字", "第 1 季"]);
+  assert.deepEqual(titleSeasons("末日地堡 S01+S03"), [[1, 1], [3, 3]]);
+  assert.ok(titleSeasons("权力的游戏 S01-S08 合集").some(([a, b]) => a === 1 && b === 8));
+  assert.deepEqual(titleSeasons("权力的游戏 全5季"), [[1, 5]]);
+  assert.deepEqual(titleSeasons("繁花.S01-4K"), [[1, 1]]);
+  assert.deepEqual(titleSeasons("海贼王 第1080集"), []);
+  assert.deepEqual(titleSeasons("沙丘2 4K"), []);
 });
 
 /** 一个词对不对得上一条结果：屏蔽词、智能体的 include / exclude 都是这么对的 */

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ResourceHit } from "@openstrm/shared";
 import { titleTags } from "../pansou/tags.js";
-import { describeSkipped, hasExcludedWord, pickCandidates, seasonRangeOf, yearsInText, yearsMismatch, type PickInput } from "./pick.js";
+import { describeSkipped, hasExcludedWord, onlySeasonOf, pickCandidates, seasonListed, yearsInText, yearsMismatch, type PickInput } from "./pick.js";
 
 const hit = (code: string, title: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
   key: `115:${code}`,
@@ -52,10 +52,31 @@ test("标题里的年份：体积、分辨率、帧率的数字不算", () => {
   assert.equal(yearsMismatch(["2010"], ["2015"], true), true);
 });
 
-test("季的标签：单季和范围", () => {
-  assert.deepEqual(seasonRangeOf(titleTags("庆余年 第二季 4K")), [2, 2]);
-  assert.deepEqual(seasonRangeOf(titleTags("权力的游戏 S01-S08 合集")), [1, 8]);
-  assert.equal(seasonRangeOf(titleTags("庆余年 4K")), null);
+test("标题说的季：单季、范围、几季并列都认；只说了一季才回那一季", () => {
+  assert.equal(seasonListed("庆余年 第二季 4K", 2), true);
+  assert.equal(seasonListed("庆余年 第二季 4K", 1), false);
+  assert.equal(seasonListed("权力的游戏 S01-S08 合集", 5), true);
+  assert.equal(seasonListed("权力的游戏 S01-S08 合集", 9), false);
+  assert.equal(seasonListed("末日地堡 第一季+第三季", 3), true);
+  assert.equal(seasonListed("末日地堡 第一季+第三季", 2), false);
+  assert.equal(seasonListed("庆余年 4K", 3), true, "没写季的算有");
+  assert.equal(onlySeasonOf("庆余年 第二季 4K"), 2);
+  assert.equal(onlySeasonOf("庆余年.S02E05.2160p"), 2);
+  assert.equal(onlySeasonOf("末日地堡 第三季 S03"), 3, "同一季写两遍还是一季");
+  assert.equal(onlySeasonOf("权力的游戏 S01-S08 合集"), null);
+  assert.equal(onlySeasonOf("末日地堡 第一季+第三季"), null);
+  assert.equal(onlySeasonOf("庆余年 4K"), null);
+});
+
+test("标题写了几季的（「第一季+第三季」）：订其中哪一季都留着，订别的季才不看", () => {
+  // 真机遇到的帖子：标签只留得下第一个季（「第 1 季」），订第 3 季的曾被当成别的季筛掉
+  const hits = [hit("swsgklr3z1r", "末日地堡 (2023) 第一季+第三季 4K 内封简繁")];
+  assert.deepEqual(codes({ hits, years: ["2023"], season: 3 }), ["swsgklr3z1r"]);
+  assert.deepEqual(codes({ hits, years: ["2023"], season: 1 }), ["swsgklr3z1r"]);
+  const other = pickCandidates(base({ hits, years: ["2023"], season: 2 }));
+  assert.deepEqual(other.candidates, []);
+  assert.equal(other.skipped["other-season"], 1);
+  assert.deepEqual(codes({ hits: [hit("swaaaaa3zrk", "末日地堡 S01+S03 4K")], years: ["2023"], season: 3 }), ["swaaaaa3zrk"]);
 });
 
 test("不要的词：中文按子串、英文按整段（TC 不会藏掉 The Witcher）", () => {

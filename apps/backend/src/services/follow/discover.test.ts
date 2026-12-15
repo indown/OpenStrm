@@ -67,6 +67,13 @@ test("标题自己说明没有新集的不看：写了集数、不超过见过�
   assert.ok(codes({ hits, limit: 10, topSeason: null }).includes("sws1e033zrk"));
 });
 
+test("标题写了几季的（「第一季+第三季」）按最大的那一季算：比见过的季新就留着", () => {
+  // 标签只留得下第一个季（「第 1 季」），光看标签会当成旧季、集数又没超过而不看
+  const hits = [hit("swmulti33zrk", { title: "凡人修仙传 第一季+第三季 更新至 3 集", tags: ["第 1 季", "更新至 3 集"] })];
+  assert.deepEqual(codes({ hits, topSeason: 2 }), ["swmulti33zrk"]);
+  assert.deepEqual(codes({ hits, topSeason: 3 }), [], "最大的季也见过了、集数没超过：不看");
+});
+
 test("带出去的是链接、提取码、帖子标题、时间、频道", () => {
   const [c] = pickCandidates(base({ hits: [hit("swaaaaa3zrk", { publishedAt: "2026-11-20T00:00:00Z", title: "凡人修仙传 更新至 125 集" })] }));
   assert.deepEqual(c, { code: "swaaaaa3zrk", password: "8023", url: "https://115.com/s/swaaaaa3zrk?password=8023", title: "凡人修仙传 更新至 125 集", publishedAt: "2026-11-20T00:00:00Z", source: "chan" });

@@ -20,8 +20,8 @@ import { isVideoName } from "../library/search-text.js";
 import { isArtDirName, isExtrasDirName, normalizeTitle, parseMediaName, seasonDirNumber, titleCandidates, trailingNumber, type ParsedName } from "../organize/parse-name.js";
 import { episodeLabel, strictEpisode, type Episode } from "../follow/relink.js";
 import { baseName, parentOf, type ListedEntry } from "../follow/diff.js";
-import { titleTags } from "../pansou/tags.js";
-import { hasExcludedWord, seasonRangeOf, yearsInText, yearsMismatch } from "./pick.js";
+import { titleSeasons, titleTags } from "../pansou/tags.js";
+import { hasExcludedWord, onlySeasonOf, yearsInText, yearsMismatch } from "./pick.js";
 
 const MB = 1024 ** 2;
 
@@ -294,8 +294,8 @@ export function evaluateShare(input: EvalInput): EvalOutcome {
     return t.length >= (ascii ? 4 : 2) && hintNorm.includes(t);
   });
   const hintYears = yearsInText(hintText);
-  const hintSeasonRange = seasonRangeOf(titleTags(input.shareTitle)) ?? seasonRangeOf(titleTags(input.postTitle));
-  const hintSeason = hintSeasonRange && hintSeasonRange[0] === hintSeasonRange[1] ? hintSeasonRange[0] : null;
+  // 分享名写了季看分享名，没写看帖子标题；只说了一季才拿来补文件里没写的季，「第一季+第三季」说不准是哪一季
+  const hintSeason = onlySeasonOf(titleSeasons(input.shareTitle).length > 0 ? input.shareTitle : input.postTitle);
   const hintTags = tagsFromTitles(hintText);
   const maxBytes = tv ? prefs.maxEpisodeBytes : prefs.maxMovieBytes;
   // 订剧集的第 2 季以后：比开播晚的年份都算对得上（见 yearsMismatch）

@@ -6,7 +6,7 @@
  * 帖子标题是第三方写的：这里只拿它排除，证据强弱另外看文件名（evaluate.ts）
  */
 import type { ResourceHit } from "@openstrm/shared";
-import { matchKey, matchTextOf } from "../pansou/tags.js";
+import { matchKey, matchTextOf, titleSeasons } from "../pansou/tags.js";
 import { localDayStart } from "./schedule.js";
 
 const DAY = 24 * 3600_000;
@@ -74,13 +74,21 @@ export function yearsMismatch(found: readonly string[], years: readonly string[]
   return !found.some((f) => want.some((y) => Math.abs(Number(f) - y) <= 1));
 }
 
-/** 标签里写的季：「第 2 季」是 [2, 2]，「第 1-3 季」是 [1, 3]；没写是 null */
-export function seasonRangeOf(tags: readonly string[]): [number, number] | null {
-  for (const t of tags) {
-    const m = /^第 (\d+)(?:-(\d+))? 季$/.exec(t);
-    if (m) return [Number(m[1]), Number(m[2] ?? m[1])];
-  }
-  return null;
+/**
+ * 标题说的季里有没有第 season 季：没写季的算有，「第 1-3 季」「第一季+第三季」里的哪一季都算有。
+ * 按标题原文认：标签只留第一个季，「第一季+第三季」的标签只有「第 1 季」
+ */
+export function seasonListed(title: string, season: number): boolean {
+  const ranges = titleSeasons(title);
+  return ranges.length === 0 || ranges.some(([from, to]) => season >= from && season <= to);
+}
+
+/** 标题只说了一季时的那一季；没写、写的是范围（第 1-3 季）、写了几季（第一季+第三季）都回 null */
+export function onlySeasonOf(title: string): number | null {
+  const ranges = titleSeasons(title);
+  if (ranges.length === 0) return null;
+  const [season] = ranges[0];
+  return ranges.every(([from, to]) => from === season && to === season) ? season : null;
 }
 
 /** 文本里带不要的词（和资源搜索屏蔽词一个口径：中文按子串、ASCII 按整段） */
@@ -115,10 +123,7 @@ export function pickCandidates(input: PickInput): PickOutcome {
     if (tags.includes("枪版")) return skip("cam");
     if (hasExcludedWord(hit.title, input.excludeWords, tags)) return skip("excluded");
     if (yearsMismatch(yearsInText(hit.title), input.years, input.season > 1)) return skip("other-year");
-    if (input.season > 0) {
-      const range = seasonRangeOf(tags);
-      if (range && (input.season < range[0] || input.season > range[1])) return skip("other-season");
-    }
+    if (input.season > 0 && !seasonListed(hit.title, input.season)) return skip("other-season");
     if (cutoff !== null && hit.publishedAt) {
       const at = Date.parse(hit.publishedAt);
       if (Number.isFinite(at) && at < cutoff - EARLY_GRACE_MS) return skip("early");

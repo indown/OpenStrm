@@ -58,27 +58,53 @@ const AUDIO_SUBS: Rule[] = [
 
 const CJK_NUM = "[0-9]{1,2}|[一二两三四五六七八九十]+";
 
-/** 季：第 2 季、第 1-3 季（S01-S03、1-8季、第一至三季、全5季）。S00 是特别篇，不算 */
+/** 季的范围：S01-S03、1-8季、第一至三季。S01-S03 后一个数字后面不能跟字母（「S01-4K」不是第 1-4 季） */
+const SEASON_RANGE =
+  `(?<![a-z])s(\\d{1,2})\\s*[-~]\\s*s?(\\d{1,2})(?![0-9a-z])` + `|(?:第\\s*|(?<![0-9]))(${CJK_NUM})\\s*[-~至到]\\s*(${CJK_NUM})\\s*季`;
+/** 全5季 */
+const SEASON_ALL = `全\\s*(${CJK_NUM})\\s*季`;
+/** 单季：S02、S02E05、第二季、Season 2 */
+const SEASON_ONE = `(?<![a-z])s(\\d{1,2})(?:e\\d{1,4})?(?![0-9])|第\\s*(${CJK_NUM})\\s*季|season\\s*(\\d{1,2})`;
+
+/** 季：第 2 季、第 1-3 季（S01-S03、1-8季、第一至三季、全5季）。S00 是特别篇，不算。标签只留一个季，标题里写了几处的看 titleSeasons */
 function seasonTag(t: string): string | null {
-  const range = new RegExp(
-    // S01-S03：后一个数字后面不能跟字母（「S01-4K」不是第 1-4 季）
-    `(?<![a-z])s(\\d{1,2})\\s*[-~]\\s*s?(\\d{1,2})(?![0-9a-z])` +
-      `|(?:第\\s*|(?<![0-9]))(${CJK_NUM})\\s*[-~至到]\\s*(${CJK_NUM})\\s*季`,
-    "i",
-  ).exec(t);
+  const range = new RegExp(SEASON_RANGE, "i").exec(t);
   if (range) {
     const a = parseCjkNumber(range[1] ?? range[3]);
     const b = parseCjkNumber(range[2] ?? range[4]);
     if (a && b && b > a) return `第 ${a}-${b} 季`;
   }
-  const all = new RegExp(`全\\s*(${CJK_NUM})\\s*季`).exec(t);
+  const all = new RegExp(SEASON_ALL).exec(t);
   const total = all ? parseCjkNumber(all[1]) : null;
   if (total && total > 1) return `第 1-${total} 季`;
-  for (const m of t.matchAll(new RegExp(`(?<![a-z])s(\\d{1,2})(?:e\\d{1,4})?(?![0-9])|第\\s*(${CJK_NUM})\\s*季|season\\s*(\\d{1,2})`, "gi"))) {
+  for (const m of t.matchAll(new RegExp(SEASON_ONE, "gi"))) {
     const n = parseCjkNumber(m[1] ?? m[2] ?? m[3]);
     if (n && n > 0) return `第 ${n} 季`;
   }
   return total === 1 ? "第 1 季" : null;
+}
+
+/**
+ * 标题里写到的每一处季，一处一段 [从, 到]：「第一季+第三季」是 [1, 1] 和 [3, 3]，「S01-S03」「全3季」里有 [1, 3]；没写是空。
+ * 和标签一个认法，只是不止认第一个——要问「标题说的季里有没有第 N 季」的用这个，别用只留一个季的标签
+ */
+export function titleSeasons(title: string): Array<[number, number]> {
+  const t = title.normalize("NFKC");
+  const out: Array<[number, number]> = [];
+  for (const m of t.matchAll(new RegExp(SEASON_RANGE, "gi"))) {
+    const a = parseCjkNumber(m[1] ?? m[3]);
+    const b = parseCjkNumber(m[2] ?? m[4]);
+    if (a && b && b > a) out.push([a, b]);
+  }
+  for (const m of t.matchAll(new RegExp(SEASON_ALL, "g"))) {
+    const total = parseCjkNumber(m[1]);
+    if (total && total > 0) out.push([1, total]);
+  }
+  for (const m of t.matchAll(new RegExp(SEASON_ONE, "gi"))) {
+    const n = parseCjkNumber(m[1] ?? m[2] ?? m[3]);
+    if (n && n > 0) out.push([n, n]);
+  }
+  return out;
 }
 
 /**

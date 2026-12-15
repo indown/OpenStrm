@@ -6,6 +6,7 @@
  * 每轮只看前几条，剩下的下一轮再说——打开一个分享至少一次请求，分享接口打得太密会被封 IP。
  */
 import type { ResourceHit } from "@openstrm/shared";
+import { titleSeasons } from "../pansou/tags.js";
 
 export interface Candidate {
   code: string;
@@ -52,6 +53,12 @@ function taggedSeason(tags: readonly string[]): number | null {
   return null;
 }
 
+/** 帖子说到的最大那一季：标签只留第一个季（「第一季+第三季」只标「第 1 季」），标题原文也看 */
+function topSeasonOf(hit: ResourceHit): number | null {
+  const top = Math.max(taggedSeason(hit.tags ?? []) ?? 0, ...titleSeasons(hit.title).map(([, to]) => to));
+  return top > 0 ? top : null;
+}
+
 /**
  * 标题自己就说明了没有新集：写了集数、不超过见过的最大集数，而且不是更后面的季。
  * 没写集数的、写了更后面的季的都说不准，留着去看
@@ -61,7 +68,7 @@ function staleByTitle(hit: ResourceHit, topSeason: number | null, maxEpisode: nu
   const tags = hit.tags ?? [];
   const episode = taggedEpisode(tags);
   if (episode === null || episode > maxEpisode) return false;
-  const season = taggedSeason(tags);
+  const season = topSeasonOf(hit);
   return season === null || (topSeason !== null && season <= topSeason);
 }
 

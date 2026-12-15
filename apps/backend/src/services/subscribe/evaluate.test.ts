@@ -191,6 +191,10 @@ test("剧集：季对不上的不要；订第 2 季、文件没写季的是弱�
   assert.match(weak.evidence, /没写是第几季/);
   // 帖子标题说是第一季、文件里没写：不是这一季
   rejected(run(JOY2, [f("庆余年 EP01.mkv")], { postTitle: "庆余年 第一季" }), "other-season");
+  // 标题写了几季（「第一季+第二季」）、文件里没写：说不准是哪一季，不按第一个季拒，留着问
+  const multi = ok(run(JOY2, [f("庆余年 (2024) EP01.mkv"), f("庆余年 (2024) EP02.mkv")], { postTitle: "庆余年 第一季+第二季 4K" }));
+  assert.equal(multi.strong, false);
+  assert.match(multi.evidence, /没写是第几季/);
 });
 
 test("合集分享里只挑这一部；附属文件跟着视频走，广告文件、目录级的图不带", () => {
