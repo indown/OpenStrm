@@ -116,7 +116,7 @@ CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:
 - 改了行为就要有对应层的用例；修 bug 先写能复现的用例（修前失败、修后通过），方案文件里记下用例名。
 - 后端全量约 1600 条、4 分多钟，`--test-concurrency=1`。**跑的时候别改 `apps/backend/src` 和 `packages/shared`**：每个测试文件是独立进程，轮到它才读磁盘上的源码，读到改一半的会整批导入失败，那一轮结果作废。
 - 计时类用例的间隔和断言要留余量，CI 的机器比本机慢。
-- 前端单测是 `src/lib/**/*.test.ts`。界面改动还要做浏览器冒烟：用全新的临时库起一个后端、`next dev` 指过去，把改到的页面在浅色 / 深色、宽屏 / 窄屏下各走一遍。
+- 前端单测是 `src/lib/**/*.test.ts`。界面改动还要做浏览器冒烟：`scripts/lab.mjs` 的 `db --empty`、`up --fake`、`web` 起一套假网盘的环境，把改到的页面在浅色 / 深色、宽屏 / 窄屏下各走一遍（`shot` 截图，多步的用 `scripts/lab/browser.mjs`）。
 
 ## 6. 方案文件
 
@@ -149,7 +149,7 @@ CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:
 | `services/drive/` 及各 Provider、115 / 夸克 / OpenList 客户端 | 必须 |
 | 分享转存、追更、网盘监控、复制队列 | 必须 |
 | 整理的预览 / 执行 / 撤销、命名模板 | 必须，而且执行和撤销成对验 |
-| Emby 代理、302、播放路由规则 | 必须，对着真 Emby（`scripts/emby-lab.sh`）加真网盘 |
+| Emby 代理、302、播放路由规则 | 必须，对着真 Emby（`scripts/lab.mjs emby up`）加真网盘 |
 | 数据库迁移 | 必须，用带生产数据形状的库拷贝跑一次升级 |
 | Telegram 通知链路、智能体工具 | 必须 |
 | 纯界面、纯函数、文案、不改行为的重构 | 冷测试即可：单测 + 浏览器冒烟 |
@@ -158,15 +158,30 @@ CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:
 
 ### 8.2 环境隔离：lab 库
 
-真机不等于生产。永远用一份隔离出来的库和目录，哪怕只是看一眼。
+真机不等于生产。永远用一份隔离出来的库和目录，哪怕只是看一眼。环境一律用 `scripts/lab.mjs` 起，`scripts/lab.mjs help` 有全部用法：
 
-1. **拷库**：只读方式把 `config/openstrm.db` 备份到 lab 目录：`sqlite3 "file:config/openstrm.db?mode=ro&immutable=1" ".backup <lab>/config/openstrm.db"`。`-wal` / `-shm` 不要跟着拷。要验「空库第一次用」就直接用新目录，不拷。
-2. **另开端口**：`CONFIG_DIR=<lab>/config DATA_DIR=<lab>/data BACKEND_PORT=4100 BACKEND_HOST=127.0.0.1 pnpm --filter @openstrm/backend dev`；前端 `BACKEND_URL=http://127.0.0.1:4100 next dev -p 3223`。别和自己常跑的 3000 / 4000 / 8096 撞。
-3. **拆掉和外界的连线**：拷贝里把管理口令换成临时随机的；关掉 Telegram、网盘监控、Emby 回填、HDHive、TMDB、所有任务的 cron；删掉生产任务和追更订阅。只建名字带 `lab` 的任务，网盘目录用专用目录（例如 `/lab20261022`），strm 输出到 lab 的 `data/`。
-4. **凭据**：账号 cookie 随拷贝进 lab 库没问题；别人给的 TMDB 令牌、Emby key 只放 lab 库，验完连库一起删。写探测脚本时错误只打 `name / code / message`，别把整个请求对象打出来，请求头里有 cookie。
-5. **样本**：用固定的测试分享（方案文件里记分享码和提取码），能挑小文件就挑小的。
-6. **磁盘**：复制大文件前先 `df -h` 看余量；Docker 里删掉的文件要容器退了才释放空间。实验结束 `docker rm -f` 容器，别只 stop。
-7. **外部服务的实验环境**：Emby 用 `scripts/emby-lab.sh up|main|down`（`EMBY_PORT` 别用自己常跑的 8096）；OpenList 容器 v4.1 之后要 `-e PUID=0 -e PGID=0` 且 bind 进去的数据目录 `chmod 777`，不然起来就退出。更多坑见 `.claude/plans/drive-notes.md`。
+```bash
+export LAB_DIR=/tmp/openstrm-lab   # 放哪都行。里面会有网盘 cookie，用完 rm
+scripts/lab.mjs db                 # 只读拷 config/openstrm.db，升到最新迁移，清成「全新安装 + 账号」，建两个 lab 任务
+scripts/lab.mjs up                 # 后端，127.0.0.1:4100；改了代码 down 再 up
+scripts/lab.mjs web                # next dev，127.0.0.1:3223
+scripts/lab.mjs pansou up          # 资源搜索，起好自动接到 lab 后端；openlist 同理，cd2、emby 只起容器
+scripts/lab.mjs api GET /api/task  # 带登录调接口
+scripts/lab.mjs log                # 后端日志里的告警和报错
+scripts/lab.mjs down               # 全停；rm 连目录一起删
+```
+
+只看界面、不碰真网盘：`db --empty`，再 `up --fake`。网盘、TMDB、资源搜索都是假的，外网不通。
+
+脚本替不了的：
+
+1. **别把生产接回来**。隔离库按「留什么」清：只留账号和读写网盘要的几项设置，其余表和设置一律回到全新安装的样子，以后新加的也一样。要多留的用 `--keep` 点名。Telegram、网盘监控、Emby、智能体、复制引擎没有「留」的选项，要验就在 lab 里另配一份。
+2. **网盘目录**：lab 任务指着 `/lab<月日>`，strm 输出到 lab 的 `data/`。`mkdir --yes` 在网盘上建目录，算改动真网盘，按 8.3 先问。
+3. **凭据**：账号 cookie 随拷贝进 lab 库没问题；别人给的 TMDB 令牌、Emby key 只放 lab 库，验完连库一起删。写探测脚本时错误只打 `name / code / message`，别把整个请求对象打出来，请求头里有 cookie。
+4. **样本**：用固定的测试分享（方案文件里记分享码和提取码），能挑小文件就挑小的。
+5. **磁盘**：复制大文件前先 `df -h` 看余量；Docker 里删掉的文件要容器退了才释放空间。
+
+更多坑见 `.claude/plans/drive-notes.md`，脚本的设计和验证记录在 `.claude/plans/lab-scripts.md`。
 
 ### 8.3 写操作要授权
 
