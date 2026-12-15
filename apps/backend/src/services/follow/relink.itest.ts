@@ -29,6 +29,7 @@ import {
   previewRelink,
   resolvePending,
   setFollowServiceDeps,
+  stopFollowWatcher,
   tickFollows,
   updateFollow,
 } from "./service.js";
@@ -91,6 +92,7 @@ const listCalls = () => drive.share!.log.filter((l) => l.startsWith("list"));
 let searched: string[] = [];
 let searchHits: ResourceHit[] = [];
 let searchError: Error | null = null;
+let onSearch: ((keyword: string, signal?: AbortSignal) => void | Promise<void>) | null = null;
 const hit = (code: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
   key: `115:${code}`,
   kind: "115",
@@ -114,8 +116,9 @@ before(() => {
     now: () => now,
     random: () => 0.5,
     gapMs: 0,
-    search: async (keyword) => {
+    search: async (keyword, signal) => {
       searched.push(keyword);
+      await onSearch?.(keyword, signal);
       if (searchError) throw searchError;
       return searchHits;
     },
@@ -129,6 +132,7 @@ beforeEach(async () => {
   searched = [];
   searchHits = [];
   searchError = null;
+  onSearch = null;
   now = T0;
   replaceTasks([task, quarkTask]);
   replaceAccounts([account, quark]);
@@ -1148,3 +1152,30 @@ test("找新链接（自动）：一轮里一条没转存成、一条成了，�
     assert.equal(r.follow.status, "error");
   }
 });
+
+test("几条一起到期：轮到之前被暂停的不再检查；停服务时正等搜索结果的马上放手，后面的不再往下走", async () => {
+  writeAppSetting("pansou", PANSOU);
+  const a = await subscribe({ intervalMinutes: 60, name: "凡人修仙传" });
+  const b = await subscribe({ shareCode: "another", watchCid: "0", watchPath: "", subPath: "牧神记", name: "牧神记", intervalMinutes: 60 });
+  now += 2 * HOUR;
+  onSearch = () => void updateFollow(b.id, { enabled: false });
+  await tickFollows();
+  assert.deepEqual(searched, ["凡人修仙传"], "第二条轮到之前暂停了");
+
+  updateFollow(b.id, { enabled: true });
+  // 恢复订阅会把真的后台循环也叫起来，它自己会跑一轮：停掉，只看手动调的这一轮
+  await stopFollowWatcher();
+  now += 2 * HOUR;
+  searched = [];
+  const ac = new AbortController();
+  onSearch = (_keyword, signal) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  const tick = tickFollows(ac.signal).then(() => "停了");
+  while (searched.length === 0) await new Promise((r) => setTimeout(r, 5));
+  ac.abort();
+  assert.equal(await Promise.race([tick, new Promise((r) => setTimeout(() => r("还挂着"), 1000))]), "停了");
+  assert.equal(searched.length, 1);
+  const first = [a, b].map((f) => getShareFollow(f.id)!).find((f) => f.name === searched[0])!;
+  assert.deepEqual([first.status, first.errorStreak, first.lastError], ["idle", 0, ""], "停服务不算出错");
+  assert.ok(first.nextCheckAt <= now, "重启后照样到期");
+});
+

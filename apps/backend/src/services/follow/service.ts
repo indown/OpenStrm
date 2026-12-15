@@ -102,10 +102,10 @@ interface Deps {
   /** 一轮里两条订阅之间的间隔；按片名找新链接时，看两条候选之间也隔这么久 */
   gapMs: number;
   /** 按片名搜资源（找新链接用）：回归一化过的结果；没配、对面出错都抛 */
-  search: (keyword: string) => Promise<ResourceHit[]>;
+  search: (keyword: string, signal?: AbortSignal) => Promise<ResourceHit[]>;
 }
 
-const realDeps: Deps = { notify, now: () => Date.now(), random: Math.random, gapMs: 2_000, search: async (keyword) => (await searchSettled(keyword)).items };
+const realDeps: Deps = { notify, now: () => Date.now(), random: Math.random, gapMs: 2_000, search: async (keyword, signal) => (await searchSettled(keyword, { signal })).items };
 
 let deps: Deps = { ...realDeps };
 
@@ -447,8 +447,8 @@ export interface CheckResult {
   copy?: CopyOutcome;
 }
 
-/** 检查一条。界面的「立即检查」和循环都走这里；同一条不会并发 */
-export async function checkFollow(id: string): Promise<CheckResult> {
+/** 检查一条。界面的「立即检查」和循环都走这里；同一条不会并发。signal 是停服务：放手、不算出错，重启后照样到期 */
+export async function checkFollow(id: string, signal?: AbortSignal): Promise<CheckResult> {
   const f = getShareFollow(id);
   if (!f) throw new HttpError(404, "追更订阅不存在");
   if (checking.has(id)) throw new HttpError(409, "正在检查中");
@@ -456,9 +456,12 @@ export async function checkFollow(id: string): Promise<CheckResult> {
   updateShareFollow(id, { status: "checking" });
   try {
     const sink: CheckSink = {};
-    const run = await runCheck(f, sink);
+    const run = await runCheck(f, sink, signal);
     const latest = getShareFollow(id) ?? f;
     return { follow: present(toSummary(latest)), run, ...(sink.copy ? { copy: sink.copy } : {}) };
+  } catch (err) {
+    if (signal?.aborted && getShareFollow(id)?.status === "checking") updateShareFollow(id, { status: f.status === "checking" ? "idle" : f.status });
+    throw err;
   } finally {
     checking.delete(id);
     inFlight.delete(id);
@@ -608,7 +611,7 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
  *   - 开了「找新链接」、又配了资源搜索的：按片名搜一次，挑几条没看过的去看（examineCandidates）；
  *   - 很久没有新增的照旧自动停下。
  */
-async function runFrozenCheck(f0: ShareFollow, target: Target, sink: CheckSink): Promise<ShareFollowRun | null> {
+async function runFrozenCheck(f0: ShareFollow, target: Target, sink: CheckSink, signal?: AbortSignal): Promise<ShareFollowRun | null> {
   let f = dropExpiredPending(await ensureSharer(f0, target), deps.now());
   let run: ShareFollowRun | null = null;
   /** 不算出错、但要人知道的事（拿不出片名）：写在 lastError 里，状态还是正常 */
@@ -623,11 +626,12 @@ async function runFrozenCheck(f0: ShareFollow, target: Target, sink: CheckSink):
     else {
       let hits: ResourceHit[];
       try {
-        hits = await deps.search(keyword);
+        hits = await deps.search(keyword, signal);
       } catch (err) {
+        signal?.throwIfAborted();
         return settleFailure(f, `按片名找新链接时资源搜索出错：${errMsg(err)}`, "error");
       }
-      const outcome = await examineCandidates(f, target, hits, sink);
+      const outcome = await examineCandidates(f, target, hits, sink, signal);
       f = getShareFollow(f.id) ?? f;
       // 连续失败从这一轮开始前的数往上加：前面的候选续的时候已经动过订阅上的计数
       if (outcome.failure) return settleFailure({ ...f, errorStreak: f0.errorStreak }, outcome.failure, "error");
@@ -713,7 +717,7 @@ interface ExamineOutcome {
  * 关键词、订阅名改了见 updateFollow）。一时没连上的不记，下一轮再来。
  * 先问的：等人点头的最多攒 PENDING_KEEP 条，补满就停——候选不挤、不丢，也就不会被重复找到、重复通知
  */
-async function examineCandidates(f0: ShareFollow, target: Target, hits: ResourceHit[], sink: CheckSink): Promise<ExamineOutcome> {
+async function examineCandidates(f0: ShareFollow, target: Target, hits: ResourceHit[], sink: CheckSink, signal?: AbortSignal): Promise<ExamineOutcome> {
   const { share, provider } = target;
   let f = f0;
   const seen = new Set([f.shareCode, ...f.links.map((l) => l.code), ...f.examined.map((x) => x.code), ...f.pending.map((x) => x.code)]);
@@ -733,7 +737,8 @@ async function examineCandidates(f0: ShareFollow, target: Target, hits: Resource
     const c = candidates[i];
     // 先问的：补满就停，剩下的下一轮再说
     if (f.find === "ask" && f0.pending.length + found.length >= DISCOVER.PENDING_KEEP) break;
-    if (i > 0 && deps.gapMs > 0) await sleep(deps.gapMs);
+    signal?.throwIfAborted();
+    if (i > 0 && deps.gapMs > 0) await sleep(deps.gapMs, undefined, { signal });
     const now = deps.now();
     // 别的来源的记下是谁发的：订阅的分享者后来换成这个人，结论作废（examinedForSharer）
     const verdict = (v: ShareFollowExamined["verdict"], ownerId?: string) =>
@@ -860,7 +865,7 @@ function mergeRuns(sum: ShareFollowRun | null, run: ShareFollowRun): ShareFollow
   };
 }
 
-async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun | null> {
+async function runCheck(f: ShareFollow, sink: CheckSink, signal?: AbortSignal): Promise<ShareFollowRun | null> {
   let target: Target;
   try {
     target = resolveTask(f.taskId);
@@ -869,7 +874,7 @@ async function runCheck(f: ShareFollow, sink: CheckSink): Promise<ShareFollowRun
   }
   const { task, provider, share } = target;
   // 分享建好后不再变（115）：重列同一个链接等不到新集。新集靠新链接续（人给的、按片名找到的）
-  if (share.frozen) return runFrozenCheck(f, target, sink);
+  if (share.frozen) return runFrozenCheck(f, target, sink, signal);
   const ref = refOf(f, provider);
 
   let listing: ScopeListing;
@@ -1336,19 +1341,22 @@ export async function stopFollowWatcher(): Promise<void> {
 
 /**
  * 跑一轮：到期的订阅顺序检查。导出为函数是为了测试能直接触发，不用等一分钟。
- * 单条失败不影响其余；正在被手动检查的跳过。
+ * 单条失败不影响其余；正在被手动检查的跳过。停服务时（signal）手上这条放手，后面的不再检查
  */
-export async function tickFollows(): Promise<void> {
-  const due = listDueShareFollows(deps.now());
+export async function tickFollows(signal?: AbortSignal): Promise<void> {
+  const due = listDueShareFollows(deps.now()).map((f) => f.id);
   for (let i = 0; i < due.length; i++) {
-    const f = due[i];
-    if (checking.has(f.id)) continue;
+    if (signal?.aborted) return;
+    // 轮到它的时候再看一眼：115 的要按片名搜，前面几条可能查了好几分钟，这期间被暂停、删掉的不查了
+    const f = getShareFollow(due[i]);
+    if (!f || !f.enabled || f.nextCheckAt > deps.now() || checking.has(f.id)) continue;
     try {
-      await checkFollow(f.id);
+      await checkFollow(f.id, signal);
     } catch (err) {
+      if (signal?.aborted) return;
       log.warn({ err, id: f.id }, "追更检查抛错");
     }
-    if (i < due.length - 1 && deps.gapMs > 0) await sleep(deps.gapMs);
+    if (i < due.length - 1 && deps.gapMs > 0) await sleep(deps.gapMs, undefined, { signal }).catch(() => {});
   }
   lastTickAt = deps.now();
 }
