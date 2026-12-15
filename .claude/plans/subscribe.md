@@ -288,7 +288,7 @@ TMDB 新加 `getAirInfo`：电影 `release_dates`（按地区、按类型：院�
 
 ## 发布（2026-12-15，v2.30.0-rc.4）
 
-- 发布提交 `a2b76d4`（`chore(release): v2.30.0-rc.4`，只改三个 package.json 的版本号），带的提交：`da4c1ec` fix(subscribe)（帖子标题写了几季）、`be6bcd1` docs(plans)。tag `v2.30.0-rc.4`（注释同名），14:48 UTC `git push origin v2 v2.30.0-rc.4`；main 没动（仍是 v2.29.0 的 `192bf7a`）。
+- 发布提交 `a2b76d4`（`chore(release): v2.30.0-rc.4`，只改三个 package.json 的版本号），带的提交：`da4c1ec` fix(subscribe)（帖子标题写了几季）、`be6bcd1` docs(plans)。tag `v2.30.0-rc.4`（注释同名），14:45 UTC `git push origin v2 v2.30.0-rc.4`；main 没动（仍是 v2.29.0 的 `192bf7a`）。
 - 没有新迁移（rc.3 带的 0033 照旧）、没有新设置。
 - 发前：`pnpm typecheck && pnpm lint && pnpm test`（后端 2065、前端 67）；修补单独做了中等强度评审，没有发现。
 - 14:59 UTC Release 四个作业（Typecheck, lint and tests / Build amd64 / Build arm64 / Merge manifest and release）和 CI@v2 都绿，这次各只触发一次。Docker Hub `v2.30.0-rc.4` = `41672b8836ad`（amd64 + arm64），`latest` 没动（`1737ea0eae86`，v2.29.0）；GitHub Release 是预发布。
