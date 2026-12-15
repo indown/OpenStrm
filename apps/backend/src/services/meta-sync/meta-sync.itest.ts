@@ -309,8 +309,8 @@ test("任务上有整理在跑 → 停下；整理结束后自动补跑一轮同
   submitMetaUploads({ task, executionId, uploads: [up("S2/a.nfo")] });
   await waitMetaUploads(TASK);
   const u = getTaskExecution(executionId)!.summary.meta?.upload;
-  assert.equal(u?.state, "stopped");
-  assert.match(String(u?.reason), /整理/);
+  assert.equal(u?.state, "interrupted");
+  assert.match(String(u?.reason), /整理结束后自动补跑/);
   assert.deepEqual(__test_pausedForOrganize(), [TASK]);
 
   await __test_checkOrganizeWaits();
@@ -325,6 +325,18 @@ test("任务上有整理在跑 → 停下；整理结束后自动补跑一轮同
   assert.deepEqual(__test_pausedForOrganize(), []);
   assert.equal(cloudAt("S2/a.nfo")[0]?.hash, sha1("a"), "补跑的那一轮传上去了");
   assert.equal(cloudAt("S2/b.nfo")[0]?.hash, sha1("b"));
+});
+
+test("等整理结束的这段时间里重启了：等着的名单只在内存里，靠执行记录认得出来、启动后照样补跑", async () => {
+  insertRun({ id: "meta-itest-run2", taskId: TASK, accountName: "m115", scopePath: "", scopePaths: [], mode: "review", trigger: "manual" });
+  submitMetaUploads({ task, executionId: execFor(), uploads: [up("S2/a.nfo")] });
+  await waitMetaUploads(TASK);
+  assert.deepEqual(__test_pausedForOrganize(), [TASK]);
+  await resetMetaUploads();
+  assert.deepEqual(__test_pausedForOrganize(), []);
+  updateRun("meta-itest-run2", { status: "failed" });
+  assert.deepEqual(resumeInterruptedMetaUploads(3_600_000), [TASK]);
+  await resetMetaUploads();
 });
 
 test("停机：正在传的传完、剩下的记成中断；启动时找出没传完的任务准备补跑", async () => {

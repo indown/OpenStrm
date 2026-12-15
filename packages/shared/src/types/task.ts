@@ -57,8 +57,9 @@ export interface MetaUploadSummary {
   /** 重查时发现不用传了（网盘上已经有同内容的、网盘那边变了交给下一轮） */
   skipped: number;
   /**
-   * running 还在传 / done 传完 / stopped 停下了（账号问题、整理进行中、任务改了档，原因在 reason）/
-   * handed-off 下一轮同步交来了新清单，剩下的归它 / interrupted 进程重启时还没传完（启动后会自动补跑一轮）
+   * running 还在传 / done 传完 / stopped 停下了（账号问题、任务改了档，原因在 reason）/
+   * handed-off 下一轮同步交来了新清单，剩下的归它 /
+   * interrupted 没传完、会自己补跑一轮的：进程重启（启动后补跑）、任务上有整理在进行（整理结束后补跑）
    */
   state: "running" | "done" | "stopped" | "handed-off" | "interrupted";
   reason?: string;

@@ -60,7 +60,8 @@ interface Job {
   interrupted?: boolean;
 }
 
-type Outcome = "ok" | { stop: string };
+/** resume：停下以后会自己补跑一轮（等整理结束）。执行记录记成「中断」，这段时间里重启了，启动时也认得出来要补跑 */
+type Outcome = "ok" | { stop: string; resume?: boolean };
 
 const jobs = new Map<string, Job>();
 const dirLocks = new Map<string, Promise<void>>();
@@ -179,7 +180,7 @@ async function run(job: Job): Promise<void> {
   }
   if (job.interrupted) closeRecord(job, "interrupted", "进程重启时还没传完，启动后会自动补跑一轮同步");
   else if (outcome === "ok") closeRecord(job, "done");
-  else closeRecord(job, "stopped", outcome.stop);
+  else closeRecord(job, outcome.resume ? "interrupted" : "stopped", outcome.stop);
 }
 
 interface DirCtx {
@@ -195,7 +196,7 @@ async function processDir(job: Job, dir: string, batch: MetaUpload[]): Promise<O
   if (organizeBusy(task.id)) {
     pauseForOrganize(task.id);
     job.queue = [];
-    return { stop: "任务上有整理在进行，等整理结束后自动补跑一轮同步" };
+    return { stop: "任务上有整理在进行，等整理结束后自动补跑一轮同步", resume: true };
   }
   const account = listAccounts().find((a) => a.name === task.account);
   if (!account) return { stop: `账号不存在：${task.account}` };
