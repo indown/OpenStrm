@@ -529,3 +529,14 @@ TMDB 新加 `getAirInfo`：电影 `release_dates`（按地区、按类型：院�
 6. 任务超过 15 个的，后面的选不了也没说。→ 分页。
 
 全量：`pnpm typecheck && pnpm lint`、凭据检查、后端 2146 条、前端 68 条测试都过。
+
+## 发布（2026-12-15，v2.30.0-rc.6）
+
+- 发布提交 `62d1678`（`chore(release): v2.30.0-rc.6`，只改三个 package.json 的版本号），tag `v2.30.0-rc.6`（注释同名），19:47 UTC `git push origin v2 v2.30.0-rc.6`；main 没动（仍是 v2.29.0 的 `192bf7a`）。
+- 带的提交：`9982f47` fix(subscribe)（改了上线时间重新算多久没找到）、`885f54b` chore(lab)（假的 Telegram）、`23fb34d` feat(telegram)（`/sub`）、`f4a30bc` docs(plans)，还有 rc.5 的发布记录 `9374ce4`。
+- 没有新迁移、没有新设置。
+- 发前：`pnpm typecheck && pnpm lint && pnpm test`（后端 2146、前端 68）、`pnpm build`；中等强度评审 6 条全修；拆出来的两个提交单独检出跑过类型检查和订阅的测试。推送前把要公开的内容和本地库里的凭据比过，没有撞上的。
+- 20:01 UTC 前 Release 四个作业和 CI@v2 都绿。Docker Hub `v2.30.0-rc.6` = `15739d6df1bb`（amd64 + arm64），`latest` 没动（`1737ea0eae86`，v2.29.0）；GitHub Release 是预发布。
+- 升级说明比 rc.5 多：Telegram 能订阅了（`/sub 片名`，要开「允许转存分享」；`/s` 的结果底下也有「订阅」）；没找到 / 停了 / 出错的通知能直接打开那条订阅；改了上线时间就重新算多久没找到。
+- 还没验：真的 Telegram 客户端上卡片和日历是什么样；真的 AI 客户端订一部；自动模式真入一部刚上线的片；安卓端 cookie 上传元数据。
+
