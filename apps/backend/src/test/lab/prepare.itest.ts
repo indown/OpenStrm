@@ -116,6 +116,7 @@ describe("隔离库：只留账号和读写网盘要的设置", () => {
       "app.strmExtensions",
       "app.telegram",
       "app.throttle",
+      "app.tmdb",
       "app.user-agent",
       "auth.mustChangePassword",
       "auth.password",
@@ -125,6 +126,8 @@ describe("隔离库：只留账号和读写网盘要的设置", () => {
     assert.equal(s["user-agent"], "prod-ua");
     assert.deepEqual(s.strmExtensions, [".mkv"]);
     assert.equal(s.throttle?.requestsPerSecond, 1);
+    assert.equal(s.tmdb?.apiKey, "prod-tmdb", "测试用的 TMDB 令牌和 115 cookie 一样跟着带过来");
+    assert.equal(count("tmdb_cache"), 0);
     assert.deepEqual(s.emby, {}, "默认值里那个指着本机 Emby 的地址也不要");
     assert.equal(s.telegram?.botToken, "");
     assert.equal(s.library?.patrol, false, "缺省是开的，得明着关");
@@ -149,7 +152,6 @@ describe("隔离库：只留账号和读写网盘要的设置", () => {
 
   it("--keep：点名的那组连缓存、运行状态一起留，没点名的照清", async () => {
     await prepareLab({ dir: "lab1215", keep: ["tmdb", "library"] });
-    assert.equal(readAppSettings().tmdb?.apiKey, "prod-tmdb");
     for (const t of [...KEEP_GROUPS.tmdb.tables, ...KEEP_GROUPS.library.tables]) assert.equal(count(t), 1, t);
     assert.ok(settingKeys().includes(KEY.librarySearchTextVersion));
     assert.equal(readAppSettings().library?.patrol, false, "留了收藏夹也不让它自己去巡检");

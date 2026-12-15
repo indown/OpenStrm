@@ -19,8 +19,8 @@ import { providerForTask } from "../../services/drive/registry.js";
 import { normalizePath, splitPath } from "../../services/drive/types.js";
 import { assertLab } from "./guard.js";
 
-/** 一直留着的设置：读写网盘要用，自己不会动 */
-const ALWAYS: Array<keyof AppSettings> = ["user-agent", "strmExtensions", "downloadExtensions", "throttle"];
+/** 一直留着的设置：读写网盘、认片要用，自己不会动，也碰不到生产 */
+const ALWAYS: Array<keyof AppSettings> = ["user-agent", "strmExtensions", "downloadExtensions", "throttle", "tmdb"];
 
 interface KeepGroup {
   settings?: Array<keyof AppSettings>;
@@ -34,7 +34,8 @@ interface KeepGroup {
  * 要验它们就在 lab 里另配一份
  */
 export const KEEP_GROUPS = {
-  tmdb: { settings: ["tmdb"], tables: ["tmdb_cache"] },
+  /** 只是缓存，令牌本来就留着。默认清掉：验整理、订阅时拿到的才是 TMDB 现在的样子 */
+  tmdb: { tables: ["tmdb_cache"] },
   organize: { settings: ["organize"], tables: ["organize_matches", "organize_skips"] },
   /** state 一起留：少了版本号，启动时会把整个收藏夹重算一遍 */
   library: { tables: ["media_library", "library_nodes", "library_shares", "library_units", "library_saves"], state: "library." },

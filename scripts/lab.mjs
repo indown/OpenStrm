@@ -11,24 +11,31 @@ import { parseArgs } from "node:util";
 import { BACKEND, call, login } from "./lab/api.mjs";
 import { openLab } from "./lab/browser.mjs";
 import { die, ensureLab, file, LAB, LabError, logTail, PORTS, portInUse, readMeta, readText, REPO, running, say, start, stop, waitHttp, writeMeta } from "./lab/core.mjs";
+import { saveKey } from "./lab/key.mjs";
 import { labContainers, service, stopServices } from "./lab/services.mjs";
 
 const HELP = `用法：scripts/lab.mjs <命令>
 lab 目录用 LAB_DIR 指定，默认 /tmp/openstrm-lab；所有端口只绑 127.0.0.1
 
 隔离库
-  db                    只读拷一份 config/openstrm.db，升到最新迁移，再清成「全新安装 + 账号」
+  db                    只读拷一份 config/openstrm.db，升到最新迁移，再清成「全新安装 + 账号、TMDB 令牌」
       --from <文件>       换一份库来拷（比如从服务器下载的备份）
       --empty            不拷，用全新的空库（配 up --fake）
       --account <名字>    lab 任务建在哪个账号上，默认第一个 115 账号
       --dir <目录>        lab 任务用的网盘目录，默认 lab<月日>
-      --keep <几样>       多留：tmdb,organize,library,pansou,hdhive
+      --keep <几样>       多留：tmdb（缓存）,organize,library,pansou,hdhive
       --force            已经有隔离库时重建
   mkdir                 看 lab 任务的目录在网盘上有没有
       --yes              缺的建出来。会改动真网盘，先问账号主人
+  key tmdb | key 115    把剪贴板里的测试凭据记进 config/openstrm.db，以后 db 拷库就带上。凭据的主人自己跑：
+                        不打印内容，先在线核对，写之前整库备份。tmdb 要 API 读访问令牌（eyJ 开头那串），
+                        115 要 App 端抓包的整行 Cookie
+      --account <名字>    有几个 115 账号时说是哪个
+      --to <文件>         记进另一份库
+      -                  不读剪贴板，从标准输入读
 
 进程
-  up                    起后端，http://127.0.0.1:${PORTS.backend}。不跟着代码重启，改了代码 down 再 up
+  up                    起后端，http://127.0.0.1:${PORTS.backend}。不跟着代码重启，改了代码 down backend 再 up
       --fake             网盘、TMDB、资源搜索都换成假的，外网不通（要先 db --empty）
       --import <文件>     启动前多加载一个脚本（打桩、造故障），可以给几次
   web                   起 next dev，http://127.0.0.1:${PORTS.web}
@@ -50,7 +57,7 @@ lab 目录用 LAB_DIR 指定，默认 /tmp/openstrm-lab；所有端口只绑 127
 
 收尾
   status                现在起着什么、lab 目录里有什么
-  down                  停掉这里起的进程和容器，lab 目录留着
+  down [backend | web]  停掉这里起的进程和容器，lab 目录留着；写了名字就只停那一个
   rm                    先 down，再删 lab 目录
 
 端口被占就用环境变量换：LAB_BACKEND_PORT、LAB_WEB_PORT、LAB_OPENLIST_PORT、LAB_PANSOU_PORT、LAB_CD2_PORT、EMBY_PORT`;
@@ -160,6 +167,13 @@ function mkdir(args) {
   for (const d of dirs) say(`「${d.account}」${d.path}：${text[d.state]}`);
   if (dirs.length === 0) say("隔离库里没有 lab 任务");
   if (dirs.some((d) => d.state === "missing")) say("要建加 --yes：会改动真网盘，先问账号主人");
+}
+
+function key(args) {
+  const o = options(args, { to: { type: "string" }, account: { type: "string" } }, 2);
+  const [kind, from] = o._;
+  if (from !== undefined && from !== "-") die("凭据别写在命令行上：复制到剪贴板再跑，或者用 - 从标准输入读");
+  return saveKey(kind, { to: o.to, account: o.account, stdin: from === "-" });
 }
 
 /* ------------------------------- 进程 ------------------------------- */
@@ -279,8 +293,11 @@ async function stopAll() {
   say(stopped.length > 0 ? `停了：${stopped.join("、")}` : "没有在跑的");
 }
 
-async function down() {
+async function down(args) {
+  const [only] = options(args, {}, 1)._;
+  if (only !== undefined && !["backend", "web"].includes(only)) die("只停一个的写法：down backend、down web；容器用 scripts/lab.mjs <服务> down");
   if (!readMeta()) return say(`${LAB}：还没建，没什么要停的`);
+  if (only) return say((await stop(only)) ? `停了：${only}` : `${only} 没在跑`);
   await stopAll();
   say(`lab 目录还在：${LAB}`);
 }
@@ -298,7 +315,7 @@ async function rm() {
 // lab 目录里有网盘 cookie 和口令：建出来的东西只有自己能读
 process.umask(0o077);
 
-const COMMANDS = { db, mkdir, up, web, api, shot, log, status, down, rm };
+const COMMANDS = { db, mkdir, key, up, web, api, shot, log, status, down, rm };
 const [command, ...rest] = process.argv.slice(2);
 try {
   if (!command || ["help", "-h", "--help"].includes(command)) console.log(HELP);

@@ -163,7 +163,7 @@ CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:
 ```bash
 export LAB_DIR=/tmp/openstrm-lab   # 放哪都行。里面会有网盘 cookie，用完 rm
 scripts/lab.mjs db                 # 只读拷 config/openstrm.db，升到最新迁移，清成「全新安装 + 账号」，建两个 lab 任务
-scripts/lab.mjs up                 # 后端，127.0.0.1:4100；改了代码 down 再 up
+scripts/lab.mjs up                 # 后端，127.0.0.1:4100；改了代码 down backend 再 up
 scripts/lab.mjs web                # next dev，127.0.0.1:3223
 scripts/lab.mjs pansou up          # 资源搜索，起好自动接到 lab 后端；openlist 同理，cd2、emby 只起容器
 scripts/lab.mjs api GET /api/task  # 带登录调接口
@@ -175,9 +175,9 @@ scripts/lab.mjs down               # 全停；rm 连目录一起删
 
 脚本替不了的：
 
-1. **别把生产接回来**。隔离库按「留什么」清：只留账号和读写网盘要的几项设置，其余表和设置一律回到全新安装的样子，以后新加的也一样。要多留的用 `--keep` 点名。Telegram、网盘监控、Emby、智能体、复制引擎没有「留」的选项，要验就在 lab 里另配一份。
+1. **别把生产接回来**。隔离库按「留什么」清：只留账号、TMDB 令牌和读写网盘要的几项设置，其余表和设置一律回到全新安装的样子，以后新加的也一样。要多留的用 `--keep` 点名。Telegram、网盘监控、Emby、智能体、复制引擎没有「留」的选项，要验就在 lab 里另配一份。
 2. **网盘目录**：lab 任务指着 `/lab<月日>`，strm 输出到 lab 的 `data/`。`mkdir --yes` 在网盘上建目录，算改动真网盘，按 8.3 先问。
-3. **凭据**：账号 cookie 随拷贝进 lab 库没问题；别人给的 TMDB 令牌、Emby key 只放 lab 库，验完连库一起删。写探测脚本时错误只打 `name / code / message`，别把整个请求对象打出来，请求头里有 cookie。
+3. **凭据**：自己测试用的 115 cookie 和 TMDB 令牌记在 `config/openstrm.db` 里，拷库就带上；要更新，复制到剪贴板跑 `scripts/lab.mjs key 115` 或 `key tmdb`，凭据的主人自己跑，内容不打印也不上命令行。别人给的 TMDB 令牌、Emby key 只放 lab 库，验完连库一起删。写探测脚本时错误只打 `name / code / message`，别把整个请求对象打出来，请求头里有 cookie。
 4. **样本**：用固定的测试分享（方案文件里记分享码和提取码），能挑小文件就挑小的。
 5. **磁盘**：复制大文件前先 `df -h` 看余量；Docker 里删掉的文件要容器退了才释放空间。
 
