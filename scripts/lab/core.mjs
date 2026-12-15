@@ -75,7 +75,8 @@ export const readText = (name) => {
 
 /* ------------------------------- 后台进程 ------------------------------- */
 
-const PS_ENV = { ...process.env, LC_ALL: "C" };
+/** 时区也钉死：ps 打的启动时间跟着 TZ 变，拿别的时区起的后端（验定时的东西常这么干）换个终端就认不出了 */
+const PS_ENV = { ...process.env, LC_ALL: "C", TZ: "UTC" };
 /** 进程的启动时间。进程号会被别的进程用掉，停之前拿它对一遍 */
 const startedAt = (pid) => spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: PS_ENV }).stdout.trim();
 

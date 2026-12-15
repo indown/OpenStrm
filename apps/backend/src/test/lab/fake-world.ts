@@ -95,7 +95,8 @@ const put = (drive: { addFile: FakeDrive["tree"]["addFile"] }, path: string, gb:
   drive.addFile(path, { size: Math.round(gb * GB) || 2048, hash: createHash("sha1").update(path).digest("hex").toUpperCase() });
 };
 
-for (const [title, res] of [["沙丘 (2021)", "2160p"], ["银翼杀手2049 (2017)", "1080p"], ["降临 (2016)", "2160p"]]) {
+// 带 tmdbid 的那部同步出来以后认得出「本地已经有了」（订阅弹框、搜索结果里会说）
+for (const [title, res] of [["沙丘 (2021)", "2160p"], ["银翼杀手2049 (2017) [tmdbid=335984]", "1080p"], ["降临 (2016)", "2160p"]]) {
   put(cloud115.tree, `/movies/${title}/${title} - ${res}.mkv`, 12);
   put(cloud115.tree, `/movies/${title}/${title} - ${res}.zh-CN.ass`, 0);
   put(cloud115.tree, `/movies/${title}/movie.nfo`, 0);
