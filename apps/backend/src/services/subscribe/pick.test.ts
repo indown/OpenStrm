@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ResourceHit } from "@openstrm/shared";
 import { titleTags } from "../pansou/tags.js";
+import { specTitles } from "./evaluate.js";
 import { describeSkipped, hasExcludedWord, onlySeasonOf, pickCandidates, seasonListed, yearsInText, yearsMismatch, type PickInput } from "./pick.js";
 
 const hit = (code: string, title: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
@@ -31,6 +32,7 @@ const base = (over: Partial<PickInput>): PickInput => ({
   season: 0,
   airFrom: "",
   excludeWords: [],
+  titles: new Set(),
   limit: 5,
   ...over,
 });
@@ -50,6 +52,31 @@ test("标题里的年份：体积、分辨率、帧率的数字不算", () => {
   assert.equal(yearsMismatch(["2026"], ["2015"], true), false);
   assert.equal(yearsMismatch(["2014"], ["2015"], true), false, "差 1 年以内照样算");
   assert.equal(yearsMismatch(["2010"], ["2015"], true), true);
+});
+
+test("片名自己带的数字不是年份：银翼杀手2049、1917、神奇女侠1984；另外写着的才是", () => {
+  const work = (titles: string[], ...years: string[]) => ({ titles: new Set(specTitles(titles)), years });
+  const blade = work(["银翼杀手2049", "Blade Runner 2049"], "2017");
+  assert.deepEqual(yearsInText("银翼杀手2049 4K 杜比视界", blade), []);
+  assert.deepEqual(yearsInText("银翼杀手2049 (2017) 4K", blade), ["2017"]);
+  assert.deepEqual(yearsInText("银翼杀手2049 Blade.Runner.2049.2017.2160p", blade), ["2017"], "中英文各写了一遍");
+  assert.deepEqual(yearsInText("银翼杀手 2049 珍藏版", blade), [], "中间隔了空格");
+  // 片名就是一个数字：头一个是片名，再出现的才是年份
+  const old1984 = work(["1984"], "1956");
+  assert.deepEqual(yearsInText("1984 4K", old1984), []);
+  assert.deepEqual(yearsInText("1984 (1984)", old1984), ["1984"], "同名的另一部照样分得开");
+  assert.deepEqual(yearsInText("1984 (1956)", old1984), ["1956"]);
+  // 片名里没有数字的不受影响
+  assert.deepEqual(yearsInText("沙丘 1984 经典版", work(["沙丘", "Dune"], "2021")), ["1984"]);
+  // TMDB 的别名里常有带上映年份的写法：那个数字就是年份，别跟着扔了
+  assert.deepEqual(yearsInText("沙丘 2021 4K", work(["沙丘", "沙丘2021", "Dune 2021"], "2021")), ["2021"]);
+
+  const posts = (titles: string[], years: string[], ...list: string[]) =>
+    pickCandidates(base({ titles: new Set(specTitles(titles)), years, hits: list.map((t, i) => hit(`c${i}`, t)) })).candidates.map((c) => c.title);
+  assert.deepEqual(posts(["银翼杀手2049"], ["2017"], "银翼杀手2049 4K 杜比视界"), ["银翼杀手2049 4K 杜比视界"]);
+  assert.deepEqual(posts(["1917"], ["2019"], "1917 4K", "1917 (1982)"), ["1917 4K"]);
+  assert.deepEqual(posts(["2012"], ["2009"], "2012 4K"), ["2012 4K"]);
+  assert.deepEqual(posts(["沙丘"], ["2021"], "沙丘 1984 经典版"), []);
 });
 
 test("标题说的季：单季、范围、几季并列都认；只说了一季才回那一季", () => {

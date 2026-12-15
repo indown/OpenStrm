@@ -8,6 +8,7 @@
  * - `life.*`    生活事件监控的运行状态：游标、接口降级状态，按账号各存一份。
  * - `offline.*` 云下载的回执：哪些 115 离线任务完成后要生成 strm。
  * - `copy.*`    「复制到 OpenList」的队列：哪些新文件等着 OpenList 复制走，复制到哪一步了。
+ * - `subscribe.*` 订阅正在转存的剧集：先建好、还没转存完的追更。
  * - `emby.*`    Emby 侧的运行状态，目前只有入库通知的游标。
  * - `update.*`  检查更新的运行状态：上次查到的版本、时间、失败原因。
  * - `library.*` 影库索引的运行状态：搜索文本按哪一版规则算的（规则变了启动时就地重算，不用重抄网盘）。
@@ -29,6 +30,8 @@ export const KEY = {
   offlineFollowups: "offline.followups",
   /** 「复制到 OpenList」的队列；和回执一样是运行状态，不进 app. */
   copyQueue: "copy.queue",
+  /** 订阅正在转存的剧集：订阅 id → 先建好的追更 id。转存完、没转存成都拿掉；启动时还在的就是进程半路没了 */
+  subscribeInflight: "subscribe.inflight",
   embyNewCursor: "emby.newCursor",
   /** Emby 入库回填探测缓存的游标（和入库通知的游标分开：通知开关关着回填照跑） */
   embyProbeCursor: "emby.probeCursor",

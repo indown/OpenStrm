@@ -9,7 +9,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import type { AccountInfo, AppSettings, LibraryOwned, ResourceHit, TaskDefinition } from "@openstrm/shared";
+import { KEY } from "../../db/keys.js";
 import { listAccounts, replaceAccounts } from "../../db/repositories/accounts.js";
+import { readKv, writeKv } from "../../db/repositories/life.js";
 import { getShareFollow, listShareFollows, updateShareFollow } from "../../db/repositories/share-follows.js";
 import { readAppSettings, replaceAppSettings, writeAppSetting } from "../../db/repositories/settings.js";
 import { getSubscription, replaceSubscriptions, updateSubscription } from "../../db/repositories/subscriptions.js";
@@ -29,6 +31,8 @@ import {
   createSubscription,
   listSubscriptionSummaries,
   prepareSubscribe,
+  recoverInterruptedSubscriptions,
+  removeSubscription,
   resolveCandidate,
   setSubscribeServiceDeps,
   tickSubscriptions,
@@ -63,6 +67,8 @@ const events_ = (type: NotifyEvent["type"]) => notified.filter((e) => e.type ===
 let searched: string[] = [];
 let hitsByKeyword = new Map<string, ResourceHit[]>();
 let searchError: Error | null = null;
+/** 搜到一半时叫一次：测「找的这一两分钟里人改了主意」「正等着搜索结果时停服务」 */
+let onSearch: ((keyword: string, signal?: AbortSignal) => void | Promise<void>) | null = null;
 const hit = (code: string, title: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
   key: `115:${code}`,
   kind: "115",
@@ -183,8 +189,9 @@ const strmExists = (rel: string) => fs.existsSync(path.join(DATA_DIR, ...rel.spl
 before(() => {
   baseline = { tasks: listTasks(), accounts: listAccounts(), settings: readAppSettings() };
   replaceAppSettings({ ...baseline.settings, strmExtensions: [".mkv", ".mp4"], downloadExtensions: [], pansou: { baseUrl: "http://pansou.test" } });
-  const search = async (keyword: string) => {
+  const search = async (keyword: string, signal?: AbortSignal) => {
     searched.push(keyword);
+    await onSearch?.(keyword, signal);
     if (searchError) throw searchError;
     return hitsByKeyword.get(keyword) ?? [];
   };
@@ -235,6 +242,7 @@ beforeEach(async () => {
   searched = [];
   hitsByKeyword = new Map();
   searchError = null;
+  onSearch = null;
   tmdbOn = true;
   tmdbGate = null;
   ownedError = null;
@@ -718,3 +726,153 @@ test("夸克：会长的分享上「只有预告」这类结论 24 小时后再�
   assert.equal(row.status, "done", row.lastError);
   assert.ok(qdrive.tree.get("/qm/沙丘2 (2024)/沙丘2.2024.1080p.WEB-DL.mkv"));
 });
+
+/* ------------------------------- 第二次评审（2026-12-15）的回归 ------------------------------- */
+
+test("待确认快满了：新找到的只填空位，先来的一条都不挤掉；放不下的不算看过、不通知，腾出地方还会再找到", async () => {
+  const s = await subscribeDune({ mode: "ask" });
+  const waiting = Array.from({ length: 8 }, (_, i) => ({ code: `old${i}`, password: "", url: "", title: `旧 ${i}`, shareTitle: "", files: [], total: 1, bytes: 1, evidence: "", strong: true, at: T0 }));
+  updateSubscription(s.id, { pending: waiting });
+  const fresh = [1, 2, 3, 4].map((n) => `more${n}`);
+  for (const code of fresh) drive.share!.define(code, { title: "沙丘2 (2024)", ownerId: "u" }).addFile("/沙丘2.2024.2160p.mkv", { size: 18 * GB, hash: code });
+  hitsByKeyword.set("沙丘2", fresh.map((code) => hit(code, "沙丘2 (2024) 4K")));
+  const pendingCodes = () => getSubscription(s.id)!.pending.map((p) => p.code);
+
+  const { run } = await checkSubscription(s.id);
+  assert.equal(pendingCodes().length, 10);
+  assert.deepEqual(waiting.filter((w) => !pendingCodes().includes(w.code)), [], "先来的一条都没挤掉");
+  assert.equal(events_("subscribe-candidate").length, 2, "只通知放得下的");
+  assert.match(run!.text, /，2 条等你确认/);
+
+  await resolveCandidate(s.id, "old0", "reject");
+  await resolveCandidate(s.id, "old1", "reject");
+  await checkSubscription(s.id);
+  assert.deepEqual(fresh.filter((code) => !pendingCodes().includes(code)), [], "没放下的又找到了");
+});
+
+test("几条一起到期：轮到之前被暂停、删掉、改了日子的不再找", async () => {
+  await subscribeDune();
+  const paused = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const gone = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 1, taskId: "tt" });
+  const later = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt" });
+  onSearch = (keyword) => {
+    if (keyword !== "沙丘2") return;
+    updateSubscriptionSettings(paused.id, { enabled: false });
+    removeSubscription(gone.id);
+    updateSubscriptionSettings(later.id, { airFrom: "2027-03-01" });
+  };
+  await tickSubscriptions();
+  assert.deepEqual([...new Set(searched)].filter((k) => !/[a-z]/i.test(k)), ["沙丘2"], "后面三条都没去搜");
+  assert.equal(getSubscription(later.id)!.lastCheckedAt, null);
+});
+
+test("找的这一两分钟里人改了主意：暂停、删掉的不往网盘里存；改成先问的进待确认；换了任务的马上按新的再来", async () => {
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  const received = () => drive.share!.calls.receive;
+
+  const s = await subscribeDune();
+  onSearch = () => void updateSubscriptionSettings(s.id, { enabled: false });
+  await checkSubscription(s.id);
+  assert.equal(received(), 0, "暂停了");
+  assert.equal(getSubscription(s.id)!.status, "idle");
+  assert.deepEqual(getSubscription(s.id)!.examined, [], "不算看过：继续以后还会再找到");
+
+  onSearch = () => void updateSubscriptionSettings(s.id, { mode: "ask" });
+  updateSubscriptionSettings(s.id, { enabled: true });
+  await checkSubscription(s.id);
+  assert.equal(received(), 0, "改成先问了");
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code), ["dune"]);
+
+  removeSubscription(s.id);
+  const moved = await subscribeDune();
+  onSearch = () => void updateSubscriptionSettings(moved.id, { taskId: "tt" });
+  await checkSubscription(moved.id);
+  assert.equal(received(), 0, "存到哪改了：别存进老地方");
+  assert.ok(getSubscription(moved.id)!.nextCheckAt <= now, "马上再来一轮");
+  onSearch = null;
+  await tickSubscriptions();
+  assert.equal(getSubscription(moved.id)!.result?.target, "tv/沙丘2 (2024)");
+
+  const deleted = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("show", "繁花 (2023) 4K")]);
+  const before = received();
+  onSearch = () => removeSubscription(deleted.id);
+  await assert.rejects(checkSubscription(deleted.id), (err: HttpError) => err.status === 404);
+  assert.equal(received(), before, "删掉了");
+  assert.equal(listShareFollows().length, 0);
+});
+
+test("停服务：正等着搜索结果的马上放手，排在后面的不再找；不算出错，重启后照样到期", async () => {
+  const a = await subscribeDune();
+  await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const due = getSubscription(a.id)!.nextCheckAt;
+  const ac = new AbortController();
+  onSearch = (_keyword, signal) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  const tick = tickSubscriptions(ac.signal).then(() => "停了");
+  while (searched.length === 0) await new Promise((r) => setTimeout(r, 5));
+  ac.abort();
+  assert.equal(await Promise.race([tick, new Promise((r) => setTimeout(() => r("还挂着"), 1000))]), "停了");
+  assert.deepEqual(searched, ["沙丘2"]);
+  const row = getSubscription(a.id)!;
+  assert.deepEqual([row.status, row.errorStreak, row.lastError, row.nextCheckAt], ["idle", 0, "", due]);
+  assert.deepEqual(notified, []);
+});
+
+test("剧集转存到一半进程没了：重启后收回先建好的追更、马上重新找，这些集不会漏", async () => {
+  hitsByKeyword.set("繁花", [hit("show", "繁花 (2023) 4K")]);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const share = drive.share!;
+  const receive = share.receive.bind(share);
+  const reached = new Promise<void>((resolve) => {
+    share.receive = () => {
+      resolve();
+      return new Promise(() => {});
+    };
+  });
+  void checkSubscription(s.id).catch(() => {});
+  await reached;
+  assert.equal(listShareFollows().length, 1, "前提：追更是先建好的，里面的文件全算见过");
+
+  // 进程没了：内存里的在找名单清空，转存那一步再也不会回来
+  __test_resetSubscribe();
+  share.receive = receive;
+  assert.deepEqual(recoverInterruptedSubscriptions(), [s.id]);
+  assert.equal(listShareFollows().length, 0);
+  await tickSubscriptions();
+  const done = getSubscription(s.id)!;
+  assert.equal(done.status, "done", done.lastError || done.recent[0]?.text);
+  assert.equal(listShareFollows().length, 1);
+  assert.ok(strmExists("tv/繁花 (2023)/Season 1/繁花.S01E01.2160p.strm"));
+  assert.deepEqual(recoverInterruptedSubscriptions(), [], "办完的不再收回");
+
+  // 刚好停在「记成入库了」和「划掉那一笔」之间：追更是好的，不能收
+  writeKv(KEY.subscribeInflight, { [s.id]: done.followId });
+  assert.deepEqual(recoverInterruptedSubscriptions(), []);
+  assert.equal(listShareFollows().length, 1);
+  assert.deepEqual(readKv(KEY.subscribeInflight), {}, "那一笔划掉了");
+});
+
+test("转存成了、还没来得及记下来进程就没了：重新找时看得到落点里已经有，不会再存一份", async () => {
+  hitsByKeyword.set("繁花", [hit("show", "繁花 (2023) 4K")]);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const share = drive.share!;
+  const receive = share.receive.bind(share);
+  const reached = new Promise<void>((resolve) => {
+    share.receive = async (...args) => {
+      await receive(...args);
+      resolve();
+      return new Promise(() => {});
+    };
+  });
+  void checkSubscription(s.id).catch(() => {});
+  await reached;
+  __test_resetSubscribe();
+  share.receive = receive;
+  const before = share.calls.receive;
+  recoverInterruptedSubscriptions();
+  await tickSubscriptions();
+  assert.equal(getSubscription(s.id)!.status, "done");
+  assert.equal(share.calls.receive, before, "没有再存一份");
+  assert.equal(listShareFollows().length, 1, "追更补上了，之后的集照样追");
+});
+

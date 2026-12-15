@@ -90,6 +90,29 @@ test("tmdbid 对上的不看年份；写着别的 tmdbid 的不是这一部", ()
   rejected(run(DUNE2, [f("沙丘2(tmdbid=438631).mkv")]), "unrelated");
 });
 
+test("片名自己带着年份样的数字：文件名、目录名、分享标题里的都不当年份；没有别的年份可对就是弱证据", () => {
+  const BLADE: WorkSpec = { mediaType: "movie", tmdbId: 335984, season: 0, titles: new Set(specTitles(["银翼杀手2049", "Blade Runner 2049"])), names: ["银翼杀手2049", "Blade Runner 2049"], years: ["2017"] };
+  const weak = (file: string, over: Partial<EvalInput> = {}) => {
+    const g = ok(run(BLADE, [f(file)], over));
+    assert.equal(g.strong, false, file);
+    return g.evidence;
+  };
+  assert.equal(weak("银翼杀手2049.2160p.WEB-DL.mkv", { shareTitle: "银翼杀手2049", postTitle: "银翼杀手2049 4K" }), "片名「银翼杀手2049」对得上，但没有年份可对");
+  // 英文的解析时把 2049 当成了年份、片名只剩 Blade Runner
+  assert.equal(weak("Blade.Runner.2049.2160p.mkv"), "片名「Blade Runner 2049」对得上，但没有年份可对");
+  const inDir = ok(run(BLADE, [...dirs("Blade Runner 2049"), f("Blade Runner 2049/movie.2160p.mkv")]));
+  assert.deepEqual([inDir.strong, inDir.evidence], [false, "片名「Blade Runner 2049」对得上，但没有年份可对"], "目录名里的也一样");
+  for (const file of ["Blade.Runner.2049.2017.2160p.mkv", "银翼杀手2049 (2017).mkv"]) assert.equal(ok(run(BLADE, [f(file)])).strong, true, file);
+  assert.equal(ok(run(BLADE, [f("银翼杀手2049.2160p.mkv")], { postTitle: "银翼杀手2049 (2017) 4K" })).strong, true, "帖子标题另写了年份");
+  rejected(run(BLADE, [f("Blade.Runner.1982.2160p.mkv")]), "unrelated");
+  // 别名里带着上映年份的（TMDB 上常有）：那个数字就是年份，证据照样是强的
+  const DUNE_ALIAS: WorkSpec = { ...DUNE1, titles: new Set(specTitles(["沙丘", "沙丘2021", "Dune 2021"])) };
+  for (const file of ["沙丘.2021.2160p.mkv", "Dune.2021.2160p.mkv"]) assert.equal(ok(run(DUNE_ALIAS, [f(file)])).strong, true, file);
+  const N1917: WorkSpec = { mediaType: "movie", tmdbId: 530915, season: 0, titles: new Set(specTitles(["1917"])), years: ["2019"] };
+  assert.equal(ok(run(N1917, [f("1917.2160p.mkv")], { shareTitle: "1917" })).strong, false);
+  assert.equal(ok(run(N1917, [f("1917.2019.2160p.mkv")], { shareTitle: "1917" })).strong, true);
+});
+
 test("理由是给人看的：外文片名写回原来的样子，年份从标题来的就说标题", () => {
   const names = ["沙丘2", "Dune: Part Two"];
   assert.match(ok(run({ ...DUNE2, names }, [f("Dune.Part.Two.2024.2160p.mkv")])).evidence, /^片名「Dune: Part Two」和年份 2024 都对得上$/);
@@ -97,8 +120,9 @@ test("理由是给人看的：外文片名写回原来的样子，年份从标�
   assert.match(ok(run({ ...DUNE2, names }, [f("Dune.Part.Two.2160p.mkv")])).evidence, /^片名「Dune: Part Two」对得上，但没有年份可对$/);
   // 文件里没写年份、帖子标题里写了：2026-12-15 真机上看到的是「和年份 标题里的年份 都对得上」
   assert.match(ok(run({ ...DUNE2, names }, [f("沙丘2.2160p.mkv")], { postTitle: "沙丘2 (2024) 4K" })).evidence, /^片名「沙丘2」和标题里的年份都对得上$/);
-  // 对上的是别名：没有原来的写法可换，照比对用的说
-  assert.match(ok(run({ ...DUNE2, names }, [f("沙丘：第二部.2024.2160p.mkv")])).evidence, /^片名「沙丘第二部」和年份 2024 都对得上$/);
+  // 对上的是别名：TMDB 的写法没存，用文件名里原样的那一段
+  const ALIAS = { ...DUNE1, names: ["沙丘", "Dune"], titles: new Set(specTitles(["沙丘", "Dune", "Dune: Part One"])) };
+  assert.equal(ok(run(ALIAS, [f("Dune.Part.One.2021.2160p.UHD.BluRay.mkv")])).evidence, "片名「Dune Part One」和年份 2021 都对得上");
 });
 
 test("没有年份可对的是弱证据；片名只在分享 / 帖子标题里的也是弱证据", () => {

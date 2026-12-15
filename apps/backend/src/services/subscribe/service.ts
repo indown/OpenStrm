@@ -1,5 +1,5 @@
 /**
- * 订阅的编排层，路由和 Telegram 只调这里。方案 .claude/plans/subscribe.md
+ * 订阅的编排层，路由、Telegram 和智能体工具只调这里。方案 .claude/plans/subscribe.md
  *
  *   - 建：按 TMDB 取片名、别名、年份存下来（认片用），算出什么时候开始找；
  *   - 循环每分钟挑到期的顺序跑（多久一次见 schedule.ts）。一轮：按片名搜 → 凭帖子先筛（pick.ts）→ 打开、整棵列出来 →
@@ -46,6 +46,8 @@ import { getShareFollow, listShareFollowRefs, listShareFollows } from "../../db/
 import { HttpError, upstreamError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
+import { KEY } from "../../db/keys.js";
+import { readKv, writeKv } from "../../db/repositories/life.js";
 import { accountIssueOf, driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../drive/errors.js";
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
@@ -107,8 +109,8 @@ interface Deps {
   random: () => number;
   /** 打开两条候选之间、一轮里两条订阅之间的间隔 */
   gapMs: number;
-  /** 按片名搜资源：回归一化过的结果；没配、对面出错都抛 */
-  search: (keyword: string) => Promise<ResourceHit[]>;
+  /** 按片名搜资源：回归一化过的结果；没配、对面出错都抛。一次要等上一分多钟，停服务时靠 signal 放手 */
+  search: (keyword: string, signal?: AbortSignal) => Promise<ResourceHit[]>;
   /** 没配 TMDB 是 null */
   tmdb: () => SubscribeTmdb | null;
   owned: (waitMs: number) => Promise<LocalOwned | null>;
@@ -127,7 +129,7 @@ const realDeps: Deps = {
   now: () => Date.now(),
   random: Math.random,
   gapMs: 2_000,
-  search: async (keyword) => (await searchSettled(keyword)).items,
+  search: async (keyword, signal) => (await searchSettled(keyword, { signal })).items,
   tmdb: realTmdb,
   owned: localOwned,
 };
@@ -146,7 +148,7 @@ const errMsg = (err: unknown): string => (err instanceof Error && err.message ? 
 /** 给人看的名字：剧集带季 */
 export const nameOf = (s: Pick<Subscription, "mediaType" | "title" | "season">): string => (s.mediaType === "tv" ? `${s.title} 第 ${s.season} 季` : s.title);
 
-function formatBytes(n: number): string {
+export function formatBytes(n: number): string {
   if (n >= 1024 ** 4) return `${(n / 1024 ** 4).toFixed(1)} TB`;
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
   return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`;
@@ -195,7 +197,8 @@ interface Target {
   share: ShareProvider;
 }
 
-function resolveTarget(taskId: string): Target {
+/** 订阅存到的任务：任务在、配得全、它的网盘账号能转存分享；不行就抛给人看的原因 */
+export function resolveTarget(taskId: string): Target {
   const task = getTask(taskId);
   if (!task) throw new HttpError(404, `任务不存在：${taskId}`);
   if (!task.targetPath || !task.strmPrefix) throw new HttpError(400, "所选任务缺少 targetPath 或 strmPrefix 配置");
@@ -316,7 +319,7 @@ export interface CreateSubscriptionInput {
 }
 
 /** 上线时间：格式、先后；只填了起点的是确切的一天（起止一样） */
-function checkDates(fromIn: string | undefined, toIn: string | undefined): { airFrom: string; airTo: string } {
+export function checkDates(fromIn: string | undefined, toIn: string | undefined): { airFrom: string; airTo: string } {
   const airFrom = (fromIn ?? "").trim();
   let airTo = (toIn ?? "").trim();
   if (airFrom && localDayStart(airFrom) === null) throw new HttpError(400, `日期不对：${airFrom}`);
@@ -376,6 +379,12 @@ async function refreshWork(s: Subscription): Promise<Subscription> {
     log.debug({ err, id: s.id }, "刷新订阅的 TMDB 信息没成，照旧用存着的");
     return s;
   }
+}
+
+/** 入库落在任务目录下的哪：「片名 (年份)」，剧集再下一层 Season N；填了子目录的在它下面 */
+export function landingOf(s: Pick<Subscription, "mediaType" | "tmdbId" | "season" | "title" | "year" | "subPath">): string {
+  const work = cleanValue(s.year ? `${s.title} (${s.year})` : s.title) || `tmdb-${s.tmdbId}`;
+  return normalizeSubPath([s.subPath, work, s.mediaType === "tv" ? `Season ${s.season}` : ""].filter(Boolean).join("/"));
 }
 
 /** 第一次什么时候找：还没到开始时间的排在开始时间；已经到了的马上找 */
@@ -602,9 +611,10 @@ interface Examined {
 
 /**
  * 从搜索结果里挑几条没看过的，逐条：打开、整棵列出来 → 认片、挑版本 → 强证据的（auto 订阅）留着挑一条入库，
- * 弱的（或者 ask 订阅）进待确认。一时没连上的不记，下一轮再来
+ * 弱的（或者 ask 订阅）进待确认。一时没连上的不记，下一轮再来。
+ * 待确认放满了的不记成看过：腾出地方以后还会再找到它
  */
-async function examine(s: Subscription, target: Target, hits: ResourceHit[], prefs: EvalPrefs): Promise<Examined> {
+async function examine(s: Subscription, target: Target, hits: ResourceHit[], prefs: EvalPrefs, signal?: AbortSignal): Promise<Examined> {
   const { share, provider } = target;
   const now0 = deps.now();
   const pick = pickCandidates({
@@ -615,13 +625,18 @@ async function examine(s: Subscription, target: Target, hits: ResourceHit[], pre
     season: s.season,
     airFrom: s.airFrom,
     excludeWords: prefs.excludeWords,
+    titles: new Set(s.titles),
     limit: SUBSCRIBE.MAX_PER_ROUND,
   });
+  const room = SUBSCRIBE.PENDING_KEEP - s.pending.length;
   const out: Examined = { accepted: [], found: [], verdicts: [], opened: 0, total: pick.total, skippedText: describeSkipped(pick.skipped) };
   const spec = specOf(s);
   for (let i = 0; i < pick.candidates.length; i++) {
     const cand = pick.candidates[i];
-    if (i > 0 && deps.gapMs > 0) await sleep(deps.gapMs);
+    // 先问的：放不下了就不用再打开
+    if (s.mode === "ask" && out.found.length >= room) break;
+    signal?.throwIfAborted();
+    if (i > 0 && deps.gapMs > 0) await sleep(deps.gapMs, undefined, { signal });
     const now = deps.now();
     const verdict = (v: SubscriptionVerdict, note?: string) => out.verdicts.push({ code: cand.code, verdict: v, at: now, ...(note ? { note } : {}) });
     const parsed = share.parseLink(cand.url) ?? parseShareRef(cand.url);
@@ -665,7 +680,7 @@ async function examine(s: Subscription, target: Target, hits: ResourceHit[], pre
     }
     const opened: Opened = { cand, ref, meta: listed.meta, group: ev.group };
     if (ev.group.strong && s.mode === "auto") out.accepted.push(opened);
-    else out.found.push(candidateOf(opened, now));
+    else if (out.found.length < room) out.found.push(candidateOf(opened, now));
   }
   return out;
 }
@@ -711,6 +726,8 @@ interface SettleOpts {
   text?: string;
   verdicts?: SubscriptionExamined[];
   found?: SubscriptionCandidate[];
+  /** 这一轮白找了（找的时候人换了任务）：不按间隔等，马上再来 */
+  again?: boolean;
 }
 
 /** 一轮没入库的收尾：记结论、待确认、状态、下一次；到点的「还没找到」提醒、停下，连续失败的通知 */
@@ -721,8 +738,9 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
   if (!s) return null;
   const failed = Boolean(o.error);
   const streak = failed ? s0.errorStreak + 1 : 0;
-  const found = (o.found ?? []).filter((c) => !s.pending.some((p) => p.code === c.code));
-  const pending = [...found, ...s.pending].slice(0, SUBSCRIBE.PENDING_KEEP);
+  // 先来的一条都不挤：新的只填空位（人多半正看着、Telegram 里的按钮也还挂着）
+  const found = (o.found ?? []).filter((c) => !s.pending.some((p) => p.code === c.code)).slice(0, Math.max(0, SUBSCRIBE.PENDING_KEEP - s.pending.length));
+  const pending = [...found, ...s.pending];
   const timeout = !failed && s.enabled && phaseAt(s, now) === "timeout";
   const missing = !failed && !timeout && s.enabled && !s.missingNotified && pending.length === 0 && missingDue(s, now);
   const text = o.error ?? o.text ?? o.note;
@@ -732,7 +750,7 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
     lastError: o.error ?? o.note ?? "",
     errorStreak: streak,
     lastCheckedAt: now,
-    nextCheckAt: nextCheckAt(s, now, streak, deps.random),
+    nextCheckAt: o.again ? now : nextCheckAt(s, now, streak, deps.random),
     examined: mergeExamined(o.verdicts ?? [], s.examined),
     pending,
     ...(timeout ? { enabled: false } : {}),
@@ -784,6 +802,7 @@ function finishDone(s: Subscription, result: SubscriptionResult, verdicts: Subsc
     ...(result.followId ? { followId: result.followId } : {}),
     recent: pushRecent(latest.recent, run),
   });
+  setInflight(s.id, null);
   const name = nameOf(s);
   log.info(`订阅「${name}」${text}`);
   void deps
@@ -802,6 +821,37 @@ function finishDone(s: Subscription, result: SubscriptionResult, verdicts: Subsc
     })
     .catch(() => {});
   return run;
+}
+
+/**
+ * 剧集的追更在转存之前就建好了，分享里的文件全算「见过」：转存到一半进程没了（容器重启、被杀），追更留着，
+ * 这些集就再也没人存——订阅跳过被追更用着的分享，追更又以为它们早就有了。建好就记一笔，办完再划掉，启动时按它收回
+ */
+function setInflight(id: string, followId: string | null): void {
+  const all = readKv<Record<string, string>>(KEY.subscribeInflight) ?? {};
+  if (followId === null && !(id in all)) return;
+  const { [id]: _old, ...rest } = all;
+  writeKv(KEY.subscribeInflight, followId === null ? rest : { ...rest, [id]: followId });
+}
+
+/**
+ * 启动时：转存到一半进程就没了的，收回先建好的追更、马上重新找。已经存进网盘的那部分不会再存一份：
+ * 重新入库时会看落点里有没有同名的。要赶在追更的循环起来之前调。回收回了哪几条订阅
+ */
+export function recoverInterruptedSubscriptions(): string[] {
+  const all = readKv<Record<string, string>>(KEY.subscribeInflight) ?? {};
+  const ids = Object.keys(all).filter((id) => {
+    const s = getSubscription(id);
+    // 已经记成入库了、只差划掉这一笔：追更是好的，别收
+    if (s?.status === "done") return false;
+    if (getShareFollow(all[id])) deleteFollow(all[id]);
+    if (!s) return false;
+    updateSubscription(id, { status: "idle", nextCheckAt: deps.now() });
+    log.warn({ id }, `订阅「${nameOf(s)}」上次转存到一半进程就没了，收回先建好的追更，重新找`);
+    return true;
+  });
+  if (Object.keys(all).length > 0) writeKv(KEY.subscribeInflight, {});
+  return ids;
 }
 
 type IngestOutcome =
@@ -889,8 +939,7 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
     // 追更被删了：照新订阅的路子来，存完建一条新的
   }
 
-  const work = cleanValue(s.year ? `${s.title} (${s.year})` : s.title) || `tmdb-${s.tmdbId}`;
-  const landing = normalizeSubPath([s.subPath, work, tv ? `Season ${s.season}` : ""].filter(Boolean).join("/"));
+  const landing = landingOf(s);
   const base = `${task.originPath}/${landing}`;
 
   // 落点里已经有同名的了（删了订阅又订一次、早先手动存过；没整理过的本地目录认不出是哪一部）：已有的不再存，
@@ -933,6 +982,7 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
     } catch (err) {
       return { kind: "error", error: `建追更没成：${errMsg(err)}` };
     }
+    setInflight(s.id, follow.id);
     if (nothingNew) {
       return {
         kind: "done",
@@ -953,11 +1003,16 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
       };
     }
   }
+  /** 没转存成：先建好的追更收回，这条分享下一轮还能再试 */
+  const dropFollow = () => {
+    if (follow) deleteFollow(follow.id);
+    setInflight(s.id, null);
+  };
   let createdDir: string;
   try {
     createdDir = await ensureSaveDir(provider, task.originPath, landing);
   } catch (err) {
-    if (follow) deleteFollow(follow.id);
+    dropFollow();
     return { kind: "error", error: `建保存目录没成：${errMsg(err)}` };
   }
   const hints: OrganizeHint[] = files
@@ -995,7 +1050,7 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
     const received = err instanceof HttpError && err.extra.received === true;
     const cause = err instanceof HttpError && err.cause !== undefined ? err.cause : err;
     if (!received) {
-      if (follow) deleteFollow(follow.id);
+      dropFollow();
       recordAccountIssue(task.account, accountIssueOf(provider, cause), "subscribe", { message: errMsg(err), source: nameOf(s), step: "receive" });
       return { kind: "error", error: `转存没成：${errMsg(err)}` };
     }
@@ -1021,7 +1076,7 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
   };
 }
 
-async function runCheck(s0: Subscription): Promise<SubscriptionRun | null> {
+async function runCheck(s0: Subscription, signal?: AbortSignal): Promise<SubscriptionRun | null> {
   let target: Target;
   try {
     target = resolveTarget(s0.taskId);
@@ -1038,16 +1093,17 @@ async function runCheck(s0: Subscription): Promise<SubscriptionRun | null> {
   const keyword = (s.keyword || s.title).trim();
   let hits: ResourceHit[];
   try {
-    hits = await deps.search(keyword);
+    hits = await deps.search(keyword, signal);
     // 中文名搜不到这家网盘的分享、原名又是拉丁字母的（外国片的资源常用原名发）：再拿原名搜一次
     const alt = s.originalTitle.trim();
     if (!s.keyword && !hits.some((h) => h.kind === target.provider.kind) && alt && alt !== keyword && /[A-Za-z]/.test(alt)) {
-      hits = [...hits, ...(await deps.search(alt))];
+      hits = [...hits, ...(await deps.search(alt, signal))];
     }
   } catch (err) {
+    signal?.throwIfAborted();
     return settle(s, { error: `资源搜索出错：${errMsg(err)}` });
   }
-  const ex = await examine(s, target, hits, prefs);
+  const ex = await examine(s, target, hits, prefs, signal);
   const text = roundText(target.provider.kind, ex);
   if (ex.failure) return settle(s, { error: ex.failure, verdicts: ex.verdicts, found: ex.found });
 
@@ -1056,7 +1112,17 @@ async function runCheck(s0: Subscription): Promise<SubscriptionRun | null> {
   const verdicts = [...ex.verdicts];
   const found = [...ex.found];
   for (const o of ex.accepted) {
-    const out = await ingest(s, target, o, settings);
+    signal?.throwIfAborted();
+    // 搜加上一个个打开看要一两分钟，人可能改了主意。删了、暂停了就不存（不记成看过，继续以后还会找到）；
+    // 换了任务的别存进老地方；改成先问的拿去问
+    const cur = getSubscription(s.id);
+    if (!cur || (s0.enabled && !cur.enabled)) return settle(s, { verdicts });
+    if (cur.taskId !== s.taskId) return settle(s, { text: "找的时候换了任务，这一轮没存，马上按新的重新找", verdicts, found, again: true });
+    if (cur.mode === "ask") {
+      found.push(candidateOf(o, deps.now()));
+      continue;
+    }
+    const out = await ingest(cur, target, o, settings);
     if (out.kind === "done") return finishDone(s, out.result, verdicts);
     if (out.kind === "skip") {
       verdicts.push({ code: o.ref.code, verdict: out.verdict, at: deps.now(), note: out.note });
@@ -1079,8 +1145,8 @@ export interface SubscribeCheckResult {
   run: SubscriptionRun | null;
 }
 
-/** 找一次。界面的「立即找一次」和循环都走这里；同一条不会并发 */
-export async function checkSubscription(id: string): Promise<SubscribeCheckResult> {
+/** 找一次。界面的「立即找一次」和循环都走这里；同一条不会并发。signal 是停服务：放手、不算出错，重启后照样到期 */
+export async function checkSubscription(id: string, signal?: AbortSignal): Promise<SubscribeCheckResult> {
   const s = getSubscription(id);
   if (!s) throw new HttpError(404, "订阅不存在");
   if (s.status === "done") throw new HttpError(400, "这条订阅已经入库了");
@@ -1090,8 +1156,12 @@ export async function checkSubscription(id: string): Promise<SubscribeCheckResul
   try {
     let run: SubscriptionRun | null;
     try {
-      run = await runCheck(s);
+      run = await runCheck(s, signal);
     } catch (err) {
+      if (signal?.aborted) {
+        if (getSubscription(id)?.status === "checking") updateSubscription(id, { status: s.status === "checking" ? "idle" : s.status });
+        throw err;
+      }
       // 意料之外的错（库、某一步的 bug）：照出错收尾——退避、记下原因——不然状态卡在「在找」、下次时间还是过去的，
       // 循环每分钟又从头打一遍分享接口
       log.warn({ err, id }, `订阅「${nameOf(s)}」这一轮意外出错`);
@@ -1185,19 +1255,22 @@ let lastTickAt: number | null = null;
 
 /**
  * 跑一轮：到期的订阅顺序找。导出为函数是为了测试能直接触发，不用等一分钟。
- * 单条失败不影响其余；正在被手动找的跳过
+ * 单条失败不影响其余；正在被手动找的跳过。停服务时（signal）手上这条放手，后面的不再找
  */
-export async function tickSubscriptions(): Promise<void> {
-  const due = listDueSubscriptions(deps.now());
+export async function tickSubscriptions(signal?: AbortSignal): Promise<void> {
+  const due = listDueSubscriptions(deps.now()).map((s) => s.id);
   for (let i = 0; i < due.length; i++) {
-    const s = due[i];
-    if (checking.has(s.id)) continue;
+    if (signal?.aborted) return;
+    // 轮到它的时候再看一眼：前面几条可能找了好几分钟，这期间被暂停、删掉、改了日子的不找了
+    const s = getSubscription(due[i]);
+    if (!s || !s.enabled || s.status === "done" || s.nextCheckAt > deps.now() || checking.has(s.id)) continue;
     try {
-      await checkSubscription(s.id);
+      await checkSubscription(s.id, signal);
     } catch (err) {
+      if (signal?.aborted) return;
       log.warn({ err, id: s.id }, "订阅检查抛错");
     }
-    if (i < due.length - 1 && deps.gapMs > 0) await sleep(deps.gapMs);
+    if (i < due.length - 1 && deps.gapMs > 0) await sleep(deps.gapMs, undefined, { signal }).catch(() => {});
   }
   lastTickAt = deps.now();
 }

@@ -69,7 +69,7 @@ import resourceRoute from "./routes/resource/index.js";
 import followRoute from "./routes/follow/index.js";
 import { startFollowWatcher, stopFollowWatcher } from "./services/follow/service.js";
 import subscribeRoute from "./routes/subscribe/index.js";
-import { startSubscribeWatcher, stopSubscribeWatcher } from "./services/subscribe/service.js";
+import { recoverInterruptedSubscriptions, startSubscribeWatcher, stopSubscribeWatcher } from "./services/subscribe/service.js";
 
 // Emby 入库通知
 import { startEmbyNewWatcher, stopEmbyNewWatcher } from "./services/emby/library-new.js";
@@ -293,6 +293,12 @@ try {
   // 老配置只有「源目录」没有挂载根：查一次 115 的默认下载目录换算过来。
   // 不 await：115 被风控时不能拖住启动，推不出来下次启动再试
   void migrateLegacyCopyMount().catch((err) => app.log.warn({ err }, "旧的「复制到 OpenList」配置换算失败"));
+  // 订阅转存到一半进程就没了的剧集：收回先建好的追更。要赶在追更起来之前，不然它先拿去检查了
+  try {
+    recoverInterruptedSubscriptions();
+  } catch (err) {
+    app.log.warn({ err }, "收回没转存完的订阅失败");
+  }
   // 分享追更：有开着的订阅就接着按周期检查
   startFollowWatcher();
   startSubscribeWatcher();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SubscriptionSummary } from "@openstrm/shared";
-import { airInput, airLabel, dateModeOf, dayLabel, defaultTaskId, intervalText, phaseView, sizeLabel, subscriptionName, subscriptionOrder, suggestedAir } from "./subscribe";
+import { airInput, airLabel, dateModeOf, dayLabel, defaultTaskId, intervalText, ownedNote, phaseView, sizeLabel, subscriptionName, subscriptionOrder, suggestedAir } from "./subscribe";
 
 const NOW = new Date(2026, 11, 14, 10).getTime();
 const DAY = 86_400_000;
@@ -120,6 +120,13 @@ test("默认任务：上次选的 → 库类型对得上的 → 目录名像的 
   assert.equal(defaultTaskId(tasks.slice(0, 2), "movie", ""), "m");
   assert.equal(defaultTaskId([{ id: "x", originPath: "115" }], "movie", ""), "x", "都看不出来就第一个");
   assert.equal(defaultTaskId([], "movie", ""), "");
+});
+
+test("本地已经有了的：先问的、自动的、续到追更的各是各的说法，别一律说「不会再存」", () => {
+  assert.match(ownedNote(false, "auto", false), /不会再存/);
+  assert.match(ownedNote(false, "ask", false), /照样会先问你.*再存一份/);
+  assert.match(ownedNote(true, "auto", false), /先问你/);
+  assert.match(ownedNote(true, "auto", true), /只看追更见过没有/);
 });
 
 test("列表先后：等你确认 / 出错的在前，在找的、等上线的，停了的，入库的最后", () => {

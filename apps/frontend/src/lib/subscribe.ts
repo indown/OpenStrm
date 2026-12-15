@@ -130,6 +130,16 @@ export function suggestedAir(p: Pick<SubscribePrepare, "mediaType" | "digital" |
   return { mode: "none", from: "", to: "", note: `TMDB 上第 ${season} 季还没定日子；知道的话自己填` };
 }
 
+/**
+ * 本地已经有了的，到时候会怎样。照后端入库那一步真会做的说：自动存之前才看本地有没有；
+ * 人点了「转存」的、续到已有追更的都不看（和智能体 subscribe_add 的预览一个口径）
+ */
+export function ownedNote(tv: boolean, mode: "auto" | "ask", continues: boolean): string {
+  if (continues) return "续到追更时不看本地，只看追更见过没有，没见过的会存。";
+  if (mode === "ask") return "找到了照样会先问你，点「转存」就会再存一份。";
+  return tv ? "找到了会先问你，不会自动再存。" : "把握大的到时候不会再存。";
+}
+
 /** 弹框里的三种填法 → 提交的起止；不对的返回原因 */
 export function airInput(mode: DateMode, from: string, to: string): { airFrom: string; airTo: string } | { error: string } {
   if (mode === "none") return { airFrom: "", airTo: "" };

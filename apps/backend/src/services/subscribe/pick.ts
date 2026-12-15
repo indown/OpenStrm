@@ -6,6 +6,7 @@
  * 帖子标题是第三方写的：这里只拿它排除，证据强弱另外看文件名（evaluate.ts）
  */
 import type { ResourceHit } from "@openstrm/shared";
+import { normalizeTitle } from "../organize/parse-name.js";
 import { matchKey, matchTextOf, titleSeasons } from "../pansou/tags.js";
 import { localDayStart } from "./schedule.js";
 
@@ -32,6 +33,8 @@ export interface PickInput {
   kind: string;
   /** 不再看的分享码：看过的、等人点头的、被追更用过的 */
   seen: ReadonlySet<string>;
+  /** 认片用的写法（归一过）：片名自己带的数字（银翼杀手2049）不能当年份看 */
+  titles: ReadonlySet<string>;
   /** 认片用的年份（差 1 年以内算对上） */
   years: readonly string[];
   /** 剧集订的那一季；电影是 0 */
@@ -51,11 +54,34 @@ export interface PickOutcome {
   skipped: Partial<Record<PickSkip, number>>;
 }
 
-/** 标题里的年份：1900～2099 的四位数，前后不挨着数字，后面也不跟体积、分辨率、帧率的单位（2048MB、2160p 不是年份） */
-export function yearsInText(text: string): string[] {
-  const out = new Set<string>();
-  for (const m of text.normalize("NFKC").matchAll(/(?<![0-9])((?:19|20)\d{2})(?![0-9])(?!\s*(?:[mgkt]b?|p|i|fps|帧|x\d)(?![a-z]))/gi)) out.add(m[1]);
-  return [...out];
+/** 要认的那一部：归一过的片名（见 specTitles）和认片用的年份 */
+export interface WorkNames {
+  titles: ReadonlySet<string>;
+  years: readonly string[];
+}
+
+/**
+ * 标题里的年份：1900～2099 的四位数，前后不挨着数字，后面也不跟体积、分辨率、帧率的单位（2048MB、2160p 不是年份）。
+ * 给了 work，片名自己带的数字不算：「银翼杀手2049 4K」没写年份，「银翼杀手2049 (2017)」写的是 2017。按前后文认；
+ * 片名整个就是数字的（1917）只有头一个是片名，再出现的照算年份。正好是这部的年份的不动：TMDB 的别名里常有「沙丘2021」这种
+ */
+export function yearsInText(text: string, work?: WorkNames): string[] {
+  const clean = text.normalize("NFKC");
+  const found = [...clean.matchAll(/(?<![0-9])((?:19|20)\d{2})(?![0-9])(?!\s*(?:[mgkt]b?|p|i|fps|帧|x\d)(?![a-z]))/gi)].map((m) => ({ year: m[1], at: m.index }));
+  const inTitle = new Set<number>();
+  for (const title of found.length > 0 ? (work?.titles ?? []) : []) {
+    for (const m of title.matchAll(/(?<![0-9])(?:19|20)\d{2}(?![0-9])/g)) {
+      if (work!.years.includes(m[0])) continue;
+      const before = title.slice(0, m.index);
+      const after = title.slice(m.index + 4);
+      for (const f of found) {
+        if (f.year !== m[0] || !normalizeTitle(clean.slice(0, f.at)).endsWith(before) || !normalizeTitle(clean.slice(f.at + 4)).startsWith(after)) continue;
+        inTitle.add(f.at);
+        if (!before && !after) break;
+      }
+    }
+  }
+  return [...new Set(found.filter((f) => !inTitle.has(f.at)).map((f) => f.year))];
 }
 
 /**
@@ -122,7 +148,7 @@ export function pickCandidates(input: PickInput): PickOutcome {
     const tags = hit.tags ?? [];
     if (tags.includes("枪版")) return skip("cam");
     if (hasExcludedWord(hit.title, input.excludeWords, tags)) return skip("excluded");
-    if (yearsMismatch(yearsInText(hit.title), input.years, input.season > 1)) return skip("other-year");
+    if (yearsMismatch(yearsInText(hit.title, input), input.years, input.season > 1)) return skip("other-year");
     if (input.season > 0 && !seasonListed(hit.title, input.season)) return skip("other-season");
     if (cutoff !== null && hit.publishedAt) {
       const at = Date.parse(hit.publishedAt);

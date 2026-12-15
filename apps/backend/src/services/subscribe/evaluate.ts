@@ -128,6 +128,8 @@ function titlesOfStem(stem: string, mediaType: "movie" | "tv"): string[] {
   if (!/\p{L}/u.test(stem)) return [];
   const p = parseMediaName(stem);
   const list = [p.title, ...p.titles].filter(Boolean).flatMap(scriptVariants);
+  // 片名自己带的数字会被解析成年份（Blade.Runner.2049 → Blade Runner + 2049）：拼回去的写法也算
+  if (p.title && p.year) list.push(`${p.title}${p.year}`);
   if (mediaType === "tv") list.push(...(trailingNumber(p)?.titles ?? []));
   return list;
 }
@@ -295,7 +297,11 @@ export function evaluateShare(input: EvalInput): EvalOutcome {
     const ascii = [...t].every((ch) => ch.charCodeAt(0) < 128);
     return t.length >= (ascii ? 4 : 2) && hintNorm.includes(t);
   });
-  const hintYears = yearsInText(hintText);
+  // 两段分开认：片名整个是数字的（1917），每一段里头一个都是片名
+  const hintYears = [...new Set([input.shareTitle, input.postTitle].flatMap((t) => yearsInText(t, spec)))];
+  /** 文件名、目录名解析出来的年份；其实是片名里的数字就不算（正好是这部的年份的照算，同 yearsInText） */
+  const yearOf = (p: ParsedName): string | null =>
+    !p.year || (!spec.years.includes(p.year) && spec.titles.has(normalizeTitle(`${p.title}${p.year}`))) ? null : p.year;
   // 分享名写了季看分享名，没写看帖子标题；只说了一季才拿来补文件里没写的季，「第一季+第三季」说不准是哪一季
   const hintSeason = onlySeasonOf(titleSeasons(input.shareTitle).length > 0 ? input.shareTitle : input.postTitle);
   const hintTags = tagsFromTitles(hintText);
@@ -353,7 +359,7 @@ export function evaluateShare(input: EvalInput): EvalOutcome {
     }
 
     // 年份：文件名 → 上级目录；写了又差 1 年以上的不是这一部（tmdbid 对上的不看）
-    const year = parsed.year ?? dirs.map((d) => parseMediaName(d).year).find(Boolean) ?? null;
+    const year = yearOf(parsed) ?? dirs.map((d) => yearOf(parseMediaName(d))).find(Boolean) ?? null;
     if (identity !== "id") {
       if (year && yearsMismatch([year], spec.years, floorOnly)) {
         reject("other-year", `「${name}」是 ${year} 年的`);
@@ -536,7 +542,8 @@ function buildGroup(
 
 function evidenceOf(videos: Video[], spec: WorkSpec, strong: boolean, yearOk: (v: Video) => boolean, hintSeason: number | null): string {
   const tv = spec.mediaType === "tv";
-  const nameOf = (v: Video) => spec.names?.find((n) => normalizeTitle(n) === v.matched) ?? v.matched;
+  // 对上的是别名：TMDB 的写法没存，用文件名里那一段原样的（Dune Part One）
+  const nameOf = (v: Video) => [...(spec.names ?? []), v.parsed.title].find((n) => n && normalizeTitle(n) === v.matched) ?? v.matched;
   const head = videos[0];
   const seasonText = (v: Video) => (v.season !== null ? `，第 ${v.season} 季` : hintSeason !== null ? `，标题写着第 ${hintSeason} 季` : "，没写是第几季");
   if (videos.every((v) => v.identity === "id")) return `文件名里写着 tmdbid=${spec.tmdbId}${tv ? seasonText(head) : ""}`;

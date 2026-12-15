@@ -18,7 +18,7 @@ import { WorkPoster } from "@/components/work-poster";
 import { api, type TaskRow } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
 import { accountLabel } from "@/lib/drive";
-import { airInput, dateModeOf, defaultTaskId, phaseView, subscriptionName, suggestedAir, tmdbStatusLabel, type DateMode } from "@/lib/subscribe";
+import { airInput, dateModeOf, defaultTaskId, ownedNote, phaseView, subscriptionName, suggestedAir, tmdbStatusLabel, type DateMode } from "@/lib/subscribe";
 
 /** 从哪一部订：资源搜索页的 TMDB 候选 */
 export interface SubscribeTarget {
@@ -141,7 +141,7 @@ export function SubscribeDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workKey]);
 
-  const [season, dateMode, taskId, followId] = useWatch({ control: form.control, name: ["season", "dateMode", "taskId", "followId"] });
+  const [season, dateMode, taskId, followId, mode] = useWatch({ control: form.control, name: ["season", "dateMode", "taskId", "followId", "mode"] });
   const tv = work?.mediaType === "tv";
   const seasonNo = Number(season) || 0;
   const suggestion = useMemo(() => (prep ? suggestedAir(prep, seasonNo) : null), [prep, seasonNo]);
@@ -473,7 +473,7 @@ export function SubscribeDialog({
 
                 {ownedHere.length > 0 && (
                   <p className="text-xs text-warning">
-                    本地已经有了：{ownedHere.map((o) => `${o.taskLabel} · ${o.path}`).join("、")}。订了到时候也不会再存。
+                    {tv ? "本地已经有这一季（可能不全）" : "本地已经有了"}：{ownedHere.map((o) => `${o.taskLabel} · ${o.path}`).join("、")}。{ownedNote(tv, mode, tv && followId !== "")}
                   </p>
                 )}
                 {prepError && editing && <p className="text-xs text-muted-foreground">{prepError}（不影响改这条订阅）</p>}
