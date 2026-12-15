@@ -64,7 +64,7 @@ import { localOwned, ownedOfWork, type LocalOwned } from "../library/owned.js";
 import { pansouConn, searchSettled } from "../pansou/search.js";
 import { TmdbClient } from "../organize/identify.js";
 import { cleanValue } from "../organize/template.js";
-import { getAirInfo, type TmdbAirInfo, type TmdbDetails } from "../tmdb.js";
+import { getAirInfo, type TmdbAirInfo, type TmdbDetails, type TmdbSearchResult } from "../tmdb.js";
 import { evaluateShare, isAttachmentName, ownerOf, specTitles, type EvalGroup, type EvalPrefs, type WorkSpec } from "./evaluate.js";
 import { describeSkipped, pickCandidates, type PickCandidate } from "./pick.js";
 import { intervalOf, localDayStart, missingDue, nextCheckAt, phaseAt, SCHEDULE, timingOf } from "./schedule.js";
@@ -99,6 +99,7 @@ export const SUBSCRIBE = {
 export interface SubscribeTmdb {
   details(mediaType: SubscriptionMediaType, id: number): Promise<TmdbDetails | null>;
   airInfo(mediaType: SubscriptionMediaType, id: number): Promise<TmdbAirInfo | null>;
+  search(query: string, kind: SubscriptionMediaType | "multi", year?: string): Promise<TmdbSearchResult[]>;
 }
 
 /** 网盘那几步走 DriveProvider（测试用 setDriveProviderFactory 换假网盘）；这里是别的外部依赖和时间 */
@@ -121,7 +122,11 @@ function realTmdb(): SubscribeTmdb | null {
   if (!key) return null;
   // 片名一律按简体中文问：搜的是中文资源站（和资源搜索页的 TMDB 候选一个口径），设置里的语言可能是给刮削配的英文 / 繁体
   const client = new TmdbClient(key, "zh-CN");
-  return { details: (kind, id) => client.details(kind, id), airInfo: (kind, id) => getAirInfo(key, kind, id, "zh-CN") };
+  return {
+    details: (kind, id) => client.details(kind, id),
+    airInfo: (kind, id) => getAirInfo(key, kind, id, "zh-CN"),
+    search: (query, kind, year) => client.search(query, kind, year),
+  };
 }
 
 const realDeps: Deps = {
@@ -265,6 +270,28 @@ function defaultSeasonOf(seasons: SubscribePrepare["seasons"], next: SubscribePr
   if (next && seasons.some((s) => s.season === next.season)) return next.season;
   const upcoming = seasons.find((s) => !s.airDate || s.airDate >= today);
   return upcoming?.season ?? seasons[seasons.length - 1]?.season ?? 1;
+}
+
+export interface WorkCandidate {
+  mediaType: SubscriptionMediaType;
+  tmdbId: number;
+  title: string;
+  originalTitle: string;
+  year: string;
+}
+
+/** 按片名在 TMDB 上找是哪一部（只要电影和剧集）。带年份的两类各找一遍再按热门排到一起：混着搜的那个接口不认年份 */
+export async function searchWorks(query: string, year?: string): Promise<WorkCandidate[]> {
+  const tmdb = requireTmdb();
+  let found: TmdbSearchResult[];
+  try {
+    found = year
+      ? (await Promise.all([tmdb.search(query, "movie", year), tmdb.search(query, "tv", year)])).flat().sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+      : await tmdb.search(query, "multi");
+  } catch (err) {
+    throw upstreamError(`TMDB 没有回应：${errMsg(err)}`, {}, err);
+  }
+  return found.flatMap((r) => (r.mediaType === "person" ? [] : [{ mediaType: r.mediaType, tmdbId: r.id, title: r.title, originalTitle: r.originalTitle ?? "", year: r.year }]));
 }
 
 /** 订阅弹框要的：作品、各季、TMDB 给的日期、本地已有、同一部已有的追更和订阅 */

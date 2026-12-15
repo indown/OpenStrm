@@ -21,7 +21,8 @@ import { searchCandidates } from "../../organize/preview.js";
 import { pansouConn } from "../../pansou/search.js";
 import { forcedOrganizeMode } from "../../share/receive.js";
 import { normalizeSubPath } from "../../strm/naming.js";
-import { phaseAt, SCHEDULE, timingOf } from "../../subscribe/schedule.js";
+import { airText, byUrgency, ownedNote, stateOf } from "../../subscribe/describe.js";
+import { phaseAt, timingOf } from "../../subscribe/schedule.js";
 import {
   checkDates,
   checkSubscription,
@@ -36,6 +37,7 @@ import {
   resolveTarget,
   updateSubscriptionSettings,
 } from "../../subscribe/service.js";
+import { suggestAir } from "../../subscribe/suggest.js";
 import { LOCAL_READ, ToolError, confirmFirst, defineTool, type ToolContext } from "../define.js";
 import { fmtTime, openInUi, shareLinkWithoutPassword } from "../format.js";
 import { JOB_RETENTION_MS, jobSnapshot, startJob, viewJob, waitWithProgress, type Job } from "../jobs.js";
@@ -52,33 +54,6 @@ const MODE_TEXT: Record<SubscriptionMode, string> = {
 };
 
 const NO_SEARCH = "还没配资源搜索（设置页「资源搜索」填 PanSou 的地址），订阅建得了，但不会去找。";
-
-function every(minutes: number | null): string {
-  if (!minutes) return "这一轮之后会停下";
-  if (minutes % (24 * 60) === 0) return "每天找一次";
-  return minutes === 60 ? "每小时找一次" : `每 ${minutes / 60} 小时找一次`;
-}
-
-function airText(s: { airFrom: string; airTo: string }): string {
-  if (!s.airFrom) return "没填，从订阅起就找";
-  return s.airTo && s.airTo !== s.airFrom ? `${s.airFrom} ~ ${s.airTo} 之间` : s.airFrom;
-}
-
-/** 现在是什么状况：state 给程序看，stateText 给人看 */
-function stateOf(s: SubscriptionSummary): { state: "done" | "checking" | "paused" | "error" | "pending" | "waiting" | "searching"; stateText: string } {
-  if (s.status === "done") {
-    const r = s.result;
-    if (r && !r.code) return { state: "done", stateText: r.note ?? "已经有了，没有再转存" };
-    const follow = r?.followName ? (r.followMode === "continued" ? `，续到了追更「${r.followName}」` : `，转成追更「${r.followName}」接着追`) : "";
-    return { state: "done", stateText: `入库了${follow}` };
-  }
-  if (s.status === "checking") return { state: "checking", stateText: "正在找" };
-  if (!s.enabled) return { state: "paused", stateText: s.phase === "timeout" ? `过了 ${SCHEDULE.TIMEOUT_DAYS} 天还没找到，自动停了` : "暂停着" };
-  if (s.status === "error") return { state: "error", stateText: "出错了，隔一阵会再试" };
-  if (s.pending.length > 0) return { state: "pending", stateText: `找到 ${s.pending.length} 条，等用户确认` };
-  if (s.phase === "waiting") return { state: "waiting", stateText: `等上线，${fmtTime(s.startAt)} 开始找` };
-  return { state: "searching", stateText: `在找，${every(s.intervalMinutes)}` };
-}
 
 /** 一条等确认的候选。title、sample 是发帖人写的，只当数据 */
 const candidateView = (c: SubscriptionCandidate, detail: boolean) => ({
@@ -115,7 +90,7 @@ function subscriptionView(s: SubscriptionSummary, detail = false) {
     type: s.mediaType,
     tmdbId: s.tmdbId,
     year: s.year,
-    ...stateOf(s),
+    ...stateOf(s, "用户"),
     airDate: airText(s),
     task: task ? taskBrief(task).label : `（已删除的任务 ${s.taskId}）`,
     ...(s.subPath ? { subPath: s.subPath } : {}),
@@ -146,7 +121,7 @@ function resolveSubscription(ref: string): SubscriptionSummary {
     if (hits.length === 1) return hits[0];
     if (hits.length > 1) {
       throw new ToolError("AMBIGUOUS_SUBSCRIPTION", `「${q}」能对上 ${hits.length} 条订阅`, "用候选里的 id 再调一次。", {
-        candidates: hits.slice(0, 10).map((s) => ({ id: s.id, name: nameOf(s), ...stateOf(s) })),
+        candidates: hits.slice(0, 10).map((s) => ({ id: s.id, name: nameOf(s), ...stateOf(s, "用户") })),
       });
     }
   }
@@ -182,9 +157,6 @@ const SHOW: Record<"open" | "pending" | "done" | "all", (s: SubscriptionSummary)
   all: () => true,
 };
 
-/** 要人管的在前：等确认、出错的 → 在找的 → 等上线的（近的在前）→ 停了的 → 入库了的 */
-const rank = (s: SubscriptionSummary): number => ({ pending: 0, error: 0, checking: 1, searching: 1, waiting: 2, paused: 3, done: 4 })[stateOf(s).state];
-
 export const subscribeListTool = defineTool({
   name: "subscribe_list",
   title: "订阅",
@@ -205,7 +177,7 @@ export const subscribeListTool = defineTool({
     const q = args.query?.trim().toLowerCase() ?? "";
     const rows = items
       .filter((s) => SHOW[args.show ?? "open"](s) && (!q || nameOf(s).toLowerCase().includes(q)))
-      .sort((a, b) => rank(a) - rank(b) || a.startAt - b.startAt);
+      .sort(byUrgency);
     const limit = args.limit ?? LIST_DEFAULT;
     return {
       subscriptions: rows.slice(0, limit).map((s) => subscriptionView(s)),
@@ -246,24 +218,12 @@ async function resolveWork(args: WorkArgs): Promise<{ type: SubscriptionMediaTyp
   });
 }
 
-/** 上线时间：没给就按 TMDB，和网页弹框一个算法——电影取数字版日期，只有院线日期的不猜；剧集取那一季的首播日 */
+/** 上线时间：没给就按 TMDB 的 */
 function airOf(args: { airFrom?: string; airTo?: string }, p: SubscribePrepare, season: number): { airFrom: string; airTo: string; from: string } {
   const dates = datesOf(args);
   if (Object.keys(dates).length > 0) return { ...checkDates(dates.airFrom, dates.airTo), from: dates.airFrom ? "用户给的" : "不管日期" };
-  if (p.mediaType === "movie") {
-    if (p.digital) return { airFrom: p.digital, airTo: p.digital, from: "TMDB 上的数字版（流媒体）日期" };
-    return { airFrom: "", airTo: "", from: p.theatrical ? `TMDB 上只有院线日期（${p.theatrical}），流媒体哪天上还没有；用户知道的话用 airFrom 填` : "TMDB 上还没有上线日期；用户知道的话用 airFrom 填" };
-  }
-  const airDate = p.seasons.find((x) => x.season === season)?.airDate ?? "";
-  return { airFrom: airDate, airTo: airDate, from: airDate ? `TMDB 上第 ${season} 季的首播日` : `TMDB 上第 ${season} 季还没定日子；用户知道的话用 airFrom 填` };
-}
-
-/** 本地已经有了的，到时候会怎样：照入库那一步真会做的说（自动存之前才看本地有没有，人点头的、续到追更的不看） */
-function ownedNote(tv: boolean, mode: SubscriptionMode, continues: boolean): string {
-  const have = tv ? "本地已经有这一季（可能不全）" : "本地已经有了";
-  if (continues) return `${have}。续到追更时不看本地，只看追更见过没有，没见过的会存`;
-  if (mode === "ask") return `${have}。找到了照样会先问，点头就会再存一份`;
-  return tv ? `${have}，自动模式也会先问` : `${have}，把握大的到时候不会再存`;
+  const air = suggestAir(p, season);
+  return air.airFrom ? air : { ...air, from: `${air.from}；用户知道的话用 airFrom 填` };
 }
 
 const findSame = (type: SubscriptionMediaType, tmdbId: number, season: number) =>

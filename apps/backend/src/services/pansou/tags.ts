@@ -108,6 +108,17 @@ export function titleSeasons(title: string): Array<[number, number]> {
 }
 
 /**
+ * 把人打的片名里的季拆出来：「末日地堡 第三季」「Silo S03」→ 片名 + 3。
+ * 没写季、写了不止一季的 season 是 null；去掉季以后什么都不剩的，片名原样给
+ */
+export function splitSeason(text: string): { title: string; season: number | null } {
+  const t = text.normalize("NFKC").trim();
+  const spans = titleSeasons(t);
+  const title = t.replace(new RegExp(`${SEASON_RANGE}|${SEASON_ALL}|${SEASON_ONE}`, "gi"), " ").replace(/\s+/g, " ").trim();
+  return { title: title || t, season: spans.length === 1 && spans[0][0] === spans[0][1] ? spans[0][0] : null };
+}
+
+/**
  * 集数：更新至 12 集 / 全 30 集 / 1-30 集 / 30 集完结 / 30 集，按这个先后认。
  *   - 还在更新的（「更新至12集/共30集」「共30集 更新中」）先认「更新至」，也不标完结；
  *   - 「30集全」的「全」后面要断开，免得吃进「全景声」「全网首发」；

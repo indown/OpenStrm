@@ -184,6 +184,18 @@ test("订阅：等你确认的带两个按钮；入库了、本地已有、还�
       ],
     ]);
     assert.ok(withButtons[0].buttons[0].every((b) => b.callback_data.length <= 64), "回调数据不超过 64 字节");
+
+    // 要人看一眼的三种：带一个打开那条订阅的按钮
+    const open = [[{ text: "📌 打开这条订阅", callback_data: `sub:${id}` }]];
+    assert.equal(await notify({ type: "subscribe-missing", id, name: "沙丘2", days: 14 }), true);
+    assert.match(withButtons.at(-1)!.text, /过了上线时间 14 天还没找到/);
+    assert.deepEqual(withButtons.at(-1)!.buttons, open);
+    assert.equal(await notify({ type: "subscribe-timeout", id, name: "沙丘2", days: 60 }), true);
+    assert.match(withButtons.at(-1)!.text, /订阅已停<\/b>/);
+    assert.deepEqual(withButtons.at(-1)!.buttons, open);
+    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错" }), true);
+    assert.deepEqual(withButtons.at(-1)!.buttons, open);
+    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错" }), false, "同一条一小时只说一次");
   } finally {
     setButtonSender(null);
   }
@@ -195,12 +207,6 @@ test("订阅：等你确认的带两个按钮；入库了、本地已有、还�
   assert.match(sent.at(-1)!.text, /订阅入库了<\/b>\n繁花 第 1 季\nE01\.mkv、E02\.mkv\n→ tv\/繁花 \(2023\)\/Season 1，已生成 2 个 strm\n来自：繁花 4K\n已转成追更「繁花 第 1 季」/);
   assert.equal(await notify({ type: "subscribe-done", id: "s2", name: "沙丘2", files: [], total: 0, target: "", generated: 0, link: "", note: "本地已经有了（acc · movies · 沙丘2 (2024)），没有再转存" }), true);
   assert.match(sent.at(-1)!.text, /订阅：已经有了<\/b>\n沙丘2\n本地已经有了/);
-  assert.equal(await notify({ type: "subscribe-missing", id: "s1", name: "沙丘2", days: 14 }), true);
-  assert.match(sent.at(-1)!.text, /过了上线时间 14 天还没找到/);
-  assert.equal(await notify({ type: "subscribe-timeout", id: "s1", name: "沙丘2", days: 60 }), true);
-  assert.match(sent.at(-1)!.text, /订阅已停<\/b>/);
-  assert.equal(await notify({ type: "subscribe-failed", id: "s9", name: "沙丘2", detail: "资源搜索出错" }), true);
-  assert.equal(await notify({ type: "subscribe-failed", id: "s9", name: "沙丘2", detail: "资源搜索出错" }), false, "同一条一小时只说一次");
 
   replaceAppSettings({ ...baseline, telegram: { botToken: "t", chatId: "-100", notify: { follow: false } } });
   assert.equal(await notify({ type: "subscribe-missing", id: "s1", name: "沙丘2", days: 14 }), false);

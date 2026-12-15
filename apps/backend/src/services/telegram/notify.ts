@@ -12,7 +12,7 @@ import type { OAuthPendingRequest } from "@openstrm/shared";
 import { readAppSettings } from "../../db/repositories/settings.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { notifyPrefs, type AccountIssue, type EmbyNewGroup, type NotifyEvent, type TaskTrigger } from "../notify.js";
-import { createTelegramBot, type InlineKeyboard } from "./bot.js";
+import { createTelegramBot, type InlineButton, type InlineKeyboard } from "./bot.js";
 import { oauthNotifyBucket } from "../agent/rate-limit.js";
 import { cutText, esc, fmtDuration, taskLabel } from "./format.js";
 import { FAILURE_LABEL } from "../organize/failure-kinds.js";
@@ -166,9 +166,9 @@ function render(event: NotifyEvent): string {
       return `🔎 <b>订阅：找到一条，等你确认</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}\n要转存吗？`;
     }
     case "subscribe-missing":
-      return `⏳ <b>订阅：还没找到</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到合格的资源，之后每天找一次。日期不对的话到「追更」页改一下。`;
+      return `⏳ <b>订阅：还没找到</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到合格的资源，之后每天找一次。日期不对的话打开改一下（网页上在「追更」页）。`;
     case "subscribe-timeout":
-      return `💤 <b>订阅已停</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到，先停下不再找；要继续到「追更」页点「继续」。`;
+      return `💤 <b>订阅已停</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到，先停下不再找。要继续就打开点「继续找」（网页上在「追更」页）。`;
     case "subscribe-failed":
       return `❌ <b>订阅出错</b>\n${esc(event.name)}\n${esc(event.detail)}`;
     case "update-available":
@@ -254,6 +254,9 @@ export const FOLLOW_REJECT_ACTION = "fpr";
 /** 订阅「找到一条，等你确认」通知里的两个按钮：`spa:<订阅 id>:<分享码>` 转存、`spr:<订阅 id>:<分享码>` 不是这个 */
 export const SUBSCRIBE_ACCEPT_ACTION = "spa";
 export const SUBSCRIBE_REJECT_ACTION = "spr";
+/** 打开一条订阅的卡片（subscribe.ts）：`sub:<订阅 id>` */
+export const SUBSCRIBE_OPEN_ACTION = "sub";
+export const openSubscriptionButton = (id: string, text = "📌 打开这条订阅"): InlineButton => ({ text, callback_data: `${SUBSCRIBE_OPEN_ACTION}:${id}` });
 
 const SCOPE_TEXT: Record<string, string> = { read: "查看", run: "运行", write: "改网盘", danger: "危险操作" };
 
@@ -387,16 +390,17 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
         break;
       // 订阅是追更的前一段（剧集入库后就转成追更），归在同一个开关下
       case "subscribe-done":
+        if (!prefs.follow) return false;
+        text = render(event);
+        break;
+      // 要人看一眼的：带个按钮，改日期、继续找、找一次都在那张卡片上
       case "subscribe-missing":
       case "subscribe-timeout":
-        if (!prefs.follow) return false;
-        text = render(event);
-        break;
       case "subscribe-failed":
         if (!prefs.follow) return false;
-        if (throttled(`subscribe-failed:${event.id}`)) return false;
-        text = render(event);
-        break;
+        if (event.type === "subscribe-failed" && throttled(`subscribe-failed:${event.id}`)) return false;
+        await buttonSender(telegram.chatId, render(event), [[openSubscriptionButton(event.id)]]);
+        return true;
       case "subscribe-candidate": {
         if (!prefs.follow) return false;
         text = render(event);

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchKey, matchTextOf, titleSeasons, titleTags } from "./tags.js";
+import { matchKey, matchTextOf, splitSeason, titleSeasons, titleTags } from "./tags.js";
 
 const cases: Array<[string, string[]]> = [
   // 电影
@@ -170,4 +170,23 @@ test("按词匹配：看不见的字符（零宽、韩文填充符）不算，�
   assert.ok(hits(`枪${filler}版`, "沙丘2 枪版"));
   assert.ok(hits("TC", `Movie T${zeroWidth}C 2024`));
   assert.equal(matchKey(`预${filler}告`), matchKey("预告"));
+});
+
+test("人打的片名里的季拆出来", () => {
+  const cases: Array<[string, string, number | null]> = [
+    ["末日地堡 第三季", "末日地堡", 3],
+    ["末日地堡第3季", "末日地堡", 3],
+    ["Silo S03", "Silo", 3],
+    ["silo season 4", "silo", 4],
+    ["末日地堡", "末日地堡", null],
+    // 数字是片名的一部分，不是季
+    ["沙丘2", "沙丘2", null],
+    ["银翼杀手2049", "银翼杀手2049", null],
+    ["9号秘事 第九季", "9号秘事", 9],
+    // 写了不止一季：不猜是哪一季，片名照样干净
+    ["权力的游戏 第1-3季", "权力的游戏", null],
+    ["权力的游戏 S01-S03", "权力的游戏", null],
+    ["第三季", "第三季", 3],
+  ];
+  for (const [text, title, season] of cases) assert.deepEqual(splitSeason(text), { title, season }, text);
 });

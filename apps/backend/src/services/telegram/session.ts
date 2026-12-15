@@ -4,6 +4,8 @@
  * 进程重启就没了——十分钟内没点的按钮再点会提示"已过期，重新发一次链接"。
  */
 import { randomBytes } from "node:crypto";
+import type { SubscribePrepare, SubscriptionMediaType, SubscriptionMode } from "@openstrm/shared";
+import type { CalendarState } from "./calendar.js";
 
 /** 选完目的地后的目录浏览状态：往哪一层放、当前层有哪些子目录（按钮按序号引用，中文目录名塞不进 callback_data 的 64 字节） */
 export interface BrowseState {
@@ -35,6 +37,23 @@ export interface SearchHit {
   followed?: "active" | "stopped";
 }
 
+/** 正在订的这一部：卡片上现在填着什么 */
+export interface SubscribeDraft {
+  prep: SubscribePrepare;
+  season: number;
+  airFrom: string;
+  airTo: string;
+  /** 日期从哪来，或者为什么没有；人自己点的是空串 */
+  airSource: string;
+  taskId: string;
+  subPath: string;
+  mode: SubscriptionMode;
+  /** 续到哪条已有的追更；不续是空串 */
+  followId: string;
+  /** 要说一声的（要的那一季 TMDB 上还没有） */
+  note?: string;
+}
+
 export type PendingAction =
   | { kind: "offline"; urls: string[]; browse?: BrowseState }
   | {
@@ -63,6 +82,28 @@ export type PendingAction =
       filter: SearchHitKind | null;
       page: number;
       /** 搜索列表不浏览目录；写上是为了在联合类型上照样能读 .browse */
+      browse?: undefined;
+    }
+  | {
+      /** 订一部：选是哪一部 → 卡片上改 → 订 */
+      kind: "subscribe";
+      query: string;
+      /** TMDB 上找到的，按钮按序号认 */
+      works: Array<{ mediaType: SubscriptionMediaType; tmdbId: number; title: string; originalTitle: string; year: string }>;
+      /** 片名里写了要哪一季 */
+      season: number | null;
+      draft?: SubscribeDraft;
+      cal?: CalendarState;
+      browse?: BrowseState;
+    }
+  | {
+      /** 改一条已有订阅的上线时间 */
+      kind: "subscribe-date";
+      id: string;
+      name: string;
+      airFrom: string;
+      airTo: string;
+      cal: CalendarState;
       browse?: undefined;
     };
 

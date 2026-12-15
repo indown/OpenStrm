@@ -57,6 +57,7 @@ before(async () => {
           ? { id, mediaType: "movie", title: "沙丘2", originalTitle: "Dune: Part Two", enTitle: "Dune: Part Two", year: "2024", posterUrl: "", imdbId: "", genreIds: [], countries: [], originalLanguage: "en", aliases: [], collection: null }
           : null,
       airInfo: async () => ({ status: "Released", overview: "", releaseDate: "2024-02-27", releases: [{ country: "US", type: 4, date: "2024-04-16" }], firstAirDate: "", seasons: [], nextEpisode: null }),
+      search: async () => [],
     }),
   });
 

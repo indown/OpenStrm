@@ -8,7 +8,8 @@
  *   - 只回应白名单里的用户；私聊里未授权的人会收到自己的 id（方便管理员加白名单），群里一律不理
  *   - 群聊只认设置里的 chatId 那一个群
  *   - 按钮回调同样过白名单（以前只查文字命令，群里谁都能点"启动"）
- *   - 会产生副作用的动作各有一个开关：allowTaskStart / allowOfflineAdd / allowShareReceive，默认全关
+ *   - 会产生副作用的动作各有一个开关：allowTaskStart / allowOfflineAdd / allowShareReceive，默认全关；
+ *     订阅（subscribe.ts）是以后的一次转存，归 allowShareReceive
  *   - 网页客户端的 OAuth 授权请求（批准 / 拒绝按钮）不另设开关：通知本身只发给管理员配的那个聊天，点的人还要过白名单
  */
 import type { AppSettings, LibrarySearchResult, OAuthPendingRequest, TaskDefinition, TaskExecutionSummary } from "@openstrm/shared";
@@ -42,9 +43,20 @@ import {
   SUBSCRIBE_ACCEPT_ACTION,
   SUBSCRIBE_REJECT_ACTION,
   oauthRequestText,
+  openSubscriptionButton,
 } from "./notify.js";
 import { getSubscription } from "../../db/repositories/subscriptions.js";
-import { nameOf as subscriptionName, resolveCandidate } from "../subscribe/service.js";
+import {
+  checkSubscription,
+  createSubscription,
+  listSubscriptionSummaries,
+  nameOf as subscriptionName,
+  prepareSubscribe,
+  removeSubscription,
+  resolveCandidate,
+  searchWorks,
+  updateSubscriptionSettings,
+} from "../subscribe/service.js";
 import type { DriveKind, ShareListPage } from "../drive/types.js";
 import { applyRelink, continuedFollows, previewRelink, resolvePending, type RelinkResult } from "../follow/service.js";
 import { listWholeShareDir } from "../drive/share-walk.js";
@@ -53,6 +65,7 @@ import { keywordFromName } from "../pansou/normalize.js";
 import { PANSOU_NOT_CONFIGURED, pansouConn, searchSettled, type SettledResult } from "../pansou/search.js";
 import { searchLibrary } from "../library/search.js";
 import { getAll } from "../../db/repositories/media-library.js";
+import { messageOf } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
 import {
   createPending,
@@ -65,7 +78,19 @@ import {
   type SearchHitKind,
 } from "./session.js";
 import { clamp, cutText, describeRun, esc, fmtTime, shortName, taskLabel } from "./format.js";
-import type { BotCommand, BotLike, InlineKeyboard, TelegramCallbackQuery, TelegramChat, TelegramMessage, TelegramUpdate, TelegramUser } from "./bot.js";
+import {
+  SUBSCRIBE_ACTIONS,
+  SUBSCRIBE_TASK_ACTION,
+  canSubscribe,
+  placeDraft,
+  pressSubscribe,
+  sendSubscriptions,
+  startSubscribe,
+  subscribeFromSearch,
+  type Press,
+  type SubscribeBotDeps,
+} from "./subscribe.js";
+import { edit, type BotCommand, type BotLike, type InlineKeyboard, type TelegramCallbackQuery, type TelegramChat, type TelegramMessage, type TelegramUpdate, type TelegramUser } from "./bot.js";
 
 const log = moduleLogger("telegram");
 
@@ -76,6 +101,7 @@ export const BOT_COMMANDS: BotCommand[] = [
   { command: "history", description: "最近的执行记录" },
   { command: "offline", description: "最近的云下载" },
   { command: "s", description: "搜资源：/s 片名" },
+  { command: "sub", description: "订阅：/sub 片名，上线后自动入库" },
   { command: "cancel", description: "取消正在运行的任务" },
   { command: "id", description: "查看自己的用户 id" },
   { command: "help", description: "使用说明" },
@@ -110,7 +136,7 @@ export interface AccountBrief {
   share: boolean;
 }
 
-export interface CommandDeps {
+export interface CommandDeps extends SubscribeBotDeps {
   settings(): AppSettings;
   listTasks(): TaskDefinition[];
   /** 账号和它们的网盘类型：云下载只认 115 账号的任务，转存只认和分享同类且能转存的账号的任务 */
@@ -339,6 +365,14 @@ const realDeps: CommandDeps = {
       return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
     }
   },
+  tmdbConfigured: () => Boolean(readAppSettings().tmdb?.apiKey?.trim()),
+  searchWorks,
+  prepareSubscribe,
+  listSubscriptions: () => listSubscriptionSummaries().items,
+  createSubscription,
+  updateSubscription: updateSubscriptionSettings,
+  removeSubscription,
+  checkSubscription: (id) => checkSubscription(id),
 };
 
 /** 机器人上续链接只做证据够的三种关系；别的来源要人在追更页看过预览再确认 */
@@ -519,6 +553,11 @@ async function handleCommand(bot: BotLike, chatId: string, cmd: string, args: st
     case "/s":
     case "/search":
       return startSearch(bot, chatId, userId, args);
+    case "/sub":
+    case "/subscribe": {
+      const talk = { bot, chatId, userId, settings: deps.settings(), deps };
+      return args ? startSubscribe(talk, args) : sendSubscriptions(talk);
+    }
     default:
       await bot.sendMessage(chatId, `不认识的命令 ${esc(cmd)}，用 /help 看看有哪些。`);
   }
@@ -541,6 +580,7 @@ function helpText(settings: AppSettings): string {
     "/history 最近的执行记录",
     "/offline 最近的云下载",
     `/s 片名 先搜收藏夹，再搜网盘分享和磁力（${deps.resourceSearchConfigured() ? "私聊里直接发片名也行" : "网上搜要先在设置页配置资源搜索，现在只搜收藏夹"}）`,
+    `/sub 片名 订阅：还没上线的先订上，到时间自动找、自动存（${p.shareReceive ? "已开启" : "要开「允许转存分享」"}）；不带片名看在等哪些`,
     "/cancel 取消正在运行的任务",
     "/id 查看 chat id",
   ].join("\n");
@@ -805,16 +845,27 @@ async function finishShare(
 
 /* ------------------------------- 目的地浏览（云下载 / 转存共用） ------------------------------- */
 
-/** 会浏览目的地的两种动作；搜索结果列表不浏览目录 */
-type BrowsableAction = Exclude<PendingAction, { kind: "search" }>;
+/** 会浏览目的地的三种动作；搜索结果列表、改日期不浏览目录 */
+type BrowsableAction = Extract<PendingAction, { kind: "offline" | "share" | "subscribe" }>;
 
 const BROWSE_PAGE_SIZE = 10;
 
-function browsePerm(settings: AppSettings, kind: "offline" | "share"): string | null {
+function browsePerm(settings: AppSettings, kind: PendingAction["kind"]): string | null {
   const p = perms(settings);
-  if (kind === "offline" && !p.offlineAdd) return "云下载功能已关闭";
-  if (kind === "share" && !p.shareReceive) return "分享转存功能已关闭";
-  return null;
+  if (kind === "offline") return p.offlineAdd ? null : "云下载功能已关闭";
+  return p.shareReceive ? null : "分享转存功能已关闭";
+}
+
+/** 目录浏览里每种动作各自的说法：放什么、往哪放、定下来的按钮 */
+function browseWords(action: BrowsableAction): { what: string; to: string; go: string } {
+  switch (action.kind) {
+    case "offline":
+      return { what: `☁️ ${action.urls.length} 条链接`, to: "下载到", go: "⬇️ 就放这里" };
+    case "share":
+      return { what: `📦 <b>${esc(action.name)}</b>`, to: "转存到", go: "⬇️ 就存这里" };
+    case "subscribe":
+      return { what: `📌 订阅 <b>${esc(action.draft?.prep.title ?? action.query)}</b>`, to: "存到", go: "⬇️ 就存这里" };
+  }
 }
 
 /** 浏览界面：往哪放 + 子目录按钮（分页，按序号回调）+ 就放这里 / 返回 / 取消 */
@@ -826,19 +877,19 @@ function renderBrowse(
   browse: BrowseState,
 ): { text: string; buttons: InlineKeyboard } {
   const copy = browse.openlistBase != null;
-  const offline = action.kind === "offline";
+  const words = browseWords(action);
   const target = [root, ...browse.segments].join("/");
   const pages = Math.max(1, Math.ceil(browse.dirs.length / BROWSE_PAGE_SIZE));
   const page = Math.min(browse.page, pages - 1);
   const lines = [
-    offline ? `☁️ ${action.urls.length} 条链接` : `📦 <b>${esc(action.name)}</b>`,
-    `${copy ? `115 下完后，${copyEngineLabel(copyEngineOf(deps.settings()))} 复制到` : offline ? "下载到" : "转存到"}：<b>${esc(target)}</b>`,
+    words.what,
+    `${copy ? `115 下完后，${copyEngineLabel(copyEngineOf(deps.settings()))} 复制到` : words.to}：<b>${esc(target)}</b>`,
     browse.dirs.length === 0
       ? "这一层没有子文件夹。"
       : `子文件夹 ${browse.dirs.length} 个${pages > 1 ? `（第 ${page + 1}/${pages} 页）` : ""}，点进去，或者就放这一层：`,
   ];
   const buttons: InlineKeyboard = [
-    [{ text: copy ? "⬇️ 就复制到这里" : offline ? "⬇️ 就放这里" : "⬇️ 就存这里", callback_data: `go:${token}` }],
+    [{ text: copy ? "⬇️ 就复制到这里" : words.go, callback_data: `go:${token}` }],
   ];
   const start = page * BROWSE_PAGE_SIZE;
   for (let i = start; i < Math.min(start + BROWSE_PAGE_SIZE, browse.dirs.length); i++) {
@@ -850,7 +901,8 @@ function renderBrowse(
   if (pager.length > 0) buttons.push(pager);
   const tail: InlineKeyboard[number] = [];
   if (browse.segments.length > 0) tail.push({ text: "↩️ 返回上一级", callback_data: `nav:${token}:up` });
-  tail.push({ text: "取消", callback_data: `drop:${token}` });
+  // 订阅的卡片还填着别的：不换目录就回到卡片，别把整张丢了
+  tail.push(action.kind === "subscribe" ? { text: "↩️ 不换了", callback_data: `sbn:${token}:card` } : { text: "取消", callback_data: `drop:${token}` });
   buttons.push(tail);
   return { text: clamp(lines.join("\n")), buttons };
 }
@@ -951,6 +1003,7 @@ function renderSearch(token: string, s: SearchAction): { text: string; buttons: 
   if (page > 0) pager.push({ text: "⬅️ 上一页", callback_data: `srp:${token}:${page - 1}` });
   if (page < pages - 1) pager.push({ text: "➡️ 下一页", callback_data: `srp:${token}:${page + 1}` });
   if (pager.length > 0) buttons.push(pager);
+  if (canSubscribe({ settings: deps.settings(), deps })) buttons.push([subscribeFromSearch(token)]);
   buttons.push([{ text: "取消", callback_data: `drop:${token}` }]);
   return { text: clamp(lines.join("\n")), buttons };
 }
@@ -1076,7 +1129,11 @@ async function finishSearch(bot: BotLike, chatId: string, userId: number, kw: st
     } else {
       text = `没搜到「${esc(kw)}」：换个说法（去掉年份、用别名或英文名）再试。`;
     }
-    await edit(bot, chatId, messageId, library.length ? [...library, "", `网上：${text}`].join("\n") : text);
+    // 没有能用的，多半是还没上线：顺手就能订
+    const subscribe = canSubscribe({ settings: deps.settings(), deps })
+      ? [[subscribeFromSearch(createPending(chatId, userId, { kind: "search", keyword: kw, hits: [], totals: {}, filter: null, page: 0 }))]]
+      : undefined;
+    await edit(bot, chatId, messageId, library.length ? [...library, "", `网上：${text}`].join("\n") : text, subscribe);
     return;
   }
   const action: SearchAction = { kind: "search", keyword: kw, hits, totals, ...(blocked ? { blocked } : {}), ...(library.length ? { library } : {}), filter: null, page: 0 };
@@ -1097,16 +1154,6 @@ function followKeyword(follow: { name: string; shareCode: string }): string {
 
 /* ------------------------------- 按钮回调 ------------------------------- */
 
-async function edit(bot: BotLike, chatId: string, messageId: number | undefined, text: string, buttons?: InlineKeyboard): Promise<void> {
-  if (messageId != null) {
-    const r = await bot.editMessage(chatId, messageId, text, buttons);
-    // 同一个按钮连点两下，第二次内容没变，Telegram 回「message is not modified」：当成改好了，别再发一条一样的。
-    // 这是个 400，TelegramBot 把原话放在 error 里，description 是空的
-    if (r.ok || /message is not modified/i.test(r.error ?? r.description ?? "")) return;
-  }
-  await bot.sendMessage(chatId, text, buttons ? { buttons } : undefined);
-}
-
 async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<void> {
   const settings = deps.settings();
   const chat = q.message?.chat;
@@ -1123,8 +1170,10 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
   const data = q.data ?? "";
   const [action, ...rest] = data.split(":");
   const arg = rest.join(":");
+  const press: Press = { bot, chatId, userId: q.from.id, settings, deps, queryId: q.id, messageId };
 
   try {
+    if (SUBSCRIBE_ACTIONS.has(action)) return await pressSubscribe(press, action, arg);
     switch (action) {
       case "noop":
         await bot.answerCallback(q.id);
@@ -1245,7 +1294,9 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
         const r = await deps.resolveSubscribeCandidate(subId, code, accept ? "accept" : "reject");
         const head = r.name ? `订阅「<b>${esc(r.name)}</b>」` : "订阅";
-        await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`));
+        // 没办完的留个回去的口子：还有别的候选要看
+        const next = accept && r.ok ? undefined : [[openSubscriptionButton(subId)]];
+        await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`), next);
         return;
       }
       case "frl": {
@@ -1273,14 +1324,15 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         return;
       }
       case "ofl":
-      case "shr": {
+      case "shr":
+      case SUBSCRIBE_TASK_ACTION: {
         const [token, dest] = arg.split(":");
-        const kind = action === "ofl" ? "offline" : "share";
+        const kind = action === "ofl" ? "offline" : action === "shr" ? "share" : "subscribe";
         // 只看不取：选完任务还要逐层进目录，token 要一直用到「就放这里」。
         // 顺带修掉一个老毛病：以前先 take 再验用户，白名单里别人一点就把你的操作弄没了
         const pending = peekPending(token);
-        if (!pending || pending.action.kind === "search" || pending.action.kind !== kind) {
-          await bot.answerCallback(q.id, "已过期，请重新发一次链接", { alert: true });
+        if (!pending || pending.action.kind === "search" || pending.action.kind === "subscribe-date" || pending.action.kind !== kind) {
+          await bot.answerCallback(q.id, kind === "subscribe" ? "已过期，重新发一次 /sub 片名" : "已过期，请重新发一次链接", { alert: true });
           return;
         }
         if (pending.userId !== q.from.id) {
@@ -1313,11 +1365,17 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         if (!task) {
           takePending(token);
           await bot.answerCallback(q.id, "任务不存在");
-          await edit(bot, chatId, messageId, "这个任务已经不存在了，请重新发一次链接。");
+          await edit(bot, chatId, messageId, "这个任务已经不存在了，请重新发一次。");
           return;
         }
         await bot.answerCallback(q.id, "读取目录…");
-        await showBrowse(bot, chatId, messageId, token, pending.action, task, []);
+        try {
+          await showBrowse(bot, chatId, messageId, token, pending.action, task, []);
+        } catch (err) {
+          if (pending.action.kind !== "subscribe") throw err;
+          // 订阅到时候会自己建目录：现在读不到（还没建、账号一时连不上）也能选，就放在任务目录下
+          await placeDraft(press, token, pending.action, task, "", `没读到子文件夹（${messageOf(err)}），先按放在任务目录下填的`);
+        }
         return;
       }
       case "nav":
@@ -1326,7 +1384,7 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         const pending = peekPending(token);
         const browse = pending?.action.browse;
         if (!pending || !browse) {
-          await bot.answerCallback(q.id, "已过期，请重新发一次链接", { alert: true });
+          await bot.answerCallback(q.id, "已过期，请重新发一次", { alert: true });
           return;
         }
         if (pending.userId !== q.from.id) {
@@ -1344,14 +1402,19 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         if (copyBase == null && !task) {
           takePending(token);
           await bot.answerCallback(q.id, "任务不存在");
-          await edit(bot, chatId, messageId, "这个任务已经不存在了，请重新发一次链接。");
+          await edit(bot, chatId, messageId, "这个任务已经不存在了，请重新发一次。");
           return;
         }
         const root = copyBase ?? task!.originPath;
         if (action === "go") {
+          const subPath = browse.segments.join("/");
+          if (pending.action.kind === "subscribe") {
+            // 订阅选目录只是填卡片上的一项，还没到订的时候
+            await bot.answerCallback(q.id);
+            return await placeDraft(press, token, pending.action, task!, subPath);
+          }
           // 提交才取走：连点两下不会重复提交
           takePending(token);
-          const subPath = browse.segments.join("/");
           if (pending.action.kind === "offline") {
             await bot.answerCallback(q.id, "提交中…");
             if (copyBase != null) {

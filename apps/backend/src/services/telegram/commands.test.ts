@@ -363,7 +363,7 @@ test("贴磁力链接：选任务后先浏览子目录，可逐层进入，「�
 
   await handleUpdate(bot, cb(go.callback_data));
   assert.equal(calls.length, 1, "提交后 token 已取走，再点不会重复提交");
-  assert.equal(answered.at(-1), "已过期，请重新发一次链接");
+  assert.equal(answered.at(-1), "已过期，请重新发一次");
 });
 
 test("贴磁力链接：配置了 OpenList 复制才多一个目的地按钮，可进目的子目录再提交", async () => {
@@ -871,7 +871,7 @@ test("搜索列表的按钮：翻页、筛选的值不对就不理；取消只�
 
   for (const data of [`ofl:${token}:t1`, `shr:${token}:t1`, `nav:${token}:up`, `go:${token}:x`]) {
     await handleUpdate(bot, cb(data));
-    assert.equal(answered.at(-1), "已过期，请重新发一次链接", data);
+    assert.match(answered.at(-1)!, /^已过期，请重新发一次/, data);
   }
 
   // 同一个按钮连点两下：第二次 Telegram 回 not modified，当成改好了；别的编辑失败照旧补发一条

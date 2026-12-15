@@ -73,6 +73,17 @@ export interface BotLike {
   answerCallback(callbackId: string, text?: string, opts?: { alert?: boolean }): Promise<TelegramResponse>;
 }
 
+/** 改写一条消息；没有可改的、改不动的（太久以前的）另发一条 */
+export async function edit(bot: BotLike, chatId: string, messageId: number | undefined, text: string, buttons?: InlineKeyboard): Promise<void> {
+  if (messageId != null) {
+    const r = await bot.editMessage(chatId, messageId, text, buttons);
+    // 同一个按钮连点两下，第二次内容没变，Telegram 回「message is not modified」：当成改好了，别再发一条一样的。
+    // 这是个 400，TelegramBot 把原话放在 error 里，description 是空的
+    if (r.ok || /message is not modified/i.test(r.error ?? r.description ?? "")) return;
+  }
+  await bot.sendMessage(chatId, text, buttons ? { buttons } : undefined);
+}
+
 /** Bot API 地址。默认官方；连不上 api.telegram.org 的环境可以用 TELEGRAM_API_BASE 指到自己的反代 */
 function telegramApiBase(): string {
   return (process.env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, "");

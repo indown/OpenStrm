@@ -24,7 +24,7 @@ import type { FilesLandedEvent } from "../events.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import type { NotifyEvent } from "../notify.js";
 import { __test_resetFollows, checkFollow, createFollow, deleteFollow, setFollowServiceDeps } from "../follow/service.js";
-import type { TmdbAirInfo, TmdbDetails } from "../tmdb.js";
+import type { TmdbAirInfo, TmdbDetails, TmdbSearchResult } from "../tmdb.js";
 import {
   __test_resetSubscribe,
   checkSubscription,
@@ -34,6 +34,7 @@ import {
   recoverInterruptedSubscriptions,
   removeSubscription,
   resolveCandidate,
+  searchWorks,
   setSubscribeServiceDeps,
   tickSubscriptions,
   updateSubscriptionSettings,
@@ -137,6 +138,8 @@ const AIR = new Map<string, TmdbAirInfo>([
     }),
   ],
 ]);
+/** 按片名找：「种类:片名」，带年份的「种类:片名:年份」 */
+let TMDB_FOUND: Record<string, TmdbSearchResult[]> = {};
 let tmdbOn = true;
 /** 给了就让 TMDB 详情等它（测同时建两次） */
 let tmdbGate: Promise<void> | null = null;
@@ -211,6 +214,7 @@ before(() => {
               return DETAILS.get(`${kind}:${id}`) ?? null;
             },
             airInfo: async (kind, id) => AIR.get(`${kind}:${id}`) ?? null,
+            search: async (query, kind, year) => TMDB_FOUND[`${kind}:${query}${year ? `:${year}` : ""}`] ?? [],
           }
         : null,
     owned: async () => {
@@ -244,6 +248,7 @@ beforeEach(async () => {
   searchError = null;
   onSearch = null;
   tmdbOn = true;
+  TMDB_FOUND = {};
   tmdbGate = null;
   ownedError = null;
   owned = new Map();
@@ -699,6 +704,21 @@ test("订了两个多月才改日期：改成「已经上线」、过去的某�
     await checkSubscription(s.id);
     assert.equal(getSubscription(s.id)!.enabled, false, "再过 60 天照样停");
   }
+});
+
+test("按片名找是哪一部：只要电影和剧集；带年份的两类各找一遍，热门的在前，哪一类都不会被挤掉", async () => {
+  const work = (id: number, mediaType: "movie" | "tv" | "person", title: string, popularity: number): TmdbSearchResult => ({ id, mediaType, title, originalTitle: title, year: "2022", posterUrl: "", overview: "", popularity });
+  TMDB_FOUND = {
+    "multi:怪物": [work(1, "tv", "怪物", 5), work(2, "person", "某人", 9), work(3, "movie", "怪物", 1)],
+    "movie:怪物:2022": Array.from({ length: 10 }, (_, i) => work(10 + i, "movie", `怪物 ${i}`, 3)),
+    "tv:怪物:2022": [work(30, "tv", "怪物", 80)],
+  };
+  assert.deepEqual((await searchWorks("怪物")).map((w) => `${w.mediaType}:${w.tmdbId}`), ["tv:1", "movie:3"]);
+  const dated = await searchWorks("怪物", "2022");
+  assert.equal(dated.length, 11);
+  assert.equal(dated[0].tmdbId, 30);
+  tmdbOn = false;
+  await assert.rejects(searchWorks("怪物"), /订阅要先配 TMDB/);
 });
 
 test("订一部早就上线了的（日期是两年前）：马上开始找，不会一订上就停", async () => {

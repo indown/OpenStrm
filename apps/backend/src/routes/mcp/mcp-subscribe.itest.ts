@@ -127,7 +127,7 @@ before(async () => {
     random: () => 0.5,
     gapMs: 0,
     search: async (keyword) => hits[keyword] ?? [],
-    tmdb: () => (readAppSettings().tmdb?.apiKey ? { details: async (kind, id) => WORKS[`${kind}:${id}`]?.details ?? null, airInfo: async (kind, id) => WORKS[`${kind}:${id}`]?.air ?? null } : null),
+    tmdb: () => (readAppSettings().tmdb?.apiKey ? { details: async (kind, id) => WORKS[`${kind}:${id}`]?.details ?? null, airInfo: async (kind, id) => WORKS[`${kind}:${id}`]?.air ?? null, search: stubTmdb.search } : null),
     owned: async () => owned,
   });
   await writeAuthPassword("mcp-subscribe-pw");
