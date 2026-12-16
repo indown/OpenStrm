@@ -8,6 +8,8 @@ import {
   dateModeOf,
   dayLabel,
   defaultTaskId,
+  gbLimit,
+  gbLimitOk,
   hasLeftover,
   intervalText,
   isFailing,
@@ -338,4 +340,14 @@ test("多久以后、存到哪、按片名找", () => {
   assert.ok(matchesTitle(sub(), "part TWO"), "原名也认，大小写不算");
   assert.ok(!matchesTitle(sub(), "繁花"));
   assert.ok(matchesTitle(sub(), "  "), "没填就是全部");
+});
+
+test("设置页的大小上限：空着是不限；填得不对的回 NaN 拦住保存，不能当成不限（评审）", () => {
+  assert.equal(gbLimit(""), undefined);
+  assert.equal(gbLimit("  "), undefined);
+  assert.equal(gbLimit("5"), 5);
+  assert.equal(gbLimit("2.5"), 2.5);
+  for (const bad of ["5000", "0", "-1", "abc", "5GB"]) assert.ok(Number.isNaN(gbLimit(bad)), bad);
+  assert.ok(gbLimitOk(undefined) && gbLimitOk(1000) && gbLimitOk(0.5));
+  assert.ok(!gbLimitOk(Number.NaN) && !gbLimitOk(1001) && !gbLimitOk(0));
 });

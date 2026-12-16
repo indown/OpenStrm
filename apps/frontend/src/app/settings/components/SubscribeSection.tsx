@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SubscribeSettings } from "@openstrm/shared";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TagInput } from "@/components/ui/tag-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { gbLimit, gbLimitOk } from "@/lib/subscribe";
 
 /** 不要的词落一个标签：去空白，太长的截到 30 个字（后端同样的上限） */
 function normalizeWord(raw: string): string | null {
@@ -18,14 +19,17 @@ function dedupe(list: string[]): string[] {
   return list.filter((w, i) => list.findIndex((x) => x.toLowerCase() === w.toLowerCase()) === i);
 }
 
-/** 大小上限的输入框：打字时原样留着，合法的正数才写回去；空着是不限 */
+/** 大小上限的输入框：打字时原样留着；空着是不限，填得不对的写回 NaN，保存时表单校验会拦住（settings/page.tsx 的 schema） */
 function GbInput({ id, value, onChange }: { id: string; value: number | undefined; onChange: (v: number | undefined) => void }) {
   const [text, setText] = useState(value === undefined ? "" : String(value));
+  /** 上一次自己写回去的。表单转一圈回来的还是它，就不用它改输入框：打到一半的「5.」「5000」会被改掉，提示也没机会看到 */
+  const reported = useRef(value);
   useEffect(() => {
-    setText((prev) => (Number(prev) === value || (prev.trim() === "" && value === undefined) ? prev : value === undefined ? "" : String(value)));
+    if (Object.is(value, reported.current)) return;
+    reported.current = value;
+    setText(value === undefined || Number.isNaN(value) ? "" : String(value));
   }, [value]);
-  const n = Number(text);
-  const bad = text.trim() !== "" && !(Number.isFinite(n) && n > 0 && n <= 1000);
+  const bad = !gbLimitOk(gbLimit(text));
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
@@ -34,12 +38,13 @@ function GbInput({ id, value, onChange }: { id: string; value: number | undefine
           inputMode="decimal"
           className="w-32"
           placeholder="不限"
+          aria-invalid={bad}
           value={text}
           onChange={(e) => {
-            const raw = e.target.value;
-            setText(raw);
-            const v = Number(raw);
-            onChange(raw.trim() !== "" && Number.isFinite(v) && v > 0 && v <= 1000 ? v : undefined);
+            const next = gbLimit(e.target.value);
+            setText(e.target.value);
+            reported.current = next;
+            onChange(next);
           }}
         />
         <span className="text-sm text-muted-foreground">GB</span>

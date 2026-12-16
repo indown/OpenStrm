@@ -536,8 +536,10 @@ export function updateSubscriptionSettings(id: string, input: UpdateSubscription
   const resume = input.enabled === true && !s.enabled;
   if (input.enabled !== undefined) patch.enabled = input.enabled;
   if (resume) Object.assign(patch, { resumedAt: now, status: "idle", lastError: "", errorStreak: 0, missingNotified: false });
-  // 改了上线时间：「多久没找到」从这一刻重新算。订了两个多月才说「已经上线」的，不能找一次没找到就停了
+  // 改了上线时间：「多久没找到」从这一刻重新算。订了两个多月才说「已经上线」的，不能找一次没找到就停了。
+  // 上回没找成的也不算了：下一次什么时候找是按新日子排的，退避和那句错都是旧的
   if (datesChanged) Object.assign(patch, { resumedAt: now, missingNotified: false });
+  if (datesChanged && s.errorStreak > 0) Object.assign(patch, { errorStreak: 0, lastError: "", ...(s.status === "error" ? { status: "idle" } : {}) });
   if (resume || datesChanged) patch.nextCheckAt = firstCheckAt({ ...s, ...patch }, now);
   const updated = updateSubscription(id, patch) ?? s;
   if (updated.enabled) startSubscribeWatcher();
@@ -764,18 +766,23 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
   // 这一轮的这段时间里订阅可能被界面动过（拒了一条候选、改了日期）：按库里现在的算
   const s = getSubscription(s0.id);
   if (!s) return null;
+  const phase = phaseAt(s, now);
   const failed = Boolean(o.error);
-  const streak = failed ? s0.errorStreak + 1 : 0;
+  // 还没到上线时间、人点了「立即找一次」没找成的：下一次本来就排在上线那天，不记成这条订阅出错。
+  // 记了的话，两个月后才上线的会一直挂在出错的里面，说的还是「隔一阵会再试」。没找成这件事在最近几次里有
+  const erring = failed && phase !== "waiting";
+  const streak = erring ? s0.errorStreak + 1 : 0;
   // 先来的一条都不挤：新的只填空位（人多半正看着、Telegram 里的按钮也还挂着）
   const found = (o.found ?? []).filter((c) => !s.pending.some((p) => p.code === c.code)).slice(0, Math.max(0, SUBSCRIBE.PENDING_KEEP - s.pending.length));
   const pending = [...found, ...s.pending];
-  const timeout = !failed && s.enabled && phaseAt(s, now) === "timeout";
+  // 有候选等着人点头的不停：找到了、只是人还没定，不是「没找到」。停了的话它就不在「等你处理」里了
+  const timeout = !failed && s.enabled && pending.length === 0 && phase === "timeout";
   const missing = !failed && !timeout && s.enabled && !s.missingNotified && pending.length === 0 && missingDue(s, now);
   const text = o.error ?? o.text ?? o.note;
   const run: SubscriptionRun | null = text ? { at: now, text, ...(failed ? { error: true } : {}) } : null;
   updateSubscription(s.id, {
-    status: failed ? "error" : "idle",
-    lastError: o.error ?? o.note ?? "",
+    status: erring ? "error" : "idle",
+    lastError: erring ? o.error! : (o.note ?? ""),
     errorStreak: streak,
     lastCheckedAt: now,
     nextCheckAt: o.again ? now : nextCheckAt(s, now, streak, deps.random),

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { Input } from "@/components/ui/input";
@@ -24,6 +24,7 @@ import type { AccountInfo, AppSettings, Cd2Settings, OpenlistCopySettings, Organ
 import { MountSection } from "./components/MountSection";
 import { CopySection } from "./components/CopySection";
 import { tidyMounts } from "@/lib/mount-layer";
+import { gbLimitOk } from "@/lib/subscribe";
 import { OrganizeSection } from "./components/OrganizeSection";
 import { UpdateSection } from "./components/UpdateSection";
 import { TmdbCacheButton } from "./components/TmdbCacheButton";
@@ -234,8 +235,8 @@ const schema = z.object({
     baseUrl: FEATURES.hdhiveSearch ? httpUrl("填 http:// 或 https:// 开头的地址") : z.string(),
   }),
   library: z.object({ patrol: z.boolean() }),
-  // 大小上限的输入框自己拦着不合法的（只把合法的写回来），这里原样带回去
-  subscribe: z.custom<SubscribeSettings>(),
+  // 大小上限填得不对的，输入框写回来的是 NaN：拦住保存，别当成「不限」存进去
+  subscribe: z.custom<SubscribeSettings>().refine((v) => gbLimitOk(v.maxMovieGb) && gbLimitOk(v.maxEpisodeGb), "大小上限填得不对：0～1000 之间的数，空着是不限"),
   openlistCopy: z.custom<OpenlistCopySettings>(),
   cd2: z.custom<Cd2Settings>(),
   organize: z.custom<OrganizeSettings>(),
@@ -499,17 +500,25 @@ export default function SettingsPage() {
     [resetForm],
   );
 
+  // 大小上限的输入框不归 react-hook-form 直接管，它不会自己把焦点带过去：拦下来要说一声、滚到那一节，不然点了保存什么动静都没有
+  const onInvalid = useCallback((errors: FieldErrors<SettingsValues>) => {
+    if (!errors.subscribe) return;
+    toast.error(`没有保存：「订阅」的${errors.subscribe.message ?? "大小上限填得不对"}`);
+    // 别的字段也不对时焦点会去那边，别抢
+    if (Object.keys(errors).length === 1) document.getElementById("subscribe")?.scrollIntoView();
+  }, []);
+
   // ⌘S / Ctrl+S 保存。浏览器那个"保存网页"对这里没意义，脏着就接管
   useEffect(() => {
     if (changes === 0 || saving) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "s" || !(e.metaKey || e.ctrlKey)) return;
       e.preventDefault();
-      void form.handleSubmit(onSave)();
+      void form.handleSubmit(onSave, onInvalid)();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [changes, saving, form, onSave]);
+  }, [changes, saving, form, onSave, onInvalid]);
 
   // 改了没存就关标签页 / 刷新时拦一下。站内跳转拦不住（App Router 没给钩子），保存条已经一直摆在那儿
   useEffect(() => {
@@ -589,7 +598,7 @@ export default function SettingsPage() {
       <PageHeader icon={SettingsIcon} title="设置" description={description} />
       <div className="flex gap-8">
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSave)} className="min-w-0 max-w-3xl flex-1 space-y-6">
+          <form onSubmit={form.handleSubmit(onSave, onInvalid)} className="min-w-0 max-w-3xl flex-1 space-y-6">
             <FormField
               control={form.control}
               name="update"

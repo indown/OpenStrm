@@ -706,6 +706,58 @@ test("订了两个多月才改日期：改成「已经上线」、过去的某�
   }
 });
 
+test("有候选等着人点头的：过了 60 天也不停，不发「没找到、停了」；都拒掉以后才停（评审）", async () => {
+  // 第 60 天那一轮刚好找到：找到了就不是「没找到」
+  const s = await subscribeDune({ airFrom: "2026-12-20", mode: "ask" });
+  now = at(2026, 12, 20) + 61 * DAY;
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  await checkSubscription(s.id);
+  let row = getSubscription(s.id)!;
+  assert.equal(row.pending.length, 1);
+  assert.equal(row.enabled, true, "候选还等着人点头，不能停：停了的不进「等你处理」，Telegram 上还会说「还没找到」");
+  assert.deepEqual(notified.map((e) => e.type), ["subscribe-candidate"]);
+
+  // 一直没理它：照旧一天找一次，不停
+  now += 10 * DAY;
+  await checkSubscription(s.id);
+  row = getSubscription(s.id)!;
+  assert.equal(row.enabled, true);
+  assert.equal(row.nextCheckAt, now + DAY);
+
+  // 拒掉以后再找一次还是没有：这时候才停
+  await resolveCandidate(s.id, "dune", "reject");
+  await checkSubscription(s.id);
+  assert.equal(getSubscription(s.id)!.enabled, false);
+  assert.equal(events_("subscribe-timeout").length, 1);
+});
+
+test("没找成的改了上线时间：上回的错不算了，等到新的日子再找（评审）", async () => {
+  const s = await subscribeDune();
+  searchError = new Error("连不上");
+  await checkSubscription(s.id);
+  await checkSubscription(s.id);
+  assert.equal(getSubscription(s.id)!.errorStreak, 2);
+  const moved = updateSubscriptionSettings(s.id, { airFrom: "2027-06-01" });
+  assert.equal(moved.phase, "waiting");
+  assert.deepEqual([moved.status, moved.lastError, moved.errorStreak], ["idle", "", 0], "不然两个月后才上线的一直挂在出错的里面，Telegram 上写着「隔一阵会再试」");
+
+  // 只改别的、日期没动：错还在
+  const t = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  await checkSubscription(t.id);
+  assert.equal(updateSubscriptionSettings(t.id, { keyword: "繁花 4K" }).status, "error");
+});
+
+test("还没到上线时间，人点了「立即找一次」没找成：不算出错，照旧等到上线那天（评审）", async () => {
+  const s = await subscribeDune({ airFrom: "2027-06-01" });
+  searchError = new Error("连不上");
+  const r = await checkSubscription(s.id);
+  assert.equal(r.run?.error, true, "点的人照样看得到没找成");
+  assert.match(r.run?.text ?? "", /资源搜索出错：连不上/);
+  assert.deepEqual([r.subscription.status, r.subscription.lastError, r.subscription.errorStreak], ["idle", "", 0]);
+  assert.equal(r.subscription.nextCheckAt, at(2027, 6, 1) - 6 * HOUR);
+  assert.match(getSubscription(s.id)!.recent[0].text, /资源搜索出错/, "最近几次里有");
+});
+
 test("按片名找是哪一部：只要电影和剧集；带年份的两类各找一遍，热门的在前，哪一类都不会被挤掉", async () => {
   const work = (id: number, mediaType: "movie" | "tv" | "person", title: string, popularity: number): TmdbSearchResult => ({ id, mediaType, title, originalTitle: title, year: "2022", posterUrl: "", overview: "", popularity });
   TMDB_FOUND = {

@@ -376,6 +376,25 @@ export function shelfGroups(view: ShelfView, subs: readonly SubscriptionSummary[
   return [...groups.values()];
 }
 
+/* ------------------------------- 设置页：大小上限 ------------------------------- */
+
+/** 上限最多填多少 GB（后端同样的上限，schemas/entities.ts） */
+const GB_LIMIT_MAX = 1000;
+
+/** 空着是不限 */
+export const gbLimitOk = (v: number | undefined): boolean => v === undefined || (v > 0 && v <= GB_LIMIT_MAX);
+
+/**
+ * 输入框里的字 → 上限（GB）。填了但不对的回 NaN，让表单校验拦住保存：
+ * 当成 undefined 就是「不限」，一保存原来的上限就悄悄没了，自动订阅会把多大的都存进来
+ */
+export function gbLimit(raw: string): number | undefined {
+  const text = raw.trim();
+  if (text === "") return undefined;
+  const n = Number(text);
+  return gbLimitOk(n) ? n : Number.NaN;
+}
+
 /** TMDB 状态原文的说法：认不出的原样给 */
 const TMDB_STATUS: Record<string, string> = {
   Rumored: "传闻中",
