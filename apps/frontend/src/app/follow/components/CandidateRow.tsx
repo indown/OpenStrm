@@ -76,7 +76,8 @@ export function CandidateRow({ candidate: c, disabled, onResolve }: { candidate:
           {doing === "reject" && <Loader2 className="animate-spin" />}
           不是这个
         </Button>
-        <Button size="sm" className={button} disabled={disabled} onClick={() => void run("accept")}>
+        {/* 个数是一位、两位还是三位都一样宽：不然前面的分辨率和大小跟着错开几个像素，上下对不齐 */}
+        <Button size="sm" className={`${button} @2xl:min-w-28`} disabled={disabled} onClick={() => void run("accept")}>
           {doing === "accept" && <Loader2 className="animate-spin" />}
           转存这 {c.total} 个
         </Button>
