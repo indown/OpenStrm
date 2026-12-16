@@ -18,7 +18,7 @@
 - `get/status/` 是长轮询：第一次立刻回 0，之后没变化会挂 30 秒以上才回。超时要当「没变化」处理、别当错误：前后端都按 30 秒放弃时面板就卡死在「查不到扫码状态」。
 - 换 cookie 回「IP登录异常」会封到第二天零点（p115client 的提醒），一次登录把要验的都验掉，别反复登。
 - 2026-12-11 探测脚本扫码（支付宝小程序端），二维码出来后一直没扫：查状态的长轮询每次挂约 31 秒，回 `state` 为真、`data` 是空对象 `{}`（没有 `status`），连着 10 次都这样；5 分 13 秒起改成回 `state` 假、message「key invalid」，二维码就此作废，不是 10 分钟。
-  - `cloud-115/qrcode.ts` 的 `poll`：前一种按 `Number(data.status)` 得 NaN，走 `default` 抛「认不出的状态」；后一种只认「过期 / 失效」，「key invalid」也抛错。`Qrcode115Panel.tsx` 收到错误就显示「出错了」并丢掉这张二维码。所以账户页扫码超过约 30 秒没扫就会失败。`QRCODE_SESSION_TTL_MS` 是 10 分钟，也比实际的 5 分钟左右长。还没修。
+  - `cloud-115/qrcode.ts` 的 `poll`：前一种按 `Number(data.status)` 得 NaN，走 `default` 抛「认不出的状态」；后一种只认「过期 / 失效」，「key invalid」也抛错。`Qrcode115Panel.tsx` 收到错误就显示「出错了」并丢掉这张二维码。所以账户页扫码超过约 30 秒没扫就会失败。`QRCODE_SESSION_TTL_MS` 是 10 分钟，也比实际的 5 分钟左右长。2026-12-16 修了：空 `data` 当没变化，「key invalid」当过期；会话时长没动，到点 115 自己会回「key invalid」。同日真机验过：二维码放了 102 秒、115 空挂 3 次之后再扫，照样登录成功；一直不扫的空挂 10 次，320 秒变「已过期」。
 
 ### 导出目录树的根从父目录开始（2026-09-08）
 
@@ -170,6 +170,9 @@
 - `scripts/lab.mjs emby up|main|down` 起一次性 Emby 环境（转给 `scripts/emby-lab.sh`，端口换成 8097，不和自己常跑的 8096 撞）。真 Emby 的响应形状（`MediaSource.Id` 的 `mediasource_` 前缀、strm 条目的 Container、PlaybackInfo 默认给 TranscodingUrl）假 Emby 验不出来。
 - 用浏览器验播放前先查 `document.visibilityState`：后台 / 隐藏标签页里 Chrome 推迟加载媒体元素，播放器转圈、代理日志里没有流请求，不是代理的问题。hidden 时改用页面里 `fetch(url, {redirect: "manual"})` 看是否 302，再 `curl` 带浏览器 UA + Referer + `Sec-Fetch-Dest: video` 取直链。
 - PlaybackInfo 要带 DeviceProfile 才能看出 `SupportsDirectPlay` / `DirectStreamUrl` 指向哪。
+- strm 指向 Emby 读不到的路径（2026-12-16，官方镜像 4.9.3，直链换成本机假 CDN）：走代理照样能播能拖，但 Emby 自己不知道片长，联网刮削、nfo 里的 `<runtime>` 都补不上。续播看播放器：`/Sessions/Playing/Progress` 里带 `RunTimeTicks` 的记得住，片长还会存到条目上，之后别的播放器也正常；只在开始 / 停止那条里带不算。**Emby 网页版一条都不带，一停就记成「已看完」**，拿它验续播会误以为谁都不行。strm 写成会 302 的 http 地址没有这个问题：ffprobe 跟着跳、探得出流和片长，客户端直连 Emby 端口也能播。
+- Emby 服务端自己取 http strm 时**不带 User-Agent**，ffprobe 带的是 `Lavf/59…`（同上）。115 直链和 UA 绑定，不带 UA 的换出来能不能用还没在真 115 上验。
+- 只凭 API Key 能做的（同上）：`/Environment/DirectoryContents` 列 Emby 那边的目录，`/Environment/ValidatePath` 看目录在不在（204 / 404），`POST /Library/VirtualFolders` 建媒体库。建库要自己把 `/Libraries/AvailableOptions` 里默认启用的刮削器填进 `TypeOptions`，不填就一个都不启用。
 
 ## 实验环境的通用做法
 
