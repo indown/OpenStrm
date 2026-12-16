@@ -5,7 +5,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { TaskDefinition } from "@openstrm/shared";
-import { deleteMetaSyncState, listMetaSyncState, upsertMetaSyncState, type MetaSyncRecord } from "../../db/repositories/meta-sync.js";
+import { deleteMetaSyncState, listMetaSyncState, readGoneStrm, upsertMetaSyncState, type MetaSyncRecord } from "../../db/repositories/meta-sync.js";
 import { mapLimit } from "../../lib/async.js";
 import { sha1OfFile } from "../../lib/fs.js";
 import type { DriveProvider } from "../drive/types.js";
@@ -71,6 +71,7 @@ export async function planMetaSync(input: MetaPlanInput): Promise<MetaPlan> {
     remoteMeta,
     local,
     localStrm,
+    gone: readGoneStrm(task.id),
     records,
     remoteHasHash,
     now: input.now ?? Date.now(),

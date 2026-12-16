@@ -52,6 +52,8 @@ export interface DecideInput {
   local: readonly LocalMetaFile[];
   /** 本地的 strm 文件（相对路径） */
   localStrm: readonly string[];
+  /** 视频没了、strm 已经先被清掉的（相对路径，见 repositories/meta-sync.ts 的 readGoneStrm）：认孤儿时当它还在 */
+  gone?: readonly string[];
   /** 上次一致时的记录，键是本地相对路径 */
   records: ReadonlyMap<string, MetaStateRecord>;
   /** 已经算好的本地 sha1（大写），键是本地相对路径 */
@@ -196,7 +198,7 @@ export function decideMetaSync(input: DecideInput): DecideResult {
   const remoteDirs = remoteDirsOf(input.remotePaths);
   const exportFiles = new Set(input.remotePaths.filter(looksLikeFile));
   const cloudVideoStems = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)));
-  const localStrmStems = stemsByDir(input.localStrm, (p) => extOf(p) === ".strm");
+  const localStrmStems = stemsByDir([...input.localStrm, ...(input.gone ?? [])], (p) => extOf(p) === ".strm");
 
   // 网盘这边：元数据按键分组；路径对不上导出的不用（缓存旧了，这一轮跳过）
   const remote = new Map<string, RemoteMetaFile[]>();
@@ -338,6 +340,24 @@ export function decideMetaSync(input: DecideInput): DecideResult {
 
 function newestOf(list: readonly RemoteMetaFile[]): RemoteMetaFile {
   return list.reduce((a, b) => ((b.contentAt ?? 0) > (a.contentAt ?? 0) ? b : a));
+}
+
+/**
+ * 「视频没了」（gone）哪些还要接着记：网盘上没再出现同名的视频、本地又还有跟着它走的附属文件。
+ * 这一轮没轮到处理的（那一步失败了、刚改过的先不动）要留到下一轮；都处理完的、视频又回来了的不用再记
+ */
+export function goneStillNeeded(input: { gone: readonly string[]; remotePaths: readonly string[]; strmExts: ReadonlySet<string>; localMeta: Iterable<string> }): string[] {
+  const cloud = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)));
+  const gone = stemsByDir(input.gone, () => true);
+  const needed = new Set<string>();
+  for (const rel of input.localMeta) {
+    const dir = dirOf(rel);
+    const goneStems = gone.get(dir);
+    if (!goneStems) continue;
+    const best = followedStem(baseOf(rel), new Set([...(cloud.get(dir) ?? []), ...goneStems]));
+    if (best !== null && !cloud.get(dir)?.has(best)) needed.add(`${dir}/${best}`);
+  }
+  return input.gone.filter((p) => needed.has(`${dirOf(p)}/${stemOf(baseOf(p))}`));
 }
 
 /** 跟着一个网盘上已经没了的视频走（本地还剩它的 strm）：这一集换版本或者删了，它的 nfo、缩略图不该传上去 */

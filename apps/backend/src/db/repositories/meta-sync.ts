@@ -66,6 +66,7 @@ export function deleteMetaSyncState(taskId: string, relPaths: string[]): void {
 /** 删任务、任务切出双向同步档、改了账号或目录时整个清掉；返回删了几行 */
 export function clearMetaSyncState(taskId: string): number {
   clearMassDeletePending(taskId);
+  writeGoneStrm(taskId, []);
   return db.delete(metaSyncState).where(eq(metaSyncState.taskId, taskId)).run().changes;
 }
 
@@ -85,4 +86,28 @@ export function writeMassDeletePending(taskId: string, value: MassDeletePending)
 
 export function clearMassDeletePending(taskId: string): void {
   deleteKv(KEY.metaMassDelete(taskId));
+}
+
+/** 最多记这么多个，新的留下。整个目录删掉的不走这里（本地跟着整个删），一集一集删不到这个数 */
+const GONE_KEEP = 2000;
+
+/**
+ * 网盘上没了、本地 strm 也已经清掉的视频，记的是 strm 相对任务目录的路径。
+ *
+ * 判定靠「本地还剩它的 strm」认出 nfo、缩略图跟着的视频没了、该删本地（decide.ts）。可是监控处理删除、改名时当场就把 strm 清了，
+ * 双向同步那一步失败的一轮 strm 也照清：线索没了，下一轮会把这些附属文件当成本地新加的传回网盘。
+ * 所以清 strm 的同时记在这里，判定时当它还在；本地不再有跟着它的、或者视频又回来了就划掉
+ */
+export function readGoneStrm(taskId: string): string[] {
+  return readKv<string[]>(KEY.metaGoneStrm(taskId)) ?? [];
+}
+
+export function writeGoneStrm(taskId: string, rels: readonly string[]): void {
+  const kept = [...new Set(rels)].slice(-GONE_KEEP);
+  if (kept.length === 0) deleteKv(KEY.metaGoneStrm(taskId));
+  else writeKv(KEY.metaGoneStrm(taskId), kept);
+}
+
+export function addGoneStrm(taskId: string, rel: string): void {
+  writeGoneStrm(taskId, [...readGoneStrm(taskId), rel]);
 }

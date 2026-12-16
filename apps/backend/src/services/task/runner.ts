@@ -54,8 +54,8 @@ import { isStagingDir } from "../strm/staging.js";
 import { planSync } from "./plan.js";
 import { planMetaSync, recordMetaDownload, supportsMetaSync, type MetaPlan } from "../meta-sync/plan.js";
 import { submitMetaUploads } from "../meta-sync/uploader.js";
-import { MASS_DELETE_CONFIRM_MS } from "../meta-sync/decide.js";
-import { clearMassDeletePending, readMassDeletePending, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
+import { goneStillNeeded, MASS_DELETE_CONFIRM_MS } from "../meta-sync/decide.js";
+import { clearMassDeletePending, readGoneStrm, readMassDeletePending, writeGoneStrm, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
 import { collectFilesAndTopEmptyDirs, type TreeNode } from "./tree.js";
 
 export interface StartTaskResult {
@@ -310,6 +310,20 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
       await removeExtraFiles(toDelete, saveDir);
       deleted = toDelete.length;
     }
+  }
+  // strm 一清，跟着它走的 nfo、缩略图就没有线索了。这一轮没轮到处理的（那一步失败了、刚改过的先不动），把「这个视频没了」记到下一轮，
+  // 不然会被当成本地新加的传回网盘。远端清单是空的那种一个都没删，原来记着的也别动
+  if (mode === "sync" && remoteEntries.length > 0 && supportsMetaSync(provider)) {
+    const removed = new Set(massHeld ? [] : toDelete);
+    writeGoneStrm(
+      id,
+      goneStillNeeded({
+        gone: [...readGoneStrm(id), ...[...removed].filter((p) => extOf(p) === ".strm")],
+        remotePaths: remoteEntries,
+        strmExts,
+        localMeta: localEntries.filter((p) => dlExts.has(extOf(p)) && !removed.has(p)),
+      }),
+    );
   }
   const warning = warnings.length > 0 ? warnings.join("；") : undefined;
 

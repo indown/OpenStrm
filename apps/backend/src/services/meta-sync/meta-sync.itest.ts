@@ -14,7 +14,7 @@ import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AccountInfo, TaskDefinition } from "@openstrm/shared";
 import { listAccounts, replaceAccounts } from "../../db/repositories/accounts.js";
-import { listMetaSyncState, readMassDeletePending, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
+import { listMetaSyncState, readGoneStrm, readMassDeletePending, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
 import { insertRun, updateRun } from "../../db/repositories/organize.js";
 import { readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
 import { listTasks, replaceTasks, updateTask } from "../../db/repositories/tasks.js";
@@ -23,7 +23,7 @@ import { FakeDrive } from "../../test/fake-drive.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import type { ChangeEvent } from "../drive/types.js";
-import { handleCreate, handleRemove, type LifeContext } from "../life/handlers.js";
+import { handleCreate, handleRemove, handleRename, type LifeContext } from "../life/handlers.js";
 import { isTaskRunning } from "../task/registry.js";
 import { startTask } from "../task/runner.js";
 import { createTaskExecution, getTaskExecution, getTaskHistory, patchMetaUpload } from "../task-history.js";
@@ -491,16 +491,17 @@ test("一轮要删的太多：第一次只提醒、记下时间，本地不动�
 
 /* ------------------------------- 监控两条规矩 ------------------------------- */
 
-test("监控：双向同步档里本地已有的（名字不分大小写）新增事件跳过；单个文件的删除不删本地", async () => {
-  const ctx: LifeContext = {
-    provider: drive,
-    tasks: [{ ...task, originPath: "lib/Show" }],
-    settings: { strmExtensions: [".mkv"], downloadExtensions: [".nfo", ".jpg", ".srt"] },
-    eventModes: new Set(["create", "move", "rename", "remove"]),
-    log: () => {},
-  };
-  const ev = (o: Partial<ChangeEvent> & Pick<ChangeEvent, "kind" | "path">): ChangeEvent => ({ id: o.path, oldPath: null, isDir: false, nodeId: "n", at: 1, ...o });
+const monitorCtx = (): LifeContext => ({
+  provider: drive,
+  tasks: [{ ...task, originPath: "lib/Show" }],
+  settings: { strmExtensions: [".mkv"], downloadExtensions: [".nfo", ".jpg", ".srt"] },
+  eventModes: new Set(["create", "move", "rename", "remove"]),
+  log: () => {},
+});
+const ev = (o: Partial<ChangeEvent> & Pick<ChangeEvent, "kind" | "path">): ChangeEvent => ({ id: o.path, oldPath: null, isDir: false, nodeId: "n", at: 1, ...o });
 
+test("监控：双向同步档里本地已有的（名字不分大小写）新增事件跳过；单个文件的删除不删本地", async () => {
+  const ctx = monitorCtx();
   // 后台上传把本地 Cover.JPG 传上去，网盘上是 Cover.jpg，回来的新增事件不该再下一份
   writeLocal("M/Cover.JPG", "cover");
   writeLocal("M/movie.nfo", "movie");
@@ -529,4 +530,115 @@ test("监控：双向同步档里本地已有的（名字不分大小写）新�
   assert.deepEqual(fs.readdirSync(path.join(LOCAL, "F")).filter((n) => n.toLowerCase() === "fanart.jpg"), ["Fanart.JPG"], "不多下一份小写的");
   assert.equal(readLocal("F/Fanart.JPG"), "local fanart (emby)", "本地的没被盖掉");
   assert.equal(readLocal("F/new.nfo"), "cloud new", "本地没有的照下");
+});
+
+/* ------------------------------- 视频没了、strm 先被清掉的 ------------------------------- */
+
+/** 网盘上删一个文件，监控跟着处理那条删除事件 */
+async function cloudRemoveSeen(rel: string) {
+  drive.tree.remove(`${ORIGIN}/${rel}`);
+  return handleRemove(monitorCtx(), ev({ kind: "remove", path: `${ORIGIN}/${rel}` }));
+}
+
+test("监控开着，网盘上删了一集（连它的 nfo 一起删）：strm 先被监控清掉，下一轮照样认得出是孤儿——本地跟着删，不传回网盘（评审）", async () => {
+  cloudFile("D/e1.mkv", "v1");
+  cloudFile("D/e1.nfo", "n1");
+  cloudFile("D/e2.mkv", "v2");
+  writeLocal("D/e1-thumb.jpg", "t1");
+  writeLocal("D/e2-thumb.jpg", "t2");
+  await sync();
+  assert.equal(cloudAt("D/e1-thumb.jpg").length, 1, "先两边都有");
+
+  // 一集的三个文件都删；还有一份只在本地的字幕
+  writeLocal("D/e1.zh.srt", "only local");
+  await cloudRemoveSeen("D/e1.mkv");
+  await cloudRemoveSeen("D/e1.nfo");
+  await cloudRemoveSeen("D/e1-thumb.jpg");
+  assert.ok(!localExists("D/e1.strm"), "strm 监控当场就清了");
+  assert.ok(localExists("D/e1.nfo"), "单个元数据监控不删本地，等下一轮同步");
+
+  const uploads = drive.calls.upload;
+  await sync();
+  assert.equal(drive.calls.upload, uploads, "删掉的那一集，附属文件不能又传回去");
+  for (const rel of ["D/e1.nfo", "D/e1-thumb.jpg", "D/e1.zh.srt"]) {
+    assert.ok(!localExists(rel), `${rel} 本地跟着删`);
+    assert.equal(cloudAt(rel).length, 0, `${rel} 没回到网盘上`);
+  }
+  assert.ok(localExists("D/e2-thumb.jpg") && localExists("D/e2.strm"), "别的集不受影响");
+  assert.deepEqual(readGoneStrm(TASK), [], "处理完了就不用再记");
+});
+
+test("监控开着，单个视频改了名：留在旧名字上的附属文件不当成新加的传上去（评审）", async () => {
+  writeLocal("D/e2.zh.srt", "only local");
+  drive.tree.move(`${ORIGIN}/D/e2.mkv`, `${ORIGIN}/D/e2 v2.mkv`);
+  await handleRename(monitorCtx(), ev({ kind: "rename", path: `${ORIGIN}/D/e2 v2.mkv`, oldPath: `${ORIGIN}/D/e2.mkv` }));
+  assert.ok(localExists("D/e2 v2.strm") && !localExists("D/e2.strm"));
+  const uploads = drive.calls.upload;
+  await sync();
+  assert.equal(drive.calls.upload, uploads);
+  assert.ok(!localExists("D/e2.zh.srt"));
+  assert.equal(cloudAt("D/e2.zh.srt").length, 0);
+
+  // 旧名字的缩略图两边都有，不动；这时候还得记着：哪天网盘上那张也删了，本地跟着删，不是又传回去
+  assert.ok(localExists("D/e2-thumb.jpg"));
+  assert.deepEqual(readGoneStrm(TASK), ["D/e2.strm"]);
+  await cloudRemoveSeen("D/e2-thumb.jpg");
+  await sync();
+  assert.equal(drive.calls.upload, uploads);
+  assert.ok(!localExists("D/e2-thumb.jpg"));
+  assert.deepEqual(readGoneStrm(TASK), []);
+});
+
+test("双向同步那一步失败的一轮 strm 照清；下一轮好了，跟着它的元数据照样删本地、不上传（评审）", async () => {
+  cloudFile("D/e3.mkv", "v3");
+  await sync();
+  writeLocal("D/e3.nfo", "only local");
+  drive.tree.remove(`${ORIGIN}/D/e3.mkv`);
+  const original = drive.listMetaFiles;
+  drive.listMetaFiles = async () => {
+    throw new Error("search boom");
+  };
+  try {
+    await sync();
+  } finally {
+    drive.listMetaFiles = original;
+  }
+  assert.ok(!localExists("D/e3.strm") && localExists("D/e3.nfo"), "strm 照常清，元数据这一轮不动");
+  const uploads = drive.calls.upload;
+  await sync();
+  assert.equal(drive.calls.upload, uploads);
+  assert.ok(!localExists("D/e3.nfo"));
+});
+
+test("视频没了的那一轮，附属文件刚写出来、先跳过：记到下一轮再删，不会因为 strm 已经清了就传上去（评审）", async () => {
+  cloudFile("D/e4.mkv", "v4");
+  await sync();
+  writeLocal("D/e4.nfo", "emby just wrote", Date.now());
+  drive.tree.remove(`${ORIGIN}/D/e4.mkv`);
+  const uploads = drive.calls.upload;
+  await sync();
+  assert.ok(!localExists("D/e4.strm") && localExists("D/e4.nfo"), "刚改过的先不动");
+  ageLocal("D/e4.nfo");
+  await sync();
+  assert.equal(drive.calls.upload, uploads);
+  assert.ok(!localExists("D/e4.nfo"));
+  assert.deepEqual(readGoneStrm(TASK), []);
+});
+
+test("视频删了又回来（换版本）：附属文件留着、照常传，记的那一笔划掉；别的档不记（评审）", async () => {
+  cloudFile("D/e5.mkv", "v5");
+  await sync();
+  writeLocal("D/e5.nfo", "only local");
+  await cloudRemoveSeen("D/e5.mkv");
+  assert.deepEqual(readGoneStrm(TASK), ["D/e5.strm"]);
+  cloudFile("D/e5.mkv", "v5 better");
+  await handleCreate(monitorCtx(), ev({ kind: "create", path: `${ORIGIN}/D/e5.mkv` }));
+  await sync();
+  assert.equal(cloudAt("D/e5.nfo").length, 1, "视频在，它的 nfo 照常传上去");
+  assert.ok(localExists("D/e5.nfo"));
+  assert.deepEqual(readGoneStrm(TASK), []);
+
+  const deleteCtx = { ...monitorCtx(), tasks: [{ ...task, extraFilesMode: "delete" as const }] };
+  await handleRemove(deleteCtx, ev({ kind: "remove", path: `${ORIGIN}/D/e5.mkv` }));
+  assert.deepEqual(readGoneStrm(TASK), [], "只有双向同步档要记");
 });

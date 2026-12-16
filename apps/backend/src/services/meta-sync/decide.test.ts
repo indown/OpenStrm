@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideMetaSync, MASS_DELETE_MIN, RECENT_MS, type DecideInput, type LocalMetaFile, type MetaStateRecord, type RemoteMetaFile } from "./decide.js";
+import { decideMetaSync, goneStillNeeded, MASS_DELETE_MIN, RECENT_MS, type DecideInput, type LocalMetaFile, type MetaStateRecord, type RemoteMetaFile } from "./decide.js";
 
 const NOW = Date.UTC(2026, 11, 11, 12, 0, 0);
 const OLD = NOW - 3600_000; // 一小时前：不算刚改过
@@ -247,4 +247,24 @@ test("刚下载 / 刚核对过的（和记录一样）不算「刚改过」：�
     input({ remotePaths: ["a.nfo"], remoteMeta: [R("a.nfo", "c1")], local: [L("a.nfo", 12, justNow)], records: new Map([["a.nfo", rec("c1", 10, OLD)]]) }),
   );
   assert.equal(edited.skipped.recent, 1, "本地真改过、又是刚改的：这一轮先不动");
+});
+
+test("strm 已经清掉的视频（gone）照样当线索：跟着它的附属文件删本地，不上传", () => {
+  const base = input({ remotePaths: ["S/e2.mkv"], local: [L("S/e1.nfo"), L("S/e1-thumb.jpg"), L("S/e2.nfo"), L("S/tvshow.nfo")] });
+  assert.deepEqual(decideMetaSync(base).uploads.map((u) => u.local), ["S/e1.nfo", "S/e1-thumb.jpg", "S/e2.nfo", "S/tvshow.nfo"], "没有线索时只能当成本地新加的");
+  const r = decideMetaSync({ ...base, gone: ["S/e1.strm"] });
+  assert.deepEqual(r.deleteLocal, ["S/e1.nfo", "S/e1-thumb.jpg"]);
+  assert.deepEqual(r.uploads.map((u) => u.local), ["S/e2.nfo", "S/tvshow.nfo"]);
+  // 视频又回来了：网盘上有同名的，线索不算数
+  assert.deepEqual(decideMetaSync({ ...base, remotePaths: ["S/e1.mkv", "S/e2.mkv"], gone: ["S/e1.strm"] }).deleteLocal, []);
+});
+
+test("要不要接着记：网盘上没再出现、本地还有跟着它的才记；按最长的名字认，别的目录同名的不算", () => {
+  const need = (over: Partial<Parameters<typeof goneStillNeeded>[0]>) =>
+    goneStillNeeded({ gone: ["S/e1.strm", "S/e2.strm"], remotePaths: ["S/x.mkv"], strmExts: VIDEO, localMeta: ["S/e1.nfo"], ...over });
+  assert.deepEqual(need({}), ["S/e1.strm"]);
+  assert.deepEqual(need({ localMeta: [] }), [], "跟着它的都处理完了");
+  assert.deepEqual(need({ remotePaths: ["S/e1.mp4"] }), [], "视频又回来了（换了封装也算）");
+  assert.deepEqual(need({ localMeta: ["T/e1.nfo"] }), [], "别的目录里同名的不算");
+  assert.deepEqual(need({ gone: ["S/e1.strm"], remotePaths: ["S/e1.5.mkv"], localMeta: ["S/e1.5.nfo"] }), [], "e1.5.nfo 跟的是 e1.5，不是 e1");
 });

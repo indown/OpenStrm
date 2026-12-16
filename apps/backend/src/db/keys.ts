@@ -6,6 +6,7 @@
  * - `auth.*`    登录凭据：用户名、口令哈希、mustChangePassword。
  * - `system.*`  不该随任何响应体外发的机密：JWT 密钥、OAuth 令牌派生用的密钥。
  * - `life.*`    生活事件监控的运行状态：游标、接口降级状态，按账号各存一份。
+ * - `meta.*`    元数据双向同步的运行状态，按任务各存一份。
  * - `offline.*` 云下载的回执：哪些 115 离线任务完成后要生成 strm。
  * - `copy.*`    「复制到 OpenList」的队列：哪些新文件等着 OpenList 复制走，复制到哪一步了。
  * - `subscribe.*` 订阅正在转存的剧集：先建好、还没转存完的追更。
@@ -26,6 +27,8 @@ export const KEY = {
   lifeCursor: (account: string) => `life.cursor.${account}`,
   /** 双向同步一轮要删的太多时第一次碰到的时间（见 meta-sync/decide.ts 的 MASS_DELETE_CONFIRM_MS） */
   metaMassDelete: (taskId: string) => `meta.massDelete.${taskId}`,
+  /** 网盘上没了、本地 strm 也已经清掉的视频（见 repositories/meta-sync.ts 的 readGoneStrm） */
+  metaGoneStrm: (taskId: string) => `meta.goneStrm.${taskId}`,
   lifeAppFallback: (account: string) => `life.appFallback.${account}`,
   offlineFollowups: "offline.followups",
   /** 「复制到 OpenList」的队列；和回执一样是运行状态，不进 app. */

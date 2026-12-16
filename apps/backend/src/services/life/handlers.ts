@@ -20,6 +20,8 @@ import { decodeSegments, strmContent, toStrmPath } from "../strm/naming.js";
 import { isDirectoryEntry, pathExists, removeEmptyParents } from "../../lib/fs.js";
 import { isStagingDir } from "../strm/staging.js";
 import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
+import { addGoneStrm } from "../../db/repositories/meta-sync.js";
+import { supportsMetaSync } from "../meta-sync/plan.js";
 
 export interface LifeContext {
   provider: DriveProvider;
@@ -111,6 +113,16 @@ export { toStrmPath };
 /** 这个任务是双向同步档、这个文件在白名单（下载扩展名）里：监控对它另有规矩（.claude/plans/meta-sync.md「监控」） */
 function isMetaSynced(ctx: Pick<LifeContext, "settings">, task: TaskDefinition, relFile: string): boolean {
   return extraFilesModeOf(task) === "sync" && downloadExts(ctx).has(extOf(relFile));
+}
+
+/**
+ * 双向同步档里，单个视频在网盘上没了（删了、改了名、移走了）：strm 当场就跟着清掉 / 改名，跟着它走的 nfo、缩略图留在本地，
+ * 下一轮同步就认不出它们是孤儿、会传回网盘。记一笔，让同步照样认得出（见 repositories/meta-sync.ts 的 readGoneStrm）。
+ * 这里不直接删附属文件：换版本是「删旧的、加同名的新的」，事件先后不定，删早了就错了，留给同步对着网盘现在的样子判
+ */
+function noteStrmGone(ctx: Pick<LifeContext, "settings" | "provider">, match: TaskMatch): void {
+  if (extraFilesModeOf(match.task) !== "sync" || !supportsMetaSync(ctx.provider)) return;
+  if (strmExts(ctx).has(extOf(match.relPath))) addGoneStrm(match.task.id, toStrmPath(match.relPath));
 }
 
 /**
@@ -348,6 +360,8 @@ export async function handleRemove(ctx: LifeContext, ev: ChangeEvent): Promise<H
     return skipped(`双向同步：网盘上删了 ${match.relPath}，本地不删，下一轮会再传上去`);
   }
 
+  if (!ev.isDir) noteStrmGone(ctx, match);
+
   const target = ev.isDir ? path.join(match.saveDir, match.relPath) : localPathFor(match, ctx, match.relPath);
 
   if (!target) return skipped(`${panPath} 扩展名不在白名单，无需删除`);
@@ -388,6 +402,7 @@ async function relocate(ctx: LifeContext, ev: ChangeEvent, label: string): Promi
 
   const oldMatch = matchTask(ctx, oldPan);
   const newMatch = matchTask(ctx, newPan);
+  if (oldMatch && !isDir) noteStrmGone(ctx, oldMatch);
 
   // 移出监控范围 → 删本地；挪进任务的暂存区（归档 / 重复文件）也一样，说明里照实说
   if (oldMatch && !newMatch) {
