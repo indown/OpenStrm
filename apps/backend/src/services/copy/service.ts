@@ -41,7 +41,7 @@ import { matchTask } from "../life/handlers.js";
 import { mirrorDelete } from "../strm/mirror.js";
 import { accountIssueOf, driveErrorFacts } from "../drive/errors.js";
 import { providerForAccount } from "../drive/registry.js";
-import type { DriveEntry, DriveNode, DriveProvider } from "../drive/types.js";
+import { RemoteDirNotFoundError, type DriveEntry, type DriveNode, type DriveProvider } from "../drive/types.js";
 import { listTasks } from "../../db/repositories/tasks.js";
 import {
   baseName,
@@ -997,6 +997,19 @@ async function verifyCopied(c: CopyRecord, cfg: CopyConfig): Promise<{ ok: true 
 
 
 /**
+ * 绕开缓存列一个目录；目录没了回 null。按路径找到的 id 可能是几分钟前的（115 缓存 10 分钟），这期间在 App 里被删掉的，列的时候才知道。
+ * 后面要按列出来的东西删、挪的都走这里
+ */
+export async function listFresh(provider: DriveProvider, dirId: string, signal?: AbortSignal): Promise<DriveEntry[] | null> {
+  try {
+    return await provider.listDir(dirId, signal, { fresh: true });
+  } catch (err) {
+    if (err instanceof RemoteDirNotFoundError) return null;
+    throw err;
+  }
+}
+
+/**
  * 网盘上这个路径现在是哪个节点。按父目录**绕开缓存**列一遍再按名字找：
  * 115 按路径找文件时用的是进程内缓存 5 分钟的目录清单，刚转存进来的文件在缓存里还没有
  * （真机撞到：转存弹框刚列过任务目录，提交复制时就钉不住节点，删源被关掉；删的时候也会说「源已不在原处」）。
@@ -1007,7 +1020,7 @@ export async function lookupFresh(account: string, path: string): Promise<DriveN
   const name = baseName(path);
   const dir = await provider.resolvePath(parentDir(path));
   if (!dir || !dir.isDir || !name) return null;
-  const hit = (await provider.listDir(dir.id, undefined, { fresh: true })).find((e) => e.name === name);
+  const hit = (await listFresh(provider, dir.id))?.find((e) => e.name === name);
   return hit ? { id: hit.id, isDir: hit.isDir } : null;
 }
 
@@ -1036,7 +1049,7 @@ async function listDriveChildrenReal(account: string, path: string): Promise<str
   const provider = providerForAccount(account);
   const node = await lookupFresh(account, path);
   if (!node || !node.isDir) return [];
-  return (await provider.listDir(node.id, undefined, { fresh: true })).map((e) => e.name);
+  return ((await listFresh(provider, node.id)) ?? []).map((e) => e.name);
 }
 
 /**

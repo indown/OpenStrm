@@ -27,7 +27,7 @@ import type { DriveEntry, DriveProvider } from "../drive/types.js";
 import { assertNotOrganizing, planFill, sizeMismatch, TargetListing, uniquePaths } from "./manual.js";
 import { baseName, copyDstProblem, dstDirFor, joinPath, normConfigDir, normDir, normTargetDir, parentDir, relativeTo, resolveCopyConfig, type CopyConfig } from "./paths.js";
 import { commitCopies, listCopies, sameTarget, type CopyRecord } from "./queue.js";
-import { afterCopyBlocker, applyAfterCopy, canAfterCopy, resetArchiveDirCache, startCopyWatcher, upgradeAfterCopy, type AfterCopyOutcome } from "./service.js";
+import { afterCopyBlocker, applyAfterCopy, canAfterCopy, listFresh, resetArchiveDirCache, startCopyWatcher, upgradeAfterCopy, type AfterCopyOutcome } from "./service.js";
 
 const log = moduleLogger("copy-after");
 
@@ -272,8 +272,7 @@ export class Lookups {
     if (!listing) {
       listing = (async () => {
         const dir = await provider.resolvePath(parent);
-        if (!dir || !dir.isDir) return null;
-        return provider.listDir(dir.id, undefined, { fresh: true });
+        return dir?.isDir ? listFresh(provider, dir.id) : null;
       })();
       this.dirs.set(key, listing);
     }

@@ -348,6 +348,8 @@ export async function fetchAncestors(
     path?: Array<{ cid: string | number; pid: string | number; name: string }>;
   }>(text, `files 祖先链 cid=${cid}`);
   if (!resp?.path || !Array.isArray(resp.path)) return null;
+  // 目录已经没了的，115 当成根目录来答：链上只有根，最后一级不是问的那个（2026-12-16 真机）。不认的话会把它还原成「/」
+  if (String(cid) !== "0" && String(resp.path.at(-1)?.cid) !== String(cid)) return null;
   return resp.path.map((p) => ({
     cid: String(p.cid),
     pid: String(p.pid),

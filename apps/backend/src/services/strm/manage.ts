@@ -961,12 +961,12 @@ export async function verify(
 
   report("remote", 0, oneByOne.length, oneByOne.length > 0 ? `到网盘确认 ${oneByOne.length} 个目录…` : "到网盘确认…");
   await forEachLimit(oneByOne, 4, async ([dir, items]) => {
+    const dirMissing = () => {
+      for (const it of items) result.missing.push({ path: it.path, remotePath: it.remotePath, reason: "dir-missing" });
+    };
     try {
       const node = await provider.resolvePath(dir, signal);
-      if (!node || !node.isDir) {
-        for (const it of items) result.missing.push({ path: it.path, remotePath: it.remotePath, reason: "dir-missing" });
-        return;
-      }
+      if (!node || !node.isDir) return dirMissing();
       const names = new Set((await provider.listDir(node.id, signal)).map((e) => e.name.trim()));
       for (const it of items) {
         if (!names.has(it.name.trim())) result.missing.push({ path: it.path, remotePath: it.remotePath, reason: "file-missing" });
@@ -974,6 +974,8 @@ export async function verify(
     } catch (err) {
       // 自己掐的不算这个目录查失败，整体中止
       if (isAbortError(err)) throw err;
+      // 按路径拿到的 id 可能是几分钟前的，列的时候才知道目录刚没了
+      if (err instanceof RemoteDirNotFoundError) return dirMissing();
       const msg = errMsg(err);
       // 封控 / cookie 失效：再问下去只会越问越糟，整体中止
       if (provider.classifyError(err)) throw upstreamError(msg);

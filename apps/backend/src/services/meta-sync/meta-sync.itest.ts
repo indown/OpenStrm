@@ -22,7 +22,7 @@ import { DATA_DIR } from "../../paths.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
-import type { ChangeEvent } from "../drive/types.js";
+import { RemoteDirNotFoundError, type ChangeEvent } from "../drive/types.js";
 import { handleCreate, handleRemove, handleRename, type LifeContext } from "../life/handlers.js";
 import { isTaskRunning } from "../task/registry.js";
 import { startTask } from "../task/runner.js";
@@ -641,4 +641,25 @@ test("视频删了又回来（换版本）：附属文件留着、照常传，�
   const deleteCtx = { ...monitorCtx(), tasks: [{ ...task, extraFilesMode: "delete" as const }] };
   await handleRemove(deleteCtx, ev({ kind: "remove", path: `${ORIGIN}/D/e5.mkv` }));
   assert.deepEqual(readGoneStrm(TASK), [], "只有双向同步档要记");
+});
+
+test("同步算完、还没轮到传，目录在网盘上被删了：按路径拿到的还是旧 id，列的时候才知道——算跳过，不往没了的目录里传（2026-12-16 真机）", async () => {
+  cloudFile("Late/a.mkv", "late");
+  await sync();
+  writeLocal("Late/a.nfo", "late nfo");
+  const uploads = drive.calls.upload;
+  const original = drive.listDir;
+  drive.listDir = async () => {
+    throw new RemoteDirNotFoundError("id 1");
+  };
+  try {
+    await sync();
+  } finally {
+    drive.listDir = original;
+  }
+  assert.equal(drive.calls.upload, uploads);
+  const u = latestExec().summary.meta?.upload;
+  assert.deepEqual([u?.uploaded, u?.skipped, u?.failed], [0, 1, 0], JSON.stringify(u));
+  await sync();
+  assert.equal(cloudAt("Late/a.nfo").length, 1, "目录其实还在的话，下一轮照常传上去");
 });

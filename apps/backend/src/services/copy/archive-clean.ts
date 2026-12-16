@@ -23,7 +23,7 @@ import { ARCHIVE_DIR } from "../strm/staging.js";
 import { Lookups } from "./after.js";
 import { MANUAL_PATHS_MAX } from "./manual.js";
 import { baseName, joinPath, normDir } from "./paths.js";
-import { resetArchiveDirCache, transientAfterCopyError } from "./service.js";
+import { listFresh, resetArchiveDirCache, transientAfterCopyError } from "./service.js";
 
 const log = moduleLogger("copy-archive-clean");
 
@@ -95,8 +95,8 @@ async function listArchiveEntries(task: TaskDefinition, signal?: AbortSignal): P
   const node = await provider.resolvePath(archiveDirOf(task), signal);
   if (!node || !node.isDir) return null;
   // 绕开网盘客户端自己的目录缓存：刚归档 / 刚删过的要看现在的样子
-  const entries = await provider.listDir(node.id, signal, { fresh: true });
-  return [...entries].sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name, "zh-Hans-CN")));
+  const entries = await listFresh(provider, node.id, signal);
+  return entries && [...entries].sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name, "zh-Hans-CN")));
 }
 
 /** 目录不给大小：夸克的目录列表里 size 是 0，不是真的大小 */

@@ -476,8 +476,13 @@ class Cloud115Write implements DriveWriteOps {
   }
 
   async rmdirIfEmpty(node: WriteNode, signal?: AbortSignal): Promise<boolean> {
-    const entries = await listDirEntries(node.id, this.ctx(signal));
-    if (entries.length > 0) return false;
+    try {
+      if ((await listDirEntries(node.id, this.ctx(signal))).length > 0) return false;
+    } catch (err) {
+      // 已经没了：没有要删的
+      if (err instanceof RemoteDirNotFoundError) return false;
+      throw err;
+    }
     await fsDeleteMany([node.id], this.ctx(signal));
     dropSubtree(node.path);
     forgetPathsUnder(this.account.name, node.path);

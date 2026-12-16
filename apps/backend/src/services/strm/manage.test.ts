@@ -13,6 +13,7 @@ import { DATA_DIR } from "../../paths.js";
 import { HttpError } from "../../lib/http-error.js";
 import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
+import { RemoteDirNotFoundError } from "../drive/types.js";
 import { releaseTaskStart, reserveTaskStart } from "../task/registry.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import {
@@ -322,6 +323,14 @@ test("verify：按网盘父目录分组只问一次；文件缺失 / 目录没�
   assert.deepEqual(soft.errors, [{ remoteDir: "tv/Show/Season 1", message: "网络抖动" }]);
   assert.equal(soft.missing.length, 0);
   d.failWith = null;
+  // 按路径拿到的目录 id 是几分钟前的，列的时候才知道它刚被删了：算目录没了，不算查失败
+  const listDir = d.listDir;
+  d.listDir = async () => {
+    throw new RemoteDirNotFoundError("id 1");
+  };
+  const stale = await verify(main, d, "Show/Season 1/ep1.strm");
+  d.listDir = listDir;
+  assert.deepEqual([stale.errors, stale.missing.map((m) => m.reason)], [[], ["dir-missing"]]);
   assert.equal((await verify(fresh, d, "")).checked, 0, "根不存在给空");
 });
 

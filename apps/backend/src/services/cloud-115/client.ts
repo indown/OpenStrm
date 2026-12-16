@@ -7,6 +7,7 @@ import { readAppSettings } from "../../db/repositories/settings.js";
 import { scheduleForAccount, type ThrottleChannel } from "../throttle.js";
 import { isAbortError, PermanentError } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
+import { RemoteDirNotFoundError } from "../drive/types.js";
 import { TreeBuilder } from "../task/tree.js";
 import { DEFAULT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, guardIdleStream } from "../../lib/http.js";
 
@@ -336,6 +337,17 @@ export async function fsDirGetId(path: string, { userAgent, accountInfo, signal,
   return data;
 }
 
+/**
+ * files 接口问一个已经没有的目录，115 不报错，当成根目录来答：列出来的是根目录的内容，按后缀搜的是整个网盘，回的 cid 是 0
+ * （2026-12-16 真机，编的 id、拿文件 id 当目录也一样）。照着用会出大事：「清理归档」会去删根目录里的东西，监控会把整个网盘
+ * 当成它的子目录展开。所以问的不是根目录、答的却是，就按目录不存在抛。路径 → id 有 10 分钟缓存，多半也旧了，一起清掉
+ */
+function assertAnsweredDir(asked: number | string, answered: number | string | undefined): void {
+  if (String(asked) === "0" || answered === undefined || String(answered) !== "0") return;
+  invalidate115Caches();
+  throw new RemoteDirNotFoundError(`id ${asked}，多半刚被删掉`);
+}
+
 // 获取目录中的文件列表
 export async function fsFiles(cid: number | string, { userAgent, limit = 1000, offset = 0, accountInfo, signal, fresh = false, priority }: {
   userAgent?: string; 
@@ -367,7 +379,7 @@ export async function fsFiles(cid: number | string, { userAgent, limit = 1000, o
     limit: String(limit),
     offset: String(offset),
   });
-  const data = await request115<{ data: DriveEntry[]; count?: number }>(url + '?' + params, {
+  const data = await request115<{ data: DriveEntry[]; count?: number; cid?: number | string }>(url + '?' + params, {
     method: 'GET',
     userAgent,
     ensureOk: true,
@@ -376,6 +388,7 @@ export async function fsFiles(cid: number | string, { userAgent, limit = 1000, o
     signal,
     priority,
   });
+  assertAnsweredDir(cid, data.cid);
   
   // 缓存结果
   filesListCache.set(cacheKey, data);
@@ -419,7 +432,7 @@ export async function fsSearchFiles(
   { offset = 0, limit = 1150, userAgent, accountInfo, signal, priority }: RequestCtx & { offset?: number; limit?: number },
 ): Promise<{ data: DriveEntry[]; count: number }> {
   const params = new URLSearchParams({ cid, suffix, offset: String(offset), limit: String(limit) });
-  const resp = await request115<{ data?: DriveEntry[]; count?: number | string }>(`https://webapi.115.com/files?${params}`, {
+  const resp = await request115<{ data?: DriveEntry[]; count?: number | string; cid?: number | string }>(`https://webapi.115.com/files?${params}`, {
     method: "GET",
     userAgent,
     ensureOk: true,
@@ -428,6 +441,7 @@ export async function fsSearchFiles(
     signal,
     priority,
   });
+  assertAnsweredDir(cid, resp.cid);
   return { data: resp.data ?? [], count: Number(resp.count ?? 0) || 0 };
 }
 

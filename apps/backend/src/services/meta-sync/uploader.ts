@@ -28,7 +28,7 @@ import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
 import { resolveInDataDir } from "../../paths.js";
 import { providerFor } from "../drive/registry.js";
-import { normalizePath, type DriveEntry, type DriveProvider } from "../drive/types.js";
+import { normalizePath, RemoteDirNotFoundError, type DriveEntry, type DriveProvider } from "../drive/types.js";
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { accountIssueOf } from "../drive/errors.js";
 import { scheduleMountRefresh } from "../mount-cache/refresh.js";
@@ -214,15 +214,14 @@ async function uploadDir(job: Job, ctx: DirCtx, dir: string, batch: MetaUpload[]
   let entries: DriveEntry[];
   try {
     parent = await ensureDir(ctx.provider, ctx.task.originPath, dir, batch[0].mkdirs, signal);
-    if (!parent) {
-      for (const item of batch) skip(job, item, "网盘上没有这个目录了，下一轮重新判");
-      return "ok";
-    }
+    if (!parent) return skipGoneDir(job, batch);
     // 新建了附属目录：挂载层（OpenList / CD2）的缓存里它的父目录也旧了
     if (batch[0].mkdirs.length > 0) scheduleMountRefresh(ctx.task.account, batch[0].mkdirs.map((rel) => normalizePath(`${ctx.task.originPath}/${rel}`)));
     // 绕开缓存列一次：清单可能是几小时前算的
     entries = (await ctx.provider.listDir(parent.id, signal, { fresh: true })).filter((e) => !e.isDir);
   } catch (err) {
+    // 按路径找到的 id 可能是几分钟前的，列的时候才知道目录已经没了
+    if (err instanceof RemoteDirNotFoundError) return skipGoneDir(job, batch);
     return failBatch(job, ctx.provider, batch, err);
   }
   const target = parent;
@@ -240,6 +239,11 @@ async function uploadDir(job: Job, ctx: DirCtx, dir: string, batch: MetaUpload[]
   });
   if (stopped === "ok" && signal.aborted) return { stop: job.stopReason ?? "停了" };
   return stopped;
+}
+
+function skipGoneDir(job: Job, batch: MetaUpload[]): Outcome {
+  for (const item of batch) skip(job, item, "网盘上没有这个目录了，下一轮重新判");
+  return "ok";
 }
 
 async function uploadOne(job: Job, ctx: DirCtx, parent: { id: string; path: string }, entries: DriveEntry[], item: MetaUpload): Promise<Outcome> {

@@ -14,7 +14,7 @@ import path from "node:path";
 import type { AppSettings, LifeEventMode, TaskDefinition } from "@openstrm/shared";
 import { downloadFile, writeStrm } from "../download/rate-limited.js";
 import { scheduleForAccount } from "../throttle.js";
-import { normalizePath, type ChangeEvent, type DriveEntry, type DriveProvider } from "../drive/types.js";
+import { normalizePath, RemoteDirNotFoundError, type ChangeEvent, type DriveEntry, type DriveProvider } from "../drive/types.js";
 import { resolveInDataDir } from "../../paths.js";
 import { decodeSegments, strmContent, toStrmPath } from "../strm/naming.js";
 import { isDirectoryEntry, pathExists, removeEmptyParents } from "../../lib/fs.js";
@@ -219,7 +219,15 @@ async function materializeFolder(
     // 被中止就抛出去：按「完成」返回会让这条事件带着只生成了一半的目录推进游标
     ctx.signal?.throwIfAborted();
     const cur = queue.shift()!;
-    const entries: DriveEntry[] = await ctx.provider.listDir(cur.id, ctx.signal);
+    let entries: DriveEntry[];
+    try {
+      entries = await ctx.provider.listDir(cur.id, ctx.signal);
+    } catch (err) {
+      // 存进来又马上删掉的：轮到处理时已经不在了。跳过这一层，后面那条删除事件会收拾本地
+      if (!(err instanceof RemoteDirNotFoundError)) throw err;
+      ctx.log("info", `${cur.panPath} 已经不在网盘上了，不展开`);
+      continue;
+    }
     ctx.provider.rememberListing?.(cur.panPath, entries);
 
     for (const e of entries) {
