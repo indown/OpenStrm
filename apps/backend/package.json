@@ -1,6 +1,6 @@
 {
   "name": "@openstrm/backend",
-  "version": "2.30.0-rc.6",
+  "version": "2.30.0-rc.7",
   "private": true,
   "files": [
     "dist"
