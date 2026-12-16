@@ -1,8 +1,9 @@
 /**
- * 订阅在界面上的说法：上线时间、现在在哪个阶段、多久找一次、入库结果，还有弹框里 TMDB 日期的预填。
- * 追更页「等上线」一组和订阅弹框共用，别各写各的。阶段由后端按服务器时间算好（phase），这里只管说成人话
+ * 订阅在界面上的说法：上线时间、现在在哪个阶段、多久找一次、入库结果，还有弹框里 TMDB 日期的预填；
+ * 追更页上「等你处理」收哪些事、「等上线」那条时间轴怎么分段。
+ * 追更页和订阅弹框共用，别各写各的。阶段由后端按服务器时间算好（phase），这里只管说成人话
  */
-import type { SubscribePrepare, SubscriptionSummary } from "@openstrm/shared";
+import type { ShareFollowSummary, SubscribePrepare, SubscriptionPhase, SubscriptionSummary } from "@openstrm/shared";
 import type { StatusTone } from "@/components/status-badge";
 
 const HOUR = 3_600_000;
@@ -191,11 +192,188 @@ export function sizeLabel(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
-/** 列表里的先后：等你确认 / 出错的在前，然后在找的、等上线的（近的在前），停了的，入库了的最后 */
-export function subscriptionOrder(a: SubscriptionSummary, b: SubscriptionSummary): number {
-  const rank = (s: SubscriptionSummary) =>
-    s.status === "done" ? 5 : !s.enabled ? 4 : s.pending.length > 0 || s.status === "error" ? 0 : s.phase === "waiting" ? 2 : 1;
-  return rank(a) - rank(b) || a.startAt - b.startAt || a.createdAt - b.createdAt;
+/** 还有多久：「大约 40 分钟后」「大约 3 小时后」；已经到点的是「马上」 */
+export function laterText(at: number, now = Date.now()): string {
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes < 1) return "马上";
+  if (minutes < 60) return `大约 ${minutes} 分钟后`;
+  if (minutes < 24 * 60) return `大约 ${Math.round(minutes / 60)} 小时后`;
+  return `大约 ${Math.round(minutes / (24 * 60))} 天后`;
+}
+
+/** 会存到哪：任务目录 / 子目录 / 片名 (年份)，剧集再下一层 Season N（和后端 landingOf 一个口径）。任务删了的是 null */
+export function landingText(s: Pick<SubscriptionSummary, "mediaType" | "season" | "title" | "year" | "subPath">, originPath: string | null): string {
+  return [originPath ?? "（任务已删除）", s.subPath, `${s.title}${s.year ? ` (${s.year})` : ""}`, s.mediaType === "tv" ? `Season ${s.season}` : ""].filter(Boolean).join("/");
+}
+
+const squash = (text: string): string => text.toLowerCase().replace(/\s+/g, "");
+
+/** 按片名找：中文名、原名都认，大小写和空格不算；没填就是全部 */
+export function matchesTitle(s: Pick<SubscriptionSummary, "title" | "originalTitle">, query: string): boolean {
+  const q = squash(query);
+  return q === "" || squash(s.title).includes(q) || squash(s.originalTitle).includes(q);
+}
+
+/* ------------------------------- 追更页：等你处理 ------------------------------- */
+
+/**
+ * 最近一次没找成（PanSou 连不上、账号掉线……），隔一阵会自己再试。
+ * 看连续失败的次数，不看 status：重找的那一两分钟里 status 换成了「在找」，原因还留着——那一行中途消失、没找成又冒出来，
+ * 人会以为点没了。还没到上线时间的不算：下一次本来就排在上线那天，没什么要人处理的
+ */
+export const isFailing = (s: SubscriptionSummary): boolean => s.enabled && s.status !== "done" && s.phase !== "waiting" && s.errorStreak > 0 && s.lastError !== "";
+
+/** 入库了，但有一步没成：strm 没生成好、有几集没转存成。一个都没存的（落点里本来就有）那句只是说明，不算 */
+export const hasLeftover = (s: SubscriptionSummary): boolean => s.status === "done" && Boolean(s.result?.code && s.result.note) && (s.result?.total ?? 0) > 0;
+
+/** 一件等人处理的事 */
+export type Attention =
+  /** 订阅找到了拿不准的（或者设了一律先问）：挑一条 */
+  | { kind: "pick"; key: string; sub: SubscriptionSummary }
+  /** 追更按片名找到的新链接 */
+  | { kind: "link"; key: string; follow: ShareFollowSummary }
+  /** 入库时有一步没成：看一眼，清掉 */
+  | { kind: "leftover"; key: string; sub: SubscriptionSummary }
+  /** 没找成。PanSou 断了、账号掉线时几十部会同时出错，同一个原因的合成一件 */
+  | { kind: "failing"; key: string; message: string; subs: SubscriptionSummary[] };
+
+/**
+ * 「等你处理」那一段：候选在前，出错在后。
+ * 先后用不会变的日子排，不用候选是什么时候找到的：拒掉一条，这一部就换了位置，接着点的那一下会落到别的片上
+ */
+export function attentionOf(subs: readonly SubscriptionSummary[], follows: readonly ShareFollowSummary[] = []): Attention[] {
+  const picks = subs.filter((s) => s.enabled && s.status !== "done" && s.pending.length > 0).sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt);
+  const links = follows.filter((f) => f.pending.length > 0).sort((a, b) => a.createdAt - b.createdAt);
+  const leftovers = subs.filter(hasLeftover).sort((a, b) => a.result!.at - b.result!.at);
+  const failing = new Map<string, SubscriptionSummary[]>();
+  for (const s of subs) if (isFailing(s)) failing.set(s.lastError, [...(failing.get(s.lastError) ?? []), s]);
+  return [
+    ...picks.map((sub): Attention => ({ kind: "pick", key: `pick:${sub.id}`, sub })),
+    ...links.map((follow): Attention => ({ kind: "link", key: `link:${follow.id}`, follow })),
+    ...leftovers.map((sub): Attention => ({ kind: "leftover", key: `leftover:${sub.id}`, sub })),
+    ...[...failing].map(([message, list]): Attention => ({ kind: "failing", key: `failing:${message}`, message, subs: list.sort(huntOrder) })),
+  ];
+}
+
+/* ------------------------------- 追更页：等上线（时间轴上的一排海报） ------------------------------- */
+
+/** 时间轴上放哪一类：在等的（在找、没到时间）、停了的、入库了的 */
+export type ShelfView = "live" | "paused" | "done";
+
+/** 在「等你处理」里的不在「在等」里重复放。停着的不去打扰人，它的候选在弹框里看 */
+export function shelfViews(subs: readonly SubscriptionSummary[]): Record<ShelfView, SubscriptionSummary[]> {
+  return {
+    live: subs.filter((s) => s.status !== "done" && s.enabled && s.pending.length === 0 && !isFailing(s)),
+    paused: subs.filter((s) => s.status !== "done" && !s.enabled),
+    done: subs.filter((s) => s.status === "done"),
+  };
+}
+
+/** 过了上线时间这么多天还没找到，值得提醒（后端也是这时候发一次「还没找到」，见 schedule.ts 的 MISSING_DAYS） */
+const LATE_DAYS = 14;
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+/** 那一天离今天几天（按日历算，不按 24 小时算） */
+function daysAway(at: number, now: number): number {
+  const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  return Math.round((midnight(at) - midnight(now)) / DAY);
+}
+
+const monthDay = (at: number): string => `${new Date(at).getMonth() + 1} 月 ${new Date(at).getDate()} 日`;
+
+function monthLabel(at: number, now: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear() === new Date(now).getFullYear() ? "" : `${d.getFullYear()} 年 `}${d.getMonth() + 1} 月`;
+}
+
+const isWindow = (s: Pick<SubscriptionSummary, "airFrom" | "airTo">): boolean => s.airFrom !== "" && s.airTo !== "" && s.airTo !== s.airFrom;
+
+/** 海报下面那一句，十来个字以内：什么时候来、找了几天。完整的说法在弹框里（phaseView） */
+export function tileLine(s: SubscriptionSummary, now = Date.now()): { line: string; warn: boolean } {
+  const say = (line: string, warn = false) => ({ line, warn });
+  if (s.status === "checking") return say("正在找…");
+  if (s.status === "done") {
+    if (hasLeftover(s)) return say("有一步没成", true);
+    if (!s.result) return say("已入库");
+    if (!s.result.code) return say("本来就有");
+    if (s.result.followMode) return say(s.result.followMode === "created" ? "转成追更了" : "续到追更了");
+    return say(`${monthDay(s.result.at)}入库`);
+  }
+  const from = localDayStart(s.airFrom);
+  if (!s.enabled) {
+    if (s.pending.length > 0) return say(`${s.pending.length} 条等你确认`, true);
+    if (from === null) return say("没填上线时间");
+    // 不是今年的只写到月：一格只有十来个字宽
+    return say(new Date(from).getFullYear() === new Date(now).getFullYear() ? `${monthDay(from)}上线` : `${monthLabel(from, now)}上线`);
+  }
+  if (s.phase === "waiting") {
+    const day = from ?? s.startAt;
+    const days = daysAway(day, now);
+    const since = isWindow(s) ? "起" : "";
+    if (days <= 0) return say(`今天${since}`);
+    if (days === 1) return say(`明天${since}`);
+    return say(days <= 7 ? `${WEEKDAYS[new Date(day).getDay()]}${since}，${days} 天后` : `${monthDay(day)}${since}`);
+  }
+  if (s.phase === "window") return say(`${monthDay(localDayStart(s.airTo) ?? s.dueAt)}前上线`);
+  if (s.phase === "hot") return say(`上线第 ${Math.max(1, Math.floor((now - (from ?? s.dueAt)) / DAY) + 1)} 天`);
+  const days = Math.floor((now - s.dueAt) / DAY);
+  if (days >= 1) return say(`${days} 天没找到`, days >= LATE_DAYS);
+  // 填的是一段时间：到了最后一天，阶段就从「在时间段里」换过来了，可它多半已经找了好些天，不能说刚开始。
+  // 服务器可能在别的时区，两边的 0 点差几个小时，所以比的是差不差一天
+  const last = isWindow(s) ? localDayStart(s.airTo) : null;
+  return say(last !== null && Math.abs(s.dueAt - last) < DAY ? "最晚今天上线" : "刚开始找");
+}
+
+export interface ShelfTile {
+  sub: SubscriptionSummary;
+  line: string;
+  /** 用警告色写：两周没找到、停了但还有候选、入库时有一步没成 */
+  warn: boolean;
+}
+
+/** 时间轴上的一段 */
+export interface ShelfGroup {
+  key: string;
+  label: string;
+  /** 在找的那一段用品牌色：正在干活，别的都是等着 */
+  active: boolean;
+  tiles: ShelfTile[];
+}
+
+/** 在找的先后：刚上线的最有盼头，排最前；填了一段时间的其次；过了日子还没找到的在后，近的在前 */
+const HUNT_RANK: Record<SubscriptionPhase, number> = { hot: 0, window: 1, warm: 2, cold: 2, timeout: 2, waiting: 3 };
+/** 按哪一天排，要和海报下写的那句一致：「上线第 N 天」看上线日，「N 天没找到」看 dueAt（上线以后才订的从订阅时算） */
+const huntDay = (s: SubscriptionSummary): number => (s.phase === "hot" ? (localDayStart(s.airFrom) ?? s.dueAt) : s.dueAt);
+function huntOrder(a: SubscriptionSummary, b: SubscriptionSummary): number {
+  return HUNT_RANK[a.phase] - HUNT_RANK[b.phase] || huntDay(b) - huntDay(a) || a.createdAt - b.createdAt;
+}
+
+/**
+ * 时间轴分段。在等的：在找 → 7 天内 → 各个月；入库了的：最近 7 天 → 往前各个月；停了的：太久没找到自动停的、人暂停的。
+ * 先后只看日子，不看是不是正在找：点了「立即找一次」，那张海报不能跑到别处去
+ */
+export function shelfGroups(view: ShelfView, subs: readonly SubscriptionSummary[], now = Date.now()): ShelfGroup[] {
+  const groups = new Map<string, ShelfGroup>();
+  const put = (label: string, sub: SubscriptionSummary, active = false) => {
+    let group = groups.get(label);
+    if (!group) groups.set(label, (group = { key: label, label, active, tiles: [] }));
+    group.tiles.push({ sub, ...tileLine(sub, now) });
+  };
+  const byStart = [...subs].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt);
+  if (view === "done") {
+    const landedAt = (s: SubscriptionSummary) => s.result?.at ?? s.updatedAt * 1000;
+    for (const s of [...subs].sort((a, b) => landedAt(b) - landedAt(a))) put(now - landedAt(s) < 7 * DAY ? "最近 7 天" : monthLabel(landedAt(s), now), s);
+  } else if (view === "paused") {
+    for (const s of byStart.filter((x) => x.phase === "timeout")) put("太久没找到", s);
+    for (const s of byStart.filter((x) => x.phase !== "timeout")) put("暂停的", s);
+  } else {
+    for (const s of subs.filter((x) => x.phase !== "waiting").sort(huntOrder)) put("在找", s, true);
+    for (const s of byStart.filter((x) => x.phase === "waiting")) {
+      const day = localDayStart(s.airFrom) ?? s.startAt;
+      put(daysAway(day, now) <= 7 ? "7 天内" : monthLabel(day, now), s);
+    }
+  }
+  return [...groups.values()];
 }
 
 /** TMDB 状态原文的说法：认不出的原样给 */

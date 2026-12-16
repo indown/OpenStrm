@@ -39,27 +39,26 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import type { ShareFollowFind, ShareFollowPending, ShareFollowRun, ShareFollowSummary } from "@openstrm/shared";
+import type { ShareFollowFind, ShareFollowRun, ShareFollowSummary } from "@openstrm/shared";
 import { FollowRelinkDialog } from "@/components/FollowRelinkDialog";
-import { UpcomingSection } from "./components/UpcomingSection";
+import { SubscriptionSections } from "./components/SubscriptionSections";
+import { useSubscriptions } from "./use-subscriptions";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { EmptyState } from "@/components/empty-state";
 import { TableSkeleton } from "@/components/loading";
 import { api, type FollowListResponse } from "@/lib/api";
+import { useDueWatch } from "@/hooks/use-due-watch";
 import { usePolling } from "@/hooks/use-polling";
 import { apiErrorMessage } from "@/lib/axios";
 import {
   DUE_SOON_MS,
   FIND_OPTIONS,
   FOLLOW_INTERVALS,
-  RELATION_META,
   VIA_LABEL,
   checkOutcome,
-  dueSoon,
   intervalLabel,
   linkModeOf,
-  msUntilDue,
   organizedLabel,
   organizedParts,
   scopeLabel,
@@ -68,8 +67,6 @@ import { keywordFromName, searchHref } from "@/lib/resource";
 
 /** 有订阅正在检查时的刷新间隔 */
 const POLL_INTERVAL_MS = 5000;
-/** setTimeout 最长能定这么久（32 位有符号毫秒，约 24.8 天），再长会立刻响 */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function fmtTime(ms: number | null): string {
   if (!ms) return "-";
@@ -119,12 +116,17 @@ export default function FollowPage() {
   // 刷新和「立即检查」的响应可能交错，慢的旧列表不能盖掉新的
   const seqRef = useRef(0);
 
-  useEffect(() => {
-    api.tasks
-      .list()
-      .then((rows) => setTaskPaths(Object.fromEntries(rows.map((t) => [t.id, t.originPath]))))
-      .catch(() => setTaskPaths({}));
+  const loadTaskPaths = useCallback(async () => {
+    try {
+      const rows = await api.tasks.list();
+      setTaskPaths(Object.fromEntries(rows.map((t) => [t.id, t.originPath])));
+    } catch {
+      // 读不到就当还没拿到（写「…」）：写成「任务已删除」的话，人会以为任务真没了
+    }
   }, []);
+  useEffect(() => {
+    void loadTaskPaths();
+  }, [loadTaskPaths]);
 
   const load = useCallback(async (silent = false) => {
     const seq = ++seqRef.current;
@@ -151,31 +153,18 @@ export default function FollowPage() {
     void load();
   }, [load]);
 
-  // 「到点」是时间走出来的，列表数据不会跟着变：给最近一条开着的订阅到点的那一刻定个闹钟，响了再算一次要不要盯。
-  // 不定的话，打开时离到点还远的页面一直不知道后台已经查过了。alarm 记的是闹钟响的时刻（没响过是 0）
-  const [alarm, setAlarm] = useState(0);
-  useEffect(() => {
-    if (!data?.watcher.running) return;
-    const wait = msUntilDue(data.follows, Date.now());
-    if (wait === null || wait === 0) return;
-    const delay = Math.min(wait, MAX_TIMER_MS);
-    const at = Date.now() + delay;
-    const timer = setTimeout(() => setAlarm(at), delay);
-    return () => clearTimeout(timer);
-  }, [data, alarm]);
-
   // 有订阅在检查、或者到点了后台循环马上要查（行上写着「下次 即将」）时每 5 秒刷一次；页面切到后台不刷。
-  // 到点的也盯着：不然查到的新增、找到的候选要手动刷新才看得到。循环没在跑就没人查，不盯
-  const active = useMemo(() => {
-    // 闹钟和 Date.now() 不是同一只钟，早响一两毫秒也算到点了
-    const now = Math.max(Date.now(), alarm);
-    return Boolean(
-      data?.follows.some((f) => f.status === "checking") ||
-        (data?.watcher.checking.length ?? 0) > 0 ||
-        (data?.watcher.running && data.follows.some((f) => dueSoon(f, now))),
-    );
-  }, [data, alarm]);
+  // 到点的也盯着：不然查到的新增、找到的候选要手动刷新才看得到
+  const due = useDueWatch(data?.follows, data?.watcher.running === true);
+  const active = due || (data?.watcher.checking.length ?? 0) > 0 || Boolean(data?.follows.some((f) => f.status === "checking"));
   usePolling(() => load(true), POLL_INTERVAL_MS, { enabled: active });
+
+  const subscriptions = useSubscriptions({ onFollowsChanged: () => void load(true) });
+  const refresh = () => {
+    void load();
+    void loadTaskPaths();
+    void subscriptions.reload();
+  };
 
   const mergeFollow = (next: ShareFollowSummary) =>
     setData((prev) => (prev ? { ...prev, follows: prev.follows.map((f) => (f.id === next.id ? next : f)) } : prev));
@@ -249,7 +238,7 @@ export default function FollowPage() {
     }
   };
 
-  const follows = data?.follows ?? [];
+  const follows = useMemo(() => data?.follows ?? [], [data]);
   const activeCount = follows.filter((f) => f.enabled).length;
 
   /** 表格行和手机卡片吃同一份 props，操作走同一套处理函数 */
@@ -263,7 +252,6 @@ export default function FollowPage() {
     onToggle: () => void doToggle(f),
     onEdit: () => setEditTarget(f),
     onRelink: () => setRelinkTarget(f),
-    onPending: (code, action) => void doPending(f, code, action),
     onDelete: () => setDeleteTarget(f),
   });
 
@@ -274,25 +262,14 @@ export default function FollowPage() {
         title="追更"
         description="盯住分享里的剧集目录，定期把新增的文件自动转存到任务目录并生成 strm"
         actions={
-          <Button variant="outline" onClick={() => load()} disabled={refreshing}>
+          <Button variant="outline" onClick={refresh} disabled={refreshing}>
             <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
             刷新
           </Button>
         }
-      >
-        {follows.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
-            <StatusBadge tone="neutral" className="tabular-nums">
-              {activeCount} / {follows.length} 条在追
-            </StatusBadge>
-            {data?.watcher.lastError && (
-              <span className="break-all text-xs text-destructive">循环最近一次出错：{data.watcher.lastError}</span>
-            )}
-          </div>
-        )}
-      </PageHeader>
+      />
 
-      <UpcomingSection onFollowsChanged={() => void load(true)} />
+      <SubscriptionSections subscriptions={subscriptions} follows={follows} followBusy={busyIds} taskPaths={taskPaths} onFollowPending={doPending} onUnknownTask={() => void loadTaskPaths()} />
 
       {!loaded ? (
         <TableSkeleton rows={4} />
@@ -317,7 +294,16 @@ export default function FollowPage() {
           />
         )
       ) : (
-        <>
+        <section aria-labelledby="following-title" className="space-y-3">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h2 id="following-title" className="text-base font-medium">
+              在追
+            </h2>
+            <span className="text-sm text-muted-foreground tabular-nums">
+              {activeCount === follows.length ? `${follows.length} 条` : `${activeCount} / ${follows.length} 条`}
+            </span>
+            {data?.watcher.lastError && <span className="break-all text-xs text-destructive">循环最近一次出错：{data.watcher.lastError}</span>}
+          </div>
           {/* 手机上一条一张卡，状态和操作都摆在眼前；md 起还是表格 */}
           <div className="space-y-3 md:hidden">
             {follows.map((f) => (
@@ -343,7 +329,7 @@ export default function FollowPage() {
               </TableBody>
             </Table>
           </div>
-        </>
+        </section>
       )}
 
       <EditFollowDialog
@@ -396,7 +382,6 @@ type FollowItemProps = {
   onEdit: () => void;
   /** 换链接（只有分享不会更新的订阅有） */
   onRelink: () => void;
-  onPending: (code: string, action: "accept" | "reject") => void;
   onDelete: () => void;
 };
 
@@ -448,38 +433,10 @@ function CheckInfo({ follow: f, mode, checking }: { follow: ShareFollowSummary; 
   );
 }
 
-/** 按片名找到、等人点头的候选（订阅设的是「找到先问」）：标题、凭什么、几个没存过的，转存或者不是这个 */
-function PendingCandidates({
-  follow: f,
-  busy,
-  onPending,
-}: {
-  follow: ShareFollowSummary;
-  busy: boolean;
-  onPending: (code: string, action: "accept" | "reject") => void;
-}) {
-  if (f.pending.length === 0) return null;
-  return (
-    <ul className="mt-2 space-y-2">
-      {f.pending.map((p: ShareFollowPending) => (
-        <li key={p.code} className="rounded-md border border-brand/20 bg-brand/5 p-2 text-xs">
-          <div className="break-all font-medium">找到一条像是新一期的链接</div>
-          <div className="break-all text-muted-foreground" title={p.files.join("\n")}>
-            {p.title || p.code}
-            {p.source ? `（${p.source}）` : ""} · {RELATION_META[p.relation].label} · {p.total} 个没存过的
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-2">
-            <Button size="sm" className="h-7" onClick={() => onPending(p.code, "accept")} disabled={busy}>
-              转存这 {p.total} 个
-            </Button>
-            <Button size="sm" variant="outline" className="h-7" onClick={() => onPending(p.code, "reject")} disabled={busy}>
-              不是这个
-            </Button>
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
+/** 按片名找到了新链接、等人点头：在页面最上面的「等你处理」里点，这里只说一声 */
+function PendingNote({ count }: { count: number }) {
+  if (count === 0) return null;
+  return <div className="mt-1 text-xs text-brand">找到 {count} 条新链接，在上面「等你处理」里</div>;
 }
 
 /** 分享失效、长期没更新而停掉的订阅：给个按订阅名去资源搜索的入口，找一个还在更的分享 */
@@ -664,7 +621,7 @@ function FollowRow(props: FollowItemProps) {
       {/* 单元格默认不换行：这一栏的文件名、候选都可能很长，自己换行、限个宽度，别把整张表撑到要横向滚动 */}
       <TableCell className="max-w-sm whitespace-normal">
         <FollowRecent last={last} />
-        <PendingCandidates follow={f} busy={props.busy} onPending={props.onPending} />
+        <PendingNote count={f.pending.length} />
       </TableCell>
       <TableCell>
         <StatusBadge tone={meta.tone} pulse={meta.pulse}>
@@ -720,7 +677,7 @@ function FollowCard(props: FollowItemProps) {
           </div>
         )}
         <FollowRecent last={last} />
-        <PendingCandidates follow={f} busy={props.busy} onPending={props.onPending} />
+        <PendingNote count={f.pending.length} />
         {/* 出错、分享失效的才用红色；状态正常时这里是一句说明（等确认的攒满了先不找、名字里拿不出片名） */}
         {f.lastError && f.status !== "checking" && (
           <div className={`break-all ${f.status === "error" || f.status === "expired" ? "text-destructive" : "text-muted-foreground"}`}>{f.lastError}</div>
