@@ -729,7 +729,8 @@ test("快照来源一样：同步在跑时变化先记下、快照照常往前�
 
 test("监控处理过的新增 / 改名 / 删除：新旧路径所在的目录连同上级让 OpenList 刷新（网盘 App 里改的 OpenList 同样不知道）", async () => {
   const listed: string[] = [];
-  setMountRefreshDeps({ targets: () => [fakeMountTarget({ mounts: { A: "/115" }, listed })], quietMs: 10 });
+  // 等待时间给长：最后自己刷一次。给 10 毫秒的话，机器忙的时候前几条先成了一批，「浅的先刷」就对不上了（偶发失败过）
+  setMountRefreshDeps({ targets: () => [fakeMountTarget({ mounts: { A: "/115" }, listed })], quietMs: 60_000 });
   startMountRefresh();
   configure({ accounts: ["A"], pullMode: "latest", intervalSeconds: 5 });
   dA.tree.addDir("/tv/Show");
