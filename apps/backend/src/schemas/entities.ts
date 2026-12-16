@@ -285,8 +285,9 @@ export const settingsPatchSchema = z.looseObject({
   mediaMountPath: z.array(z.string()).optional(),
   emby: z
     .looseObject({
-      url: z.string().optional(),
-      apiKey: z.string().optional(),
+      // 从网页上复制的常带着空白：去掉再存，和「检查连接」验的是同一个值
+      url: z.string().trim().optional(),
+      apiKey: z.string().trim().optional(),
       allowAnonymousRedirect: z.boolean().optional(),
       prewarm: z.boolean().optional(),
       pathMappings: z
@@ -352,7 +353,7 @@ export const settingsPatchSchema = z.looseObject({
     .optional(),
   /** 影库：每天巡检收藏的分享还在不在 */
   library: z.looseObject({ patrol: z.boolean().optional() }).optional(),
-  tmdb: z.looseObject({ apiKey: z.string().optional(), language: z.string().optional() }).optional(),
+  tmdb: z.looseObject({ apiKey: z.string().trim().optional(), language: z.string().optional() }).optional(),
   hdhive: z.looseObject({ apiKey: z.string().optional(), baseUrl: z.string().optional() }).optional(),
   pansou: z
     .looseObject({

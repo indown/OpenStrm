@@ -13,6 +13,9 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config
+    # 让 host.docker.internal 在 Linux 上也指到宿主机：Emby、OpenList 直接跑在宿主机上时，地址就填它
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     logging:
       driver: "json-file"

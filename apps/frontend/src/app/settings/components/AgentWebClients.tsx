@@ -32,6 +32,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { StatusBadge, TONE_CLASS } from "@/components/status-badge";
 import { FieldHint } from "@/components/field-hint";
+import { ReadmeLink } from "@/components/readme-link";
 import { api } from "@/lib/api";
 import { usePolling } from "@/hooks/use-polling";
 import { apiErrorMessage } from "@/lib/axios";
@@ -627,12 +628,12 @@ export function AgentWebClients({
       {state?.untrustedProxy && (
         <p className={`text-xs ${TONE_CLASS.warning.text}`}>
           有请求经过反代（{state.untrustedProxy.peer}）进来，但容器没设 TRUST_PROXY：外面所有人都会被算成这一个地址，别人试错几次密码，你自己也会被锁住。给容器加
-          TRUST_PROXY=true 再重启，详见 README。
+          TRUST_PROXY=true 再重启，<ReadmeLink section="env">取值看这里</ReadmeLink>。
         </p>
       )}
 
       {!publicBaseUrl ? (
-        <p className="text-xs text-muted-foreground">先在上面填「公网地址」并保存（从外网地址打开这个页面的，点「用当前地址」就行）。给智能体单独开子域名的配法见 README。</p>
+        <p className="text-xs text-muted-foreground">先在上面填「公网地址」并保存（从外网地址打开这个页面的，点「用当前地址」就行）。给智能体单独开子域名的，看<ReadmeLink section="agentSubdomain">这里的配法</ReadmeLink>。</p>
       ) : (
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-2 py-1">
@@ -789,7 +790,7 @@ export function AgentWebClients({
           </div>
           <p className="text-xs text-muted-foreground">
             从服务器这边请求公网地址：看元数据、MCP 地址通不通，来源地址（TRUST_PROXY）认得对不对
-            {sharedDomain ? "" : "，管理界面有没有漏到公网上"}。
+            {sharedDomain ? "" : "，管理界面有没有漏到公网上"}。反代、Cloudflare 怎么配，<ReadmeLink section="webClients">看这里</ReadmeLink>。
           </p>
           {checks && (
             <ul className="space-y-1 text-xs">

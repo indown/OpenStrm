@@ -53,3 +53,16 @@ export interface PlaybackDiagnosis {
   };
   totalMs: number;
 }
+
+/** 设置页 Emby 一节的「检查连接」：地址和 API Key 各自成败。认出那头是 Emby 才会把 Key 发过去 */
+export interface EmbyCheckResult {
+  address: { ok: boolean; message: string };
+  key: { ok: boolean; message: string };
+}
+
+/** 「自动找」认出来的一个 Emby */
+export interface EmbyFound {
+  url: string;
+  name: string;
+  version: string;
+}

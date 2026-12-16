@@ -225,6 +225,25 @@ test("115 把查状态挂到超时（长轮询没变化）：不算错，回上�
   }
 });
 
+test("一直没扫：115 挂半分钟后回 state 真、data 空对象，算没变化，二维码还能接着用", async () => {
+  const idle = { state: 1, code: 0, message: "", data: {} };
+  const { uid } = await startQrcodeLogin("alipaymini");
+  fake.statusQueue = [0, idle, idle, 1, idle, 2];
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "waiting" });
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "waiting" });
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "waiting" });
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "scanned" });
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "scanned" }, "扫了还没点确认，也是回上一次的状态");
+  assert.equal((await pollQrcodeLogin(uid)).status, "confirmed");
+});
+
+test("约五分钟后 115 回「key invalid」：二维码过期，不是出错", async () => {
+  const { uid } = await startQrcodeLogin("alipaymini");
+  fake.statusQueue = [{ state: 0, code: 40199002, message: "key invalid", data: {} }];
+  assert.deepEqual(await pollQrcodeLogin(uid), { status: "expired" });
+  assert.equal((await rejects(pollQrcodeLogin(uid))).status, 404, "会话一起作废");
+});
+
 test("连不上才算错：指到没人听的端口 → 上游错误说连不上", async () => {
   const { uid } = await startQrcodeLogin("alipaymini");
   setQrcodeApiBase("http://127.0.0.1:1");

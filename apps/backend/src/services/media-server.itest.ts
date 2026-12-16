@@ -21,8 +21,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // 起一个假 Emby，数它收到几次 /Library/Refresh
 let hits = 0;
+let lastUrl = "";
 const server = http.createServer((req, res) => {
   if (req.url?.startsWith("/Library/Refresh")) hits++;
+  lastUrl = req.url ?? "";
   res.writeHead(204).end();
 });
 let port = 0;
@@ -88,4 +90,15 @@ test("未配置 Emby 时不产生任何请求", async () => {
   assert.equal(getEmbyRefreshState().pendingCount, 0, "未配置时不该登记任何待发项");
   await sleep(200);
   assert.equal(hits, 0);
+});
+
+test("存着的地址和 Key 带着空白（老版本存进去的）：刷新照样发得对", async () => {
+  configure(1, 60);
+  replaceAppSettings({ ...readAppSettings(), emby: { url: ` http://127.0.0.1:${port}/ `, apiKey: " test " } });
+  assert.equal(getEmbyRefreshState().configured, true);
+  scheduleEmbyRefresh();
+  flushEmbyRefresh();
+  await sleep(300);
+  assert.equal(hits, 1);
+  assert.equal(lastUrl, "/Library/Refresh?api_key=test");
 });

@@ -19,7 +19,8 @@ import { TableSkeleton } from "@/components/loading";
 import { StatusBadge, TONE_CLASS } from "@/components/status-badge";
 import { useAccountHealth } from "@/components/account-health";
 import { ColumnDef } from "@tanstack/react-table";
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import type { AccountHealth } from "@openstrm/shared";
 import { api, type DriveKind } from "@/lib/api";
@@ -153,7 +154,25 @@ function Credentials({ account, wrap = false }: { account: Account; wrap?: boole
   return <span className="text-muted-foreground">-</span>;
 }
 
+const DESCRIPTION = "管理你的网盘账户，以及 OpenList / CloudDrive2 这类挂载层的账户";
+
+/** 静态导出下 useSearchParams 必须包在 Suspense 里（和任务页一样） */
 export default function AccountPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-6">
+          <PageHeader icon={KeyRound} title="账户管理" description={DESCRIPTION} />
+          <TableSkeleton rows={3} />
+        </div>
+      }
+    >
+      <AccountContent />
+    </Suspense>
+  );
+}
+
+function AccountContent() {
   const [data, setData] = useState<Account[]>([]);
   // 只有首次加载显示骨架；之后的刷新列表留在屏幕上
   const [loaded, setLoaded] = useState(false);
@@ -163,6 +182,15 @@ export default function AccountPage() {
   const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
   /** 正在检测的账号：按钮转圈，不叠着点 */
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const router = useRouter();
+  const wantNew = useSearchParams().get("new") === "1";
+  // 任务页「添加账号」过来的直接开弹框。开完把参数抹掉，免得刷新或后退又弹一次
+  useEffect(() => {
+    if (!wantNew) return;
+    setEditing(null);
+    setEditorOpen(true);
+    router.replace("/account");
+  }, [wantNew, router]);
   // 全站共用的那份账号状态（侧栏角标、任务页徽标）：这里保存 / 检测 / 删除之后让它马上重拉
   const { refresh: refreshShared } = useAccountHealth();
 
@@ -327,7 +355,7 @@ export default function AccountPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader icon={KeyRound} title="账户管理" description="管理你的网盘账户，以及 OpenList / CloudDrive2 这类挂载层的账户" actions={addButton} />
+      <PageHeader icon={KeyRound} title="账户管理" description={DESCRIPTION} actions={addButton} />
 
       {!loaded ? (
         <TableSkeleton rows={3} />

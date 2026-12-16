@@ -460,6 +460,32 @@ test("PUT /api/settings 按顶层键合并：只发 emby 不会抹掉 telegram",
   assert.equal(s.telegram?.botToken, "t", "别的页面写的键不能被这次保存盖掉");
 });
 
+test("PUT /api/settings：Emby 的地址和 Key、TMDB 的令牌去掉两头空白再存", async () => {
+  const before = readAppSettings();
+  // 从网页上复制常常带着空白。「检查连接」验的是去掉空白的，存进去的也得是同一个，不然检查说能用、实际 401
+  const res = await call("PUT", "/api/settings", { emby: { url: " http://emby:8096 ", apiKey: " key-12345678\n" }, tmdb: { apiKey: "\tv4-token " } });
+  assert.equal(res.statusCode, 200);
+  const s = readAppSettings();
+  assert.deepEqual([s.emby?.url, s.emby?.apiKey, s.tmdb?.apiKey], ["http://emby:8096", "key-12345678", "v4-token"]);
+  replaceAppSettings(before);
+});
+
+test("PUT /api/settings：Emby 换了地址、Key 还是掩码 → 存着的 Key 不跟过去；同一台的照留，重新填了的照存", async () => {
+  const before = readAppSettings();
+  const save = async (url: string, apiKey: string) => {
+    replaceAppSettings({ ...before, emby: { url: "http://emby:8096", apiKey: "key-12345678" } });
+    assert.equal((await call("PUT", "/api/settings", { emby: { url, apiKey } })).statusCode, 200);
+    return readAppSettings().emby?.apiKey;
+  };
+  const masked = "••••5678";
+  assert.equal(await save("http://evil:8096", masked), "");
+  assert.equal(await save("http://emby:8097", masked), "", "换了端口也是换了地址");
+  assert.equal(await save("", masked), "", "地址清空也算换了");
+  assert.equal(await save("http://EMBY:8096/", masked), "key-12345678", "末尾斜杠、主机名大小写不算换");
+  assert.equal(await save("http://new:8096", "typed-key-9999"), "typed-key-9999");
+  replaceAppSettings(before);
+});
+
 test("PUT /api/settings：类型不对 → 400 VALIDATION", async () => {
   const res = await call("PUT", "/api/settings", { strmExtensions: "not-an-array" });
   assert.equal(res.statusCode, 400);
@@ -527,9 +553,9 @@ test("密钥只给末 4 位；回传掩码值不改真值，空串才清除", as
   const masked = (await call("GET", "/api/settings")).json().emby.apiKey;
   assert.equal(masked, "••••1234");
 
-  await call("PUT", "/api/settings", { emby: { url: "http://newer", apiKey: masked } });
+  await call("PUT", "/api/settings", { emby: { url: "http://new", apiKey: masked, prewarm: false } });
   assert.equal(readAppSettings().emby?.apiKey, "emby-secret-key-1234", "掩码值不能被写进库");
-  assert.equal(readAppSettings().emby?.url, "http://newer", "同一次提交里的其它字段照常更新");
+  assert.equal(readAppSettings().emby?.prewarm, false, "同一次提交里的其它字段照常更新");
 
   await call("PUT", "/api/settings", { emby: { url: "http://newer", apiKey: "" } });
   assert.equal(readAppSettings().emby?.apiKey, "", "空串才是清除");

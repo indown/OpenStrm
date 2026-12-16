@@ -22,7 +22,7 @@ import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
 import { notify, notifyPrefs, type EmbyNewGroup, type NotifyEvent } from "../notify.js";
 import { backfillProbesFromEmby, type EmbyStreamSource } from "../media/emby-streams.js";
-import { countMediaStreams, requestPlaybackInfo, type EmbyMediaSource } from "./api.js";
+import { countMediaStreams, embyConfigured, requestPlaybackInfo, type EmbyMediaSource } from "./api.js";
 import { listRunningTaskIds } from "../task/registry.js";
 import { jobs as organizeJobs } from "../organize/run-state.js";
 
@@ -100,11 +100,7 @@ function toNewItem(it: Record<string, unknown>): EmbyNewItem {
 
 const EMBY_FIELDS = "DateCreated,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear,MediaSources";
 
-function embyBase(): { base: string; apiKey: string } | null {
-  const s = readAppSettings();
-  if (!s.emby?.url || !s.emby.apiKey) return null;
-  return { base: s.emby.url.replace(/\/+$/, ""), apiKey: s.emby.apiKey };
-}
+const embyBase = (): { base: string; apiKey: string } | null => embyConfigured(readAppSettings());
 
 async function fetchLatestReal(limit: number, startIndex: number): Promise<EmbyNewItem[] | null> {
   const e = embyBase();

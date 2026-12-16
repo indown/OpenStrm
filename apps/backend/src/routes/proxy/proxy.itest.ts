@@ -916,3 +916,35 @@ after(async () => {
   await app.close();
   emby.close();
 });
+
+// ---- 连不上 Emby ----
+
+test("连不上 Emby：浏览器打开的给一页人话，不露 Emby 的地址；播放器的请求照旧是 JSON 报错", async () => {
+  const before = readAppSettings();
+  // 端口 1 没人听，立刻被拒
+  setSettings({ ...before, emby: { url: "http://127.0.0.1:1", apiKey: "test-key" } });
+  try {
+    const page = await app.inject({ method: "GET", url: "/web/index.html", headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" } });
+    assert.equal(page.statusCode, 503);
+    assert.match(String(page.headers["content-type"]), /text\/html/);
+    assert.equal(page.headers["cache-control"], "no-store");
+    assert.match(page.body, /连不上 Emby/);
+    assert.match(page.body, /检查连接/);
+    assert.ok(!page.body.includes("127.0.0.1"), "8091 常常开在公网上，内网地址不能写出去");
+
+    const api = await app.inject({ method: "GET", url: "/Items", headers: { accept: "application/json" } });
+    assert.equal(api.statusCode, 500);
+    assert.match(String(api.headers["content-type"]), /application\/json/);
+  } finally {
+    setSettings(before);
+  }
+});
+
+test("平常的 System/Info/Public 不亮明自己是代理；带「检查连接」那个头来的才亮", async () => {
+  const plain = await app.inject({ method: "GET", url: "/System/Info/Public" });
+  assert.equal(plain.headers["x-openstrm-proxy"], undefined);
+  assert.equal(plain.json().ServerName, "lab");
+  const probed = await app.inject({ method: "GET", url: "/System/Info/Public", headers: { "x-openstrm-check": "1" } });
+  assert.equal(probed.headers["x-openstrm-proxy"], "1");
+  assert.deepEqual(probed.json(), {});
+});

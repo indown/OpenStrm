@@ -114,6 +114,7 @@ import oauthTokenRoute from "./routes/oauth/token.js";
 // System routes
 import clearDirectoryRoute from "./routes/system/clear-directory.js";
 import healthRoute from "./routes/system/health.js";
+import embyCheckRoute from "./routes/emby/check.js";
 import embyDiagnoseRoute from "./routes/emby/diagnose.js";
 import updateRoute from "./routes/update/index.js";
 import backupRoute from "./routes/system/backup.js";
@@ -216,6 +217,7 @@ await app.register(oauthTokenRoute);
 // System routes
 await app.register(clearDirectoryRoute);
 await app.register(healthRoute);
+await app.register(embyCheckRoute);
 await app.register(embyDiagnoseRoute);
 await app.register(cd2CheckRoute);
 await app.register(updateRoute);

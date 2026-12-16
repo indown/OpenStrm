@@ -18,6 +18,7 @@ export type {
   TelegramNotifySettings,
   ThrottleSettings,
   UpdateSettings,
+  TmdbCheckResult,
 } from "./settings.js";
 export type {
   ResourceAction,
@@ -167,7 +168,7 @@ export type {
   TaskOrganizeSettings,
 } from "./organize.js";
 export type { UpdateRelease, UpdateState, UpdateStatus } from "./update.js";
-export type { DirectLinkFailure, PlaybackDiagnosis } from "./emby.js";
+export type { DirectLinkFailure, EmbyCheckResult, EmbyFound, PlaybackDiagnosis } from "./emby.js";
 export type {
   AgentCall,
   AgentInfo,

@@ -256,6 +256,9 @@ export type Cd2Settings = {
   mounts?: Record<string, string>;
 };
 
+/** 设置页 TMDB 一节的「检查连接」 */
+export type TmdbCheckResult = { ok: boolean; message: string };
+
 /** CD2 的 API 令牌按用途要哪些权限：浏览目录 / 同步 / 整理 / 当复制引擎 */
 export type Cd2TokenUse = "browse" | "sync" | "organize" | "copy";
 

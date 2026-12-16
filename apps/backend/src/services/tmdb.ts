@@ -1,4 +1,6 @@
 import axios from "axios";
+import type { TmdbCheckResult } from "@openstrm/shared";
+import { messageOf } from "../lib/errors.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const IMAGE_BASE = "https://image.tmdb.org/t/p/w500";
@@ -144,6 +146,29 @@ export async function searchMovie(
       popularity: typeof r.popularity === "number" ? r.popularity : 0,
     };
   });
+}
+
+/* ------------------------------- 检查连接 ------------------------------- */
+
+/** 设置页的「检查连接」：令牌对不对、TMDB 连不连得上。不抛错，原因写在 message 里 */
+export async function checkTmdb(token: string): Promise<TmdbCheckResult> {
+  const value = token.trim();
+  if (!value) return { ok: false, message: "还没填" };
+  // 最常见的填错：TMDB 那一页上下挨着两串，32 位的是 v3 的
+  if (/^[0-9a-f]{32}$/i.test(value)) return { ok: false, message: "这是 v3 的 API Key，要填它下面那串很长的 API 读访问令牌（eyJ 开头）" };
+  try {
+    await axios.get(`${TMDB_BASE}/authentication`, {
+      headers: { Authorization: `Bearer ${value}`, Accept: "application/json" },
+      timeout: 15000,
+    });
+    return { ok: true, message: "连上了，令牌可用" };
+  } catch (err) {
+    const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+    if (status === 401 || status === 403) return { ok: false, message: `令牌不对：TMDB 不认（HTTP ${status}）` };
+    if (status !== undefined) return { ok: false, message: `TMDB 回了 HTTP ${status}，过一会儿再试` };
+    const why = (axios.isAxiosError(err) && err.code) || messageOf(err);
+    return { ok: false, message: `连不上 TMDB（${why}）。国内网络多半要走代理：给容器设 HTTPS_PROXY` };
+  }
 }
 
 /* ------------------------------- 失败分类 ------------------------------- */

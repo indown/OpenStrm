@@ -6,6 +6,7 @@ import { parse } from "../../lib/validate.js";
 import { settingsPatchSchema } from "../../schemas/entities.js";
 import { invalidatePublicHost, requestHosts } from "../../plugins/public-host.js";
 import { normalizeHost } from "../../services/oauth/config.js";
+import { sameEmbyServer } from "../../services/emby/api.js";
 import { samePansouServer } from "../../services/pansou/search.js";
 import { assertCurrentPassword } from "../../services/current-password.js";
 import { APPROVAL_OFF_NOTE, approversChanged } from "../../services/oauth/telegram-approval.js";
@@ -43,6 +44,10 @@ export default async function (fastify: FastifyInstance) {
     // PanSou 换了地址而密码还是掩码：存着的密码不跟着发给新地址（和「检查连接」同一个规矩），清掉，要用就重新填
     if (patch.pansou && isMasked(patch.pansou.password) && !samePansouServer(patch.pansou.baseUrl, current.pansou?.baseUrl)) {
       patch.pansou = { ...patch.pansou, password: "" };
+    }
+    // Emby 同一个规矩。地址清空也算换了：留着一个没有地址的 Key，下次填上别的地址又会跟过去
+    if (patch.emby && isMasked(patch.emby.apiKey) && !sameEmbyServer(patch.emby.url, current.emby?.url)) {
+      patch.emby = { ...patch.emby, apiKey: "" };
     }
     const next = unmaskSettingsPatch(patch, current);
     // 「在 Telegram 里批准网页客户端」：打开要当前密码；开着的时候换了能批的人（机器人、chat id、白名单加人），

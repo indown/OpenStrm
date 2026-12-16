@@ -39,7 +39,7 @@ export function setQrcodeApiBase(base: string | null): void {
   passportBase = base ?? PASSPORT_API;
 }
 
-/** 二维码本身 115 那边几分钟就过期；会话留久一点，让界面能把「已过期」显示出来而不是直接 404 */
+/** 二维码本身 115 那边约 5 分钟就作废（真机 2026-12-11：5 分 13 秒）；会话留久一点，让界面能把「已过期」显示出来而不是直接 404 */
 export const QRCODE_SESSION_TTL_MS = 10 * 60_000;
 /**
  * 换到 cookie 之后会话再留两分钟：交出去的那一次响应可能没送到（前端超时、连接断了），
@@ -50,8 +50,9 @@ export const QRCODE_CONFIRMED_KEEP_MS = 2 * 60_000;
 export const QRCODE_MAX_SESSIONS = 4;
 
 /**
- * 查状态是长轮询：没变化时 115 把请求挂着不回（真机 2026-11-02：第二次查就挂了 30 秒以上）。
- * 挂到超时不算错，算「还没变化」，回上一次的状态让界面接着问。超时给得比默认长一点，
+ * 查状态是长轮询：没变化时 115 把请求挂着不回（真机 2026-11-02：第二次查就挂了 30 秒以上），
+ * 挂满约 31 秒回一个 state 真、data 空对象（真机 2026-12-11）。这个和我们先等到超时都不算错，算「还没变化」，
+ * 回上一次的状态让界面接着问——当成出错的话，二维码亮半分钟没扫就作废了。超时给得比默认长一点，
  * 但要比前端那头那次请求的超时短（lib/api.ts 给了 60 秒），不然前端先放弃。
  */
 const STATUS_TIMEOUT_MS = 40_000;
@@ -215,14 +216,17 @@ async function poll(s: Session): Promise<Qrcode115Status> {
     }
     throw wrapError(err, "扫码状态");
   }
-  // 过期 / 取消两种结局：p115client 按 data.status 的 -1 / -2 认；115 也可能用 state:0 加一句文案回，两种都认
+  // 过期 / 取消两种结局：p115client 按 data.status 的 -1 / -2 认；115 也可能用 state:0 加一句文案回，两种都认。
+  // 二维码放太久没扫，真机上回的是英文的「key invalid」
   if (!resp.state) {
     const msg = shellMessage(resp);
-    if (/过期|失效/.test(msg)) return finish(s, "expired");
+    if (/过期|失效|key invalid/i.test(msg)) return finish(s, "expired");
     if (/取消/.test(msg)) return finish(s, "cancelled");
     throw shellError(resp, "扫码状态");
   }
   const data = (resp.data && typeof resp.data === "object" ? resp.data : {}) as Record<string, unknown>;
+  // 长轮询挂满了还没变化：data 是空对象，没有 status
+  if (data.status === undefined) return { status: s.last };
   const status = Number(data.status);
   switch (status) {
     case 0:

@@ -14,11 +14,10 @@
 import type { PlaybackDiagnosis } from "@openstrm/shared";
 import { messageOf } from "../../lib/errors.js";
 import { HttpError, upstreamError } from "../../lib/http-error.js";
-import { readSettingsSafe } from "../settings-safe.js";
 import { forgetPanPath, resolveEmbyPath } from "../resolve/direct-link.js";
 import { listRunningTaskIds } from "../task/registry.js";
 import { jobs as organizeJobs } from "../organize/run-state.js";
-import { configuredApiKey, countMediaStreams, embyUpstream, fetchJson, requestPlaybackInfo, type EmbyMediaSource } from "./api.js";
+import { configuredApiKey, countMediaStreams, embyConfigured, embyUpstream, fetchJson, requestPlaybackInfo, type EmbyMediaSource } from "./api.js";
 
 /** Emby 回的条目，只认用得到的几个字段 */
 export interface DiagnoseItem {
@@ -95,7 +94,7 @@ const ms = (from: number): number => Math.round(performance.now() - from);
 
 export async function diagnosePlayback(opts: { itemId?: string; userAgent?: string } = {}): Promise<PlaybackDiagnosis> {
   // 地址也要查：embyUpstream() 没填地址时会退到 docker 网关的默认值，诊断就会对着一个不存在的 Emby 报「没回答」
-  if (!readSettingsSafe().emby?.url || !configuredApiKey()) throw new HttpError(400, "先在设置里填好 Emby 地址和 API Key");
+  if (!embyConfigured()) throw new HttpError(400, "先在设置里填好 Emby 地址和 API Key");
   if (deps.busy()) throw new HttpError(409, "同步 / 整理正在跑，网盘请求都在排队，这会儿量出来的是排队时间；等它们跑完再诊断");
   const started = performance.now();
 

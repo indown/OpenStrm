@@ -8,6 +8,151 @@
 
 > **安全提示**：Next.js 的 [CVE-2025-66478](https://nextjs.org/blog/CVE-2025-66478)（React2Shell，CVSS 10.0，可导致远程代码执行）影响使用 App Router 的 Next.js 15.x / 16.x，而且要有 Next.js 服务端在跑才能利用。v2 起生产镜像里没有 Next.js 服务进程——前端是静态导出，由后端进程直接托管——所以**当前版本不受影响**；锁定的 `next@15.4.8` 也是官方公告列出的 15.4.x 修复版本。仍在使用 v0.2.4 及更早版本的请尽快升级；那些版本若曾以未修复状态暴露在公网，建议轮换应用密钥。
 
+## 📦 安装 & 使用
+
+### 先看你要装什么
+
+| 你的情况 | 要装的 | 播放器连哪 |
+|---|---|---|
+| 115 + Emby | OpenStrm、Emby，**不用挂载网盘** | OpenStrm 的 8091 |
+| 夸克或别的网盘 + Emby | 再加 OpenList（strm 写它的 `/d/` 地址），或者用 CloudDrive2 / rclone 挂载 | Emby 自己的端口 |
+| 已经用 CloudDrive2 / rclone 挂好了 | 只加 OpenStrm，挂载不用动 | 115 要走直链的连 8091，别的照旧 |
+| Jellyfin、Plex | 挂载，或者 OpenList。302 直链按 Emby 的接口做的，没在它们上面验过 | 各自的端口 |
+
+### 使用 Docker (推荐)
+
+只是部署的话不用克隆仓库，一个 `docker-compose.yml` 就够了。找个空目录放它，`data`、`config` 两个目录启动时会自动建在旁边：
+
+```bash
+mkdir openstrm && cd openstrm
+curl -fsSLO https://raw.githubusercontent.com/indown/OpenStrm/main/docker-compose.yml
+docker compose up -d
+```
+
+机器上连不上 `raw.githubusercontent.com` 的话，用浏览器打开仓库里的 [docker-compose.yml](docker-compose.yml)，内容存成同名文件放进这个目录也一样。
+
+镜像是 `indown/openstrm:latest`，支持 linux/amd64 和 linux/arm64。时区默认 `Asia/Shanghai`；`PUID` / `PGID`、`LOG_LEVEL` 等可选项在文件里以注释写好了，要用就去掉 `#` 再 `docker compose up -d` 一次，各项说明见下方「环境变量」。
+
+启动后打开 `http://<机器 IP>:3000`，接着看下方「第一次用」。
+
+不用 compose 的话：
+
+```bash
+docker run -d \
+  --name openstrm \
+  -p 3000:3000 \
+  -p 8091:8091 \
+  -e TZ=Asia/Shanghai \
+  -v $(pwd)/data:/app/data \
+  -v $(pwd)/config:/app/config \
+  --add-host host.docker.internal:host-gateway \
+  indown/openstrm:latest
+```
+
+**端口说明**：
+- `3000`: 管理界面和 API（同一个进程）
+- `8091`: Emby 302 代理端口（Emby 客户端使用此端口连接）
+
+**目录挂载说明**：
+- `./data`: 生成的 `.strm` 文件，以及字幕、nfo 等随片下载的文件。Emby 挂的是同一个目录
+- `./config`: 只有一个 `openstrm.db`——账号、设置、任务、执行历史、登录凭据全在里面
+
+日志走标准输出，`docker logs openstrm` 就能看；compose 里已经配了按大小轮转。镜像自带 HEALTHCHECK（`GET /api/health`，不鉴权，返回状态、版本和运行时长），`docker ps` 能看到 healthy 状态。
+
+> **从 v2.0.0 之前升级**：旧版 compose 用的是 `./strmData`。换用新文件前先 `mv strmData data`，否则容器会对着一个空目录，Emby 那边的媒体库也会跟着空掉。
+>
+> v2 起配置存放在 SQLite，不再有 `config.json`。旧版的 `config.json` 不会被自动导入，需要在界面里重新配置。
+>
+> v1 的 302 层是 nginx + emby2Alist，那套 `constant.js` 里的自定义配置**不会被自动导入**。`mediaPathMapping` 和 `routeRule` 在设置页「Emby」一节有对应物（路径映射、播放路由规则，按 v2 的形式手动填一遍，见下方「Emby 302 直链」）；`clientSelfAlistRule` 解决的 Infuse 拖进度问题已经内置，不用配；其它规则（虚拟字幕、媒体库过滤、搜索增强、转码均衡等）没有对应物。挂载结构就是一个前缀对一个目录、用主流客户端播放的话什么都不用填。
+
+### 第一次用
+
+1. 打开 `http://<机器 IP>:3000`，用 `admin` / `admin` 登录，按提示改掉密码（见下方「首次登录」）
+2. 「账户」页添加账号：115 推荐「扫码登录」（选一个不常用的登录端，拿 115 手机 App 扫一下；手填 cookie 的话必须是 App 端登录的，网页版 cookie 能看目录但跑不了任务），夸克填 Cookie，OpenList 填地址和账号密码，CloudDrive2 填地址和 API 令牌（见下方「CloudDrive2 账号」）
+3. 「任务」页新建任务：选账户和远程路径（网盘上的目录；OpenList / CloudDrive2 账号填的是它里面的路径，比如 `/115/电影`）；本地路径是 `./data` 下的相对路径；Strm 前缀是写进 strm 的路径开头：
+   - **115**：「Emby 302 直链」默认开着，留着就行，前缀后面会自动拼上 /账号名。Emby 那台机器没挂载网盘的，前缀随便起一个（比如 `/115`）；挂载了的，前缀加上 /账号名要正好是挂载出来的目录（比如挂在 `/mnt/115`、账号就叫 `115` 的填 `/mnt`），对不上又不想改的，把 302 关掉再填挂载路径
+   - **别的网盘**：填媒体服务器能读到网盘文件的地方——rclone、CloudDrive2 的挂载路径，或 OpenList 的 `/d/` 地址
+4. 跑一次，strm 就生成在 `./data/<本地路径>` 下
+5. 给 Emby 也挂上这个 `./data`，媒体库指向里面的目录（按它自己容器里看到的路径填）
+6. 设置页「Emby」一节填 Emby 的地址和 API Key，点「检查连接」。以后同步完会自动通知 Emby 刷新，302 也靠它找到 Emby
+7. 播放器里的服务器地址填 `http://<机器 IP>:8091`，不是 Emby 自己的 8096。没挂载网盘的连 8096 会播不了，Emby 只说「当前没有兼容的流」
+
+> 115 不挂载网盘时，Emby 自己读不到文件，所以看不到编码、音轨这些媒体信息；Emby 网页版停下再看不会接着放，会记成「已看完」（播放时会把片长报给 Emby 的播放器不受影响）。介意的话给 Emby 挂上网盘，把前缀改成挂载路径，再到「strm 管理」里用「修正」重写一遍。
+
+### CloudDrive2 账号
+
+用 CloudDrive2（CD2）挂载网盘的，可以把 CD2 加成一个账号：它里面挂的任何云盘（不只 115 / 夸克）都能建同步任务生成 strm、浏览目录、做整理。没有分享转存、追更、网盘监控、云下载和 302，任务上的「复制」开关也用不着（和 OpenList 账号一样）。
+
+- **地址**：和 CD2 网页同一个地址和端口，如 `http://192.168.1.10:19798`。
+- **凭据**：推荐在 CD2 的设置里生成 API 令牌；也可以填登录 CD2 的用户名和口令（开了两步验证的只能用令牌）。
+- **令牌权限**按用途勾（「」里是 CD2 生成令牌那一页上的叫法）。少勾了的，用到时的报错里会写缺哪一项（`… permission required`）；「检查连接」验的是地址、凭据和有没有「获取传输任务」——CD2 只让带「令牌管理」权限的令牌读自己的权限表，勾了那一项的，检查时还会按用途说缺什么：
+
+  | 用途 | 要勾的权限 |
+  |---|---|
+  | 浏览目录、刷新目录缓存 | 「列出文件」 |
+  | 同步（生成 strm，字幕 / nfo 下到本地，读媒体信息） | 再加「读取文件」 |
+  | 整理（改名 / 移动 / 建目录，冲突里选删除） | 再加「创建文件夹」「重命名」「移动」「删除」 |
+  | 当复制引擎 | 「复制」「获取传输任务」「创建文件夹」 |
+
+- **任务怎么填**：远程路径是 CD2 里的路径（云盘名开头，如 `/115/电影`）；Strm 前缀填 CD2 挂载到媒体服务器那台机器上的路径（如 `/CloudNAS`），strm 里写的就是「前缀 + CD2 里的路径」。
+- 同步时每个目录都会让 CD2 重新向网盘要一遍，结果才是最新的；大库别把定时设太密。
+- 整理直接经 CD2 改网盘：冲突里选「删掉 / 覆盖」走的是 CD2 的普通删除，进不进回收站看那家网盘。
+- 设置页「网盘挂载」里 CloudDrive2 那块选中的那个 CD2 账号，还负责改动网盘后刷新 CD2 的目录缓存、以及当复制引擎。账户页可以有多个 CD2 账号各自建任务，这两件事只用选中的那一个。
+
+### 升级与回滚
+
+升级前先在设置页点「下载备份」，然后：
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+启动时会自动迁移数据库，不用手动操作。
+
+`latest` 只跟正式版走。想用预发布版（`-rc.N`）或者退回旧版本，就把 compose 里的镜像写成具体版本号，如 `indown/openstrm:v2.9.0`。回滚要连库一起退：新版本可能已经改过库结构，按下方「备份与恢复」换回升级前下载的那份备份。
+
+有没有新版本、改了什么，设置页最上面的「更新」一节能看到，见下方「检查更新」。
+
+### 从源码构建镜像
+
+改了代码想跑自己的版本，在仓库根目录执行：
+
+```bash
+docker compose -f docker-compose.build.yml up -d --build
+```
+
+### 本地开发
+
+需要 **Node.js 24** 和 **pnpm 9**。仓库是 pnpm workspace，用 npm 装不出正确的依赖树。
+
+```bash
+git clone https://github.com/indown/OpenStrm.git
+cd OpenStrm
+
+# pnpm 版本由 package.json 的 packageManager 字段锁定，corepack 会自动取对应版本
+corepack enable pnpm
+pnpm install
+
+# 同时启动 backend(4000) / Emby 代理(8091) / 前端 next dev(3000)
+# 生产镜像里没有 Next 服务进程：前端是静态导出，由 backend 在 3000 上一并托管
+pnpm dev
+```
+
+测试、类型检查和 lint：
+
+```bash
+pnpm test        # 后端全部单元/集成测试（node --test），跑在 /tmp/openstrm-test 下的临时库上
+pnpm typecheck   # shared / backend / frontend 三个包
+pnpm lint
+
+# 只跑一个文件：CONFIG_DIR / DATA_DIR 必须指定，用例会改写设置表、在 DATA_DIR 里建删目录
+cd apps/backend
+CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:file src/services/task/runner.itest.ts
+```
+
+代理层还有一套对着真实 Emby 的端到端对照（`scripts/emby-lab.sh up|main|down` 起环境，`pnpm test:e2e` 跑），需要 Docker，用法见 `.claude/plans/302-proxy-migration.md`。
+
 ## ✨ 为什么做这个软件
 
 希望此项目能帮助大家更简单创建的自己strm库。  
@@ -54,8 +199,8 @@
 
 **前置配置**：
 
-1. 在设置页配置 Emby 地址和 API Key
-2. 新建同步任务时开启 **302 开关**（只有 115 账号的任务有这个开关）。前缀填本地挂载路径（如 `/mnt/115`，会自动拼上 /账号名）或 OpenList 的 `/d/` 地址（如 `http://192.168.1.10:5244/d/115`，不拼账号名）都可以：换到 115 直链就 302，换不到时回给 Emby 按 strm 里的地址播放。用 OpenList 地址时 `/d/` 要能无签名访问（全局「签名所有」和该存储的「启用签名」都关掉）、挂的是同一个 115 账号；关掉签名后知道路径的人都能直接下载，所以 OpenList 只需对 Emby 可达，不要开在公网上
+1. 在设置页配置 Emby 地址和 API Key，点「检查连接」看看对不对。Emby 直接跑在宿主机上的填 `http://host.docker.internal:8096`（Linux 上要 compose 里有 `extra_hosts` 那两行，老的 compose 照仓库里的加上）
+2. 任务的 **302 开关**要开着（只有 115 账号的任务有；新建时默认开，老任务到编辑里打开）。前缀填本地挂载路径（如 `/mnt/115`，会自动拼上 /账号名）或 OpenList 的 `/d/` 地址（如 `http://192.168.1.10:5244/d/115`，不拼账号名）都可以：换到 115 直链就 302，换不到时回给 Emby 按 strm 里的地址播放。两样都没有的，随便起一个（如 `/115`）也能 302，只是换不到直链时就播不了。用 OpenList 地址时 `/d/` 要能无签名访问（全局「签名所有」和该存储的「启用签名」都关掉）、挂的是同一个 115 账号；关掉签名后知道路径的人都能直接下载，所以 OpenList 只需对 Emby 可达，不要开在公网上
 3. Emby 客户端连本项目的 **8091** 端口，而不是 Emby 自己的 8096
 
 > 建议把 115 账号的命名和 OpenList 或 CD 里保持一致：找不到直链时才能正确回源。
@@ -129,13 +274,13 @@
 - **同步任务的目录**（可进子目录）：下载完成后自动只为这次下载的文件/目录生成 strm，不用再跑全量同步。回执落在数据库里，服务重启后接着盯；结果（生成了几个、为什么失败）直接显示在任务行下面，配置了 Telegram 的话也会推一条。
 - **网盘里的任意目录**：只下载，不管 strm。
 
-下载到 115 默认目录时还可以勾选「**下载完成后复制走**」：115 下完，就通知 OpenList 把产物从挂载的 115 存储复制到另一个存储（比如挂载的本地磁盘），并一直盯到 OpenList 复制完（目录会被 OpenList 拆成逐文件任务，也一并盯）。先在设置页配好两处：「网盘挂载」里给 OpenList 选账号、填 115 在 OpenList 里的挂载根（如 `/115`），「复制」里填默认目标目录；添加时还能从目标目录出发逐层进子文件夹，选这一次具体复制到哪。成败同样进回执和 Telegram 通知。每个任务还可以在任务弹框的「复制到哪」里单独填目标目录，开关关着也能填：手动复制、转存 / 云下载时一次性勾的复制都落在那里——目标目录下按类型分了子目录的，tv 任务填 `/hdd/tv`、movie 任务填 `/hdd/movie` 就各归各处。用 CloudDrive2 的话，在设置页「复制」里把「用哪个复制」切成 CloudDrive2：先在 CD2 里把硬盘目录加成「本地文件夹」存储，目标目录填它在 CD2 里的路径（如 `/hdd/media`），用哪个 CD2 账号、各网盘在 CD2 里的路径在「网盘挂载」的 CloudDrive2 那块选和填（和刷新缓存共用）；复制交给 CD2 的复制任务，进度和成败看 CD2 的任务列表，删源 / 归档照旧。目标目录正好在某个 CloudDrive2 账号任务的目录下的，复制完会把新文件交给那个任务的自动整理（任务开着自动整理才有动作，和用 OpenList 复制时一样）。CD2 的 API 令牌要勾哪些权限见下方「CloudDrive2 账号」；少了「获取传输任务」看不到进度，只能等目标目录里出现文件才算完成。
+下载到 115 默认目录时还可以勾选「**下载完成后复制走**」：115 下完，就通知 OpenList 把产物从挂载的 115 存储复制到另一个存储（比如挂载的本地磁盘），并一直盯到 OpenList 复制完（目录会被 OpenList 拆成逐文件任务，也一并盯）。先在设置页配好两处：「网盘挂载」里给 OpenList 选账号、填 115 在 OpenList 里的挂载根（如 `/115`），「复制」里填默认目标目录；添加时还能从目标目录出发逐层进子文件夹，选这一次具体复制到哪。成败同样进回执和 Telegram 通知。每个任务还可以在任务弹框的「复制到哪」里单独填目标目录，开关关着也能填：手动复制、转存 / 云下载时一次性勾的复制都落在那里——目标目录下按类型分了子目录的，tv 任务填 `/hdd/tv`、movie 任务填 `/hdd/movie` 就各归各处。用 CloudDrive2 的话，在设置页「复制」里把「用哪个复制」切成 CloudDrive2：先在 CD2 里把硬盘目录加成「本地文件夹」存储，目标目录填它在 CD2 里的路径（如 `/hdd/media`），用哪个 CD2 账号、各网盘在 CD2 里的路径在「网盘挂载」的 CloudDrive2 那块选和填（和刷新缓存共用）；复制交给 CD2 的复制任务，进度和成败看 CD2 的任务列表，删源 / 归档照旧。目标目录正好在某个 CloudDrive2 账号任务的目录下的，复制完会把新文件交给那个任务的自动整理（任务开着自动整理才有动作，和用 OpenList 复制时一样）。CD2 的 API 令牌要勾哪些权限见上方「CloudDrive2 账号」；少了「获取传输任务」看不到进度，只能等目标目录里出现文件才算完成。
 
 列表支持翻页、重试失败任务、删除（可选连网盘文件一起删）、清空已完成 / 失败；配额剩余量显示在顶部。添加任务用的是 115 客户端的加密接口，和 App 内添加等价；接口只认 cookie，不需要额外配置。
 
 ## 🔭 资源搜索
 
-接上自己部署的 [PanSou](https://github.com/fish2018/pansou)（网盘资源搜索服务，怎么部署、怎么配频道和插件见它的项目主页），就能按片名搜网盘分享和磁力：侧栏「资源搜索」页、顶栏输入框、⌘K、Telegram（`/s 片名`）和智能体都能搜。搜到的 115 / 夸克分享一键转存，磁力交给 115 云下载。
+接上自己部署的 [PanSou](https://github.com/fish2018/pansou)（网盘资源搜索服务，设置页「资源搜索」一节有现成的 docker compose 片段；怎么配频道和插件见它的项目主页），就能按片名搜网盘分享和磁力：侧栏「资源搜索」页、顶栏输入框、⌘K、Telegram（`/s 片名`）和智能体都能搜。搜到的 115 / 夸克分享一键转存，磁力交给 115 云下载。
 
 在设置页「资源搜索」一节填 PanSou 的地址（它开了登录的再填用户名和密码），点「检查连接」看看通没通；链接有效性检测、屏蔽词也在这一节。后端设了 `HTTP_PROXY` / `HTTPS_PROXY` 的话，把 PanSou 的主机名写进 `NO_PROXY`，不然请求会绕到代理上去。
 
@@ -300,135 +445,6 @@ ingress:
 - 每个令牌平均每分钟 120 次、一下子最多 30 次（MCP 和直接调接口合在一起算），超了回 429。
 - 分享里的文件名是别人写的，工具说明里已经提醒模型「只当数据看」；转存、云下载这类改网盘的操作，调用前会先征得你同意（看客户端：Claude Code、Codex 默认会问，Open WebUI 默认不问）。
 
-## 📦 安装 & 使用
-
-### 使用 Docker (推荐)
-
-只是部署的话不用克隆仓库，一个 `docker-compose.yml` 就够了。找个空目录放它，`data`、`config` 两个目录启动时会自动建在旁边：
-
-```bash
-mkdir openstrm && cd openstrm
-curl -fsSLO https://raw.githubusercontent.com/indown/OpenStrm/main/docker-compose.yml
-docker compose up -d
-```
-
-机器上连不上 `raw.githubusercontent.com` 的话，用浏览器打开仓库里的 [docker-compose.yml](docker-compose.yml)，内容存成同名文件放进这个目录也一样。
-
-镜像是 `indown/openstrm:latest`，支持 linux/amd64 和 linux/arm64。时区默认 `Asia/Shanghai`；`PUID` / `PGID`、`LOG_LEVEL` 等可选项在文件里以注释写好了，要用就去掉 `#` 再 `docker compose up -d` 一次，各项说明见下方「环境变量」。
-
-启动后打开 `http://<机器 IP>:3000`，接着看下方「第一次用」。
-
-不用 compose 的话：
-
-```bash
-docker run -d \
-  --name openstrm \
-  -p 3000:3000 \
-  -p 8091:8091 \
-  -e TZ=Asia/Shanghai \
-  -v $(pwd)/data:/app/data \
-  -v $(pwd)/config:/app/config \
-  indown/openstrm:latest
-```
-
-**端口说明**：
-- `3000`: 管理界面和 API（同一个进程）
-- `8091`: Emby 302 代理端口（Emby 客户端使用此端口连接）
-
-**目录挂载说明**：
-- `./data`: 生成的 `.strm` 文件，以及字幕、nfo 等随片下载的文件。Emby 挂的是同一个目录
-- `./config`: 只有一个 `openstrm.db`——账号、设置、任务、执行历史、登录凭据全在里面
-
-日志走标准输出，`docker logs openstrm` 就能看；compose 里已经配了按大小轮转。镜像自带 HEALTHCHECK（`GET /api/health`，不鉴权，返回状态、版本和运行时长），`docker ps` 能看到 healthy 状态。
-
-> **从 v2.0.0 之前升级**：旧版 compose 用的是 `./strmData`。换用新文件前先 `mv strmData data`，否则容器会对着一个空目录，Emby 那边的媒体库也会跟着空掉。
->
-> v2 起配置存放在 SQLite，不再有 `config.json`。旧版的 `config.json` 不会被自动导入，需要在界面里重新配置。
->
-> v1 的 302 层是 nginx + emby2Alist，那套 `constant.js` 里的自定义配置**不会被自动导入**。`mediaPathMapping` 和 `routeRule` 在设置页「Emby」一节有对应物（路径映射、播放路由规则，按 v2 的形式手动填一遍，见上方「Emby 302 直链」）；`clientSelfAlistRule` 解决的 Infuse 拖进度问题已经内置，不用配；其它规则（虚拟字幕、媒体库过滤、搜索增强、转码均衡等）没有对应物。挂载结构就是一个前缀对一个目录、用主流客户端播放的话什么都不用填。
-
-### 第一次用
-
-1. 打开 `http://<机器 IP>:3000`，用 `admin` / `admin` 登录，按提示改掉密码（见下方「首次登录」）
-2. 「账户」页添加账号：115 推荐「扫码登录」（选一个不常用的登录端，拿 115 手机 App 扫一下；手填 cookie 的话必须是 App 端登录的，网页版 cookie 能看目录但跑不了任务），夸克填 Cookie，OpenList 填地址和账号密码，CloudDrive2 填地址和 API 令牌（见下方「CloudDrive2 账号」）
-3. 「任务」页新建任务：选账户和远程路径（网盘上的目录；OpenList / CloudDrive2 账号填的是它里面的路径，比如 `/115/电影`）；本地路径是 `./data` 下的相对路径；Strm 前缀是写进 strm 的路径开头，填媒体服务器能读到网盘文件的地方——rclone、CloudDrive2 的挂载路径（如 `/mnt/115`），或 OpenList 的 `/d/` 地址。要 302 的话看上方「Emby 302 直链」
-4. 跑一次，strm 就生成在 `./data/<本地路径>` 下
-5. 媒体服务器的媒体库指向这个目录（按它自己容器里看到的路径填）
-
-### CloudDrive2 账号
-
-用 CloudDrive2（CD2）挂载网盘的，可以把 CD2 加成一个账号：它里面挂的任何云盘（不只 115 / 夸克）都能建同步任务生成 strm、浏览目录、做整理。没有分享转存、追更、网盘监控、云下载和 302，任务上的「复制」开关也用不着（和 OpenList 账号一样）。
-
-- **地址**：和 CD2 网页同一个地址和端口，如 `http://192.168.1.10:19798`。
-- **凭据**：推荐在 CD2 的设置里生成 API 令牌；也可以填登录 CD2 的用户名和口令（开了两步验证的只能用令牌）。
-- **令牌权限**按用途勾（「」里是 CD2 生成令牌那一页上的叫法）。少勾了的，用到时的报错里会写缺哪一项（`… permission required`）；「检查连接」验的是地址、凭据和有没有「获取传输任务」——CD2 只让带「令牌管理」权限的令牌读自己的权限表，勾了那一项的，检查时还会按用途说缺什么：
-
-  | 用途 | 要勾的权限 |
-  |---|---|
-  | 浏览目录、刷新目录缓存 | 「列出文件」 |
-  | 同步（生成 strm，字幕 / nfo 下到本地，读媒体信息） | 再加「读取文件」 |
-  | 整理（改名 / 移动 / 建目录，冲突里选删除） | 再加「创建文件夹」「重命名」「移动」「删除」 |
-  | 当复制引擎 | 「复制」「获取传输任务」「创建文件夹」 |
-
-- **任务怎么填**：远程路径是 CD2 里的路径（云盘名开头，如 `/115/电影`）；Strm 前缀填 CD2 挂载到媒体服务器那台机器上的路径（如 `/CloudNAS`），strm 里写的就是「前缀 + CD2 里的路径」。
-- 同步时每个目录都会让 CD2 重新向网盘要一遍，结果才是最新的；大库别把定时设太密。
-- 整理直接经 CD2 改网盘：冲突里选「删掉 / 覆盖」走的是 CD2 的普通删除，进不进回收站看那家网盘。
-- 设置页「网盘挂载」里 CloudDrive2 那块选中的那个 CD2 账号，还负责改动网盘后刷新 CD2 的目录缓存、以及当复制引擎。账户页可以有多个 CD2 账号各自建任务，这两件事只用选中的那一个。
-
-### 升级与回滚
-
-升级前先在设置页点「下载备份」，然后：
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-启动时会自动迁移数据库，不用手动操作。
-
-`latest` 只跟正式版走。想用预发布版（`-rc.N`）或者退回旧版本，就把 compose 里的镜像写成具体版本号，如 `indown/openstrm:v2.9.0`。回滚要连库一起退：新版本可能已经改过库结构，按下方「备份与恢复」换回升级前下载的那份备份。
-
-有没有新版本、改了什么，设置页最上面的「更新」一节能看到，见下方「检查更新」。
-
-### 从源码构建镜像
-
-改了代码想跑自己的版本，在仓库根目录执行：
-
-```bash
-docker compose -f docker-compose.build.yml up -d --build
-```
-
-### 本地开发
-
-需要 **Node.js 24** 和 **pnpm 9**。仓库是 pnpm workspace，用 npm 装不出正确的依赖树。
-
-```bash
-git clone https://github.com/indown/OpenStrm.git
-cd OpenStrm
-
-# pnpm 版本由 package.json 的 packageManager 字段锁定，corepack 会自动取对应版本
-corepack enable pnpm
-pnpm install
-
-# 同时启动 backend(4000) / Emby 代理(8091) / 前端 next dev(3000)
-# 生产镜像里没有 Next 服务进程：前端是静态导出，由 backend 在 3000 上一并托管
-pnpm dev
-```
-
-测试、类型检查和 lint：
-
-```bash
-pnpm test        # 后端全部单元/集成测试（node --test），跑在 /tmp/openstrm-test 下的临时库上
-pnpm typecheck   # shared / backend / frontend 三个包
-pnpm lint
-
-# 只跑一个文件：CONFIG_DIR / DATA_DIR 必须指定，用例会改写设置表、在 DATA_DIR 里建删目录
-cd apps/backend
-CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:file src/services/task/runner.itest.ts
-```
-
-代理层还有一套对着真实 Emby 的端到端对照（`scripts/emby-lab.sh up|main|down` 起环境，`pnpm test:e2e` 跑），需要 Docker，用法见 `.claude/plans/302-proxy-migration.md`。
-
 ## 🔧 配置说明
 
 ### 首次登录
@@ -508,8 +524,8 @@ Emby 客户端里填反代后的地址；302 给出的是 115 直链，不经过
 - **更新**：当前 / 最新版本、更新说明、立即检查、自动检查开关，见下方「检查更新」
 - **基础设置**：User-Agent（请求 115 接口、下载字幕 / nfo 这类随片文件时带的）；Strm 文件扩展名（这些生成 strm）和下载文件扩展名（这些直接下到本地），都会自动转小写；额外的媒体挂载路径（开了 302 的任务的前缀会自动算进去，这里只填任务之外也想让代理接管的前缀）
 - **网盘限流**：每个网盘账号各算各的，保存后立即生效，不用重启。每秒请求数（默认 2）管这个账号的所有接口请求——列目录、取直链、转存、整理、监控都算，请求匀速发出去，可以填小数，0.5 就是两秒一个；接口并发数（默认 2）；文件下载并发数（默认 5），下载不占每秒请求数。被网盘风控过就把每秒请求数调小
-- **Emby**：地址和 API Key——同步后通知 Emby 刷新媒体库、302 代理、入库通知都用它；匿名 302 开关见下；路径映射和播放路由规则见上方「Emby 302 直链」
-- **TMDB**：API 读访问令牌和默认语言（不填是 `zh-CN`）。整理靠它识别影视；strm 管理页的海报墙在目录里没有现成图片时，也用它补海报。搜索结果和作品详情会缓存几天，TMDB 上改了译名 / 海报不想等的，这一节有「清空 TMDB 缓存」，下次预览 / 识别重新拉取
+- **Emby**：地址和 API Key——同步后通知 Emby 刷新媒体库、302 代理、入库通知都用它；「检查连接」用还没保存的值试，说得清是地址不通、那头不是 Emby 还是 Key 不对，「自动查找」把常见的几个地址挨个试一遍。换了地址要把 Key 重新填一遍，存着的不会发给新地址；匿名 302 开关见下；路径映射和播放路由规则见上方「Emby 302 直链」
+- **TMDB**：API 读访问令牌和默认语言（不填是 `zh-CN`），「检查连接」看令牌对不对、TMDB 连不连得上。整理靠它识别影视；strm 管理页的海报墙在目录里没有现成图片时，也用它补海报。搜索结果和作品详情会缓存几天，TMDB 上改了译名 / 海报不想等的，这一节有「清空 TMDB 缓存」，下次预览 / 识别重新拉取
 - **资源搜索**：PanSou 的地址、用户名和密码（它开了登录才填）、自动检测链接是否有效、屏蔽词，「检查连接」用表单里还没保存的值试，见上方「资源搜索」
 - **网盘挂载**：用 OpenList / CloudDrive2 挂载网盘的，各选一个账号、填各网盘挂在它里面的位置（OpenList 的挂载根、CD2 里的路径）。改动网盘后刷新目录缓存（见上方「Emby 302 直链」）和复制都按这一份换算路径；「检查连接和路径」会核对每个任务的目录在挂载里找不找得到，两个网盘账号填了同一个路径会当场提示
 - **复制**：用哪个复制（OpenList / CloudDrive2）和默认目标目录，见上方「115 云下载」；「检查」看目标目录在不在，用 CD2 的还看令牌能不能复制、看传输任务

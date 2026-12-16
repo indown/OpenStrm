@@ -22,6 +22,8 @@ import type {
   AppSettings,
   CopyAfterCopy,
   CopyEngine,
+  EmbyCheckResult,
+  EmbyFound,
   LibrarySearchResult,
   LibraryShareHealth,
   LibraryUnit,
@@ -87,6 +89,7 @@ import type {
   UpdateStatus,
   Cd2CheckResult,
   MetaUploadSummary,
+  TmdbCheckResult,
 } from "@openstrm/shared";
 
 /** 改标题弹框：这部作品在 TMDB 上的译名、原名、英文名和别名 */
@@ -1079,6 +1082,8 @@ export const api = {
   tmdb: {
     search: (query: string, language?: string, signal?: AbortSignal) =>
       data(axiosInstance.post<TmdbSearchResult[]>("/api/library/tmdb/search", { query, language }, { signal })),
+    /** 设置页的「检查连接」：用表单里还没保存的令牌，是掩码就用库里的 */
+    check: (apiKey: string) => data(axiosInstance.post<TmdbCheckResult>("/api/library/tmdb/check", { apiKey }, { timeout: 30_000 })),
   },
 
   /** 资源搜索（PanSou）：一次搜索分几问——first 出第一屏，more 隔几秒再问把插件补完的拿回来 */
@@ -1151,6 +1156,10 @@ export const api = {
   },
 
   emby: {
+    /** 设置页的「检查连接」：用表单里还没保存的值，Key 是掩码就用库里的 */
+    check: (input: { url: string; apiKey: string }) => data(axiosInstance.post<EmbyCheckResult>("/api/emby/check", input, { timeout: 30_000 })),
+    /** 「自动查找」：几个常见的地址一起试，host 是打开管理界面用的主机名 */
+    detect: (host?: string) => data(axiosInstance.post<{ found: EmbyFound[] }>("/api/emby/detect", { host }, { timeout: 15_000 })),
     /** 起播诊断：会让 Emby 真探测一次、向网盘真要一次直链，PlaybackInfo 慢的要几十秒 */
     // Emby 探测最多等 90 秒，网盘那一段冷的也可能要几十秒：等得比后端的最坏情况长，别让前端先放弃
     playbackDiagnose: (itemId?: string) =>

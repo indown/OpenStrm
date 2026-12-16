@@ -10,7 +10,7 @@
  *    而 115 直链不带 CORS 头，浏览器直接拒绝播放。把那段判断改掉。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { embyUpstream } from "../../services/emby/api.js";
+import { CHECK_HEADER, embyUpstream, PROXY_HEADER } from "../../services/emby/api.js";
 import { fetchUpstream, relayResponse, toEmby } from "./upstream.js";
 
 /**
@@ -75,6 +75,7 @@ function upstreamPort(): number {
 }
 
 async function handleSystemInfo(request: FastifyRequest, reply: FastifyReply) {
+  if (request.headers[CHECK_HEADER]) return reply.header(PROXY_HEADER, "1").send({});
   let upstream: Awaited<ReturnType<typeof fetchUpstream>> | undefined;
   try {
     upstream = await fetchUpstream(request);

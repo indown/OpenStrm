@@ -3,7 +3,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tmdbRetryAfterMs, tmdbRetryable } from "./tmdb.js";
+import axios from "axios";
+import { checkTmdb, tmdbRetryAfterMs, tmdbRetryable } from "./tmdb.js";
 
 /** 造一个 axios 形状的错误：isAxiosError 是 axios.isAxiosError 唯一认的标记 */
 function axiosError(status?: number, headers: Record<string, unknown> = {}): Error {
@@ -61,4 +62,42 @@ test("Retry-After：没有 / 读不懂 / 非正数都交回给调用方自己的
   assert.equal(tmdbRetryAfterMs(axiosError(429, { "retry-after": "0" })), null);
   assert.equal(tmdbRetryAfterMs(axiosError(429, { "retry-after": "-5" })), null);
   assert.equal(tmdbRetryAfterMs(new Error("不是 axios")), null);
+});
+
+/** 把 TMDB 那一头换成桩，回每次请求的地址和头 */
+async function withTmdb<T>(reply: () => Promise<unknown>, run: (calls: Array<{ url?: string; auth?: unknown }>) => Promise<T>): Promise<T> {
+  const calls: Array<{ url?: string; auth?: unknown }> = [];
+  const adapter = axios.defaults.adapter;
+  axios.defaults.adapter = async (config) => {
+    calls.push({ url: config.url, auth: config.headers.get("Authorization") });
+    await reply();
+    return { data: { success: true }, status: 200, statusText: "OK", headers: {}, config };
+  };
+  try {
+    return await run(calls);
+  } finally {
+    axios.defaults.adapter = adapter;
+  }
+}
+
+test("检查 TMDB：令牌能用；带着 Bearer 问的是验令牌的接口", async () => {
+  await withTmdb(async () => {}, async (calls) => {
+    assert.deepEqual(await checkTmdb(" v4-token "), { ok: true, message: "连上了，令牌可用" });
+    assert.deepEqual(calls, [{ url: "https://api.themoviedb.org/3/authentication", auth: "Bearer v4-token" }]);
+  });
+});
+
+test("检查 TMDB：填成 v3 的 32 位 Key、没填的不用联网就知道", async () => {
+  await withTmdb(async () => {}, async (calls) => {
+    assert.match((await checkTmdb("0123456789abcdef0123456789ABCDEF")).message, /v3 的 API Key/);
+    assert.match((await checkTmdb("  ")).message, /还没填/);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("检查 TMDB：令牌不对、TMDB 出错、连不上，说法不一样", async () => {
+  const fails = (err: Error) => withTmdb(async () => Promise.reject(err), () => checkTmdb("v4-token"));
+  assert.match((await fails(axiosError(401))).message, /令牌不对.*401/);
+  assert.match((await fails(axiosError(503))).message, /HTTP 503.*再试/);
+  assert.match((await fails(Object.assign(axiosError(), { code: "ENOTFOUND" }))).message, /连不上 TMDB（ENOTFOUND）.*HTTPS_PROXY/);
 });

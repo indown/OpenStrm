@@ -6,6 +6,7 @@
  *
  * 配置读取沿用 services/media-server.ts 的范式：每次现读，改了地址不用重启。
  */
+import type { AppSettings } from "@openstrm/shared";
 import { readSettingsSafe } from "../settings-safe.js";
 
 export type EmbyMediaSource = {
@@ -27,18 +28,50 @@ export type EmbyItemLookup = {
   mediaSource: EmbyMediaSource | null;
 };
 
+/**
+ * 「检查连接」问 /System/Info/Public 时带的请求头。收到它的要是我们自己的代理（8091 被当成 Emby 地址填了），
+ * 就不转给 Emby，直接在响应头里亮明身份：填成自己的话，代理的上游就是它自己，一个请求会一直绕下去。
+ * 平常的请求不带这个头，代理也就不会到处说自己是谁
+ */
+export const CHECK_HEADER = "x-openstrm-check";
+export const PROXY_HEADER = "x-openstrm-proxy";
+
 const LOOKUP_TIMEOUT_MS = 10_000;
 /** PlaybackInfo 可能触发 ffprobe 隔着网盘读文件头，慢的要几十秒。服务端自己问的和替客户端转发的都用这一个 */
 export const PLAYBACK_INFO_TIMEOUT_MS = 90_000;
 
+/** 地址收拾干净：两头空白、末尾斜杠 */
+export const embyBaseOf = (url: string | undefined): string => (url ?? "").trim().replace(/\/+$/, "");
+
+/**
+ * 两个地址是不是同一台 Emby：末尾斜杠、主机名大小写、写没写默认端口不算不同；有一个空着就不是。
+ * 存着的 Key 只发给存着的那台（保存设置、「检查连接」都按它判断）。前端 lib/emby.ts 有一份同样的，改规则两边一起动
+ */
+export function sameEmbyServer(a: string | undefined, b: string | undefined): boolean {
+  const norm = (v: string | undefined): string => {
+    const base = embyBaseOf(v);
+    return URL.canParse(base) ? embyBaseOf(new URL(base).href) : base;
+  };
+  return norm(a) !== "" && norm(a) === norm(b);
+}
+
 /** Emby 上游地址。默认值和 catch-all 保持一致（docker 网关上的 Emby） */
 export function embyUpstream(): string {
-  const url = readSettingsSafe().emby?.url || "http://172.17.0.1:8096";
-  return url.replace(/\/+$/, "");
+  return embyBaseOf(readSettingsSafe().emby?.url) || "http://172.17.0.1:8096";
 }
 
 export function configuredApiKey(): string {
-  return readSettingsSafe().emby?.apiKey || "";
+  return (readSettingsSafe().emby?.apiKey ?? "").trim();
+}
+
+/**
+ * 配好了的地址和 Key，缺一个就是 null。服务端自己找 Emby 干活的（刷新媒体库、入库通知）都从这里拿：
+ * 现在保存时会去空白，老版本存进去的可能还带着——「检查连接」验的是去掉空白的，这里漏掉就成了检查说能用、实际 401
+ */
+export function embyConfigured(settings: AppSettings = readSettingsSafe()): { base: string; apiKey: string } | null {
+  const base = embyBaseOf(settings.emby?.url);
+  const apiKey = (settings.emby?.apiKey ?? "").trim();
+  return base && apiKey ? { base, apiKey } : null;
 }
 
 type IncomingHeaders = Record<string, string | string[] | undefined>;

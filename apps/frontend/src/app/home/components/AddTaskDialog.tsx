@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { useForm, useWatch, type Control, type UseFormSetValue } from "react-hook-form";
@@ -38,7 +39,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api, type DriveKind } from "@/lib/api";
-import { DRIVE_FULL_LABEL, isMountLayerKind, supportsMetaSync } from "@/lib/drive";
+import { DRIVE_FULL_LABEL, effective302, isMountLayerKind, supportsMetaSync, taskAccountType } from "@/lib/drive";
 import { EXTRA_FILES_MODE_HINT, extraFilesModeOf, missingMetaExts } from "@/lib/extra-files";
 import { TemplateEditor, previewFor } from "@/components/template-editor";
 import { DEFAULT_TEMPLATES, serverFromIdTag, type MediaKind } from "@/lib/organize-presets";
@@ -136,7 +137,8 @@ function defaultsFor(task: TaskEditable | undefined): TaskFormValues {
     strmType: task?.strmType ?? "local",
     // 新任务默认「删除」：双向同步会往网盘写东西，要自己选
     extraFilesMode: task ? extraFilesModeOf(task) : "delete",
-    enable302: task?.enable302 ?? false,
+    // 新任务留空：选了哪种账号才知道默认开不开（effective302）
+    enable302: task ? task.enable302 === true : undefined,
     enablePathEncoding: task?.enablePathEncoding ?? false,
     cronExpression: task?.cronExpression ?? "",
     copyEnabled: task?.copyToOpenlist?.enabled ?? false,
@@ -349,12 +351,15 @@ function SwitchRow({
   label,
   description,
   disabled = false,
+  checked,
 }: {
   control: Control<TaskFormValues>;
   name: "enable302" | "enablePathEncoding" | "copyEnabled";
   label: string;
   description: string;
   disabled?: boolean;
+  /** 开关实际该显示成什么；不给就看表单里的值（没动过的 302 在表单里是空的） */
+  checked?: boolean;
 }) {
   return (
     <FormField
@@ -370,7 +375,7 @@ function SwitchRow({
           </div>
           <FormControl>
             <Switch
-              checked={field.value === true}
+              checked={checked ?? field.value === true}
               onCheckedChange={field.onChange}
               disabled={disabled}
               className="mt-0.5"
@@ -465,6 +470,21 @@ function pathEncodingHint(prefixIsHttp: boolean, is302: boolean): { allowed: boo
 }
 
 /**
+ * 前缀那一栏的说明。115 开了 302 的不用 Emby 读得到：播放器从 8091 来，代理按前缀认出是哪个账号，直接给直链。
+ * 以前一律写「Emby 要能读到」，没挂载网盘的人以为得先装 rclone / CloudDrive2
+ */
+function prefixHint({ isCd2, is115, is302, isHttp }: { isCd2: boolean; is115: boolean; is302: boolean; isHttp: boolean }): string {
+  if (isCd2) return "写进 strm 文件的地址前缀：填 CloudDrive2 挂载到媒体服务器那台机器上的路径，后面接的是 CD2 里的路径，Emby 要能读到。";
+  if (is302 && isHttp) return "写进 strm 文件的地址前缀。http(s) 地址后面不拼账号名。";
+  if (is302) {
+    return "写进 strm 文件的地址前缀，后面会自动拼上 /账号名。Emby 那台机器没挂载网盘的，随便起一个就行，播放走 302 直链；挂载了的，要让示例里的路径在那台机器上真的存在。";
+  }
+  const mounted = "写进 strm 文件的地址前缀：填 rclone 或 CloudDrive2 把网盘挂在 Emby 那台机器上的路径";
+  if (is115) return `${mounted}，Emby 要能读到。没挂载网盘的，打开下面的「Emby 302 直链」也能播。`;
+  return `${mounted}，Emby 要能读到。`;
+}
+
+/**
  * 302 的两种前缀：本地挂载路径会拼上 /账号名，代理靠它识别挂载点；
  * http(s) 地址（OpenList 的 /d/）不拼账号名，代理按任务反查账号，换不到直链时回给 Emby 按 strm 里的 URL 播。
  */
@@ -472,7 +492,7 @@ function redirectHint(prefixIsHttp: boolean): string {
   if (prefixIsHttp) {
     return "播放时代理换到 115 直链就 302，换不到时回给 Emby 按 strm 里的地址播放。http(s) 前缀不拼账号名，OpenList 上挂的要是同一个 115 账号。";
   }
-  return "播放时由本工具的代理直接 302 到 115 直链，不再中转流量。前缀会自动拼上 /账号名，代理靠它识别挂载点。";
+  return "播放器连 OpenStrm 的 8091 端口时，直接 302 到 115 直链，不再中转流量。代理靠前缀里的 /账号名 认账号；挂载目录里没有这一层的，调一下前缀，或者关掉它。";
 }
 
 export function AddTaskDialog({
@@ -511,7 +531,7 @@ export function AddTaskDialog({
   const account = useWatch({ control: form.control, name: "account" }) ?? "";
   const originPath = useWatch({ control: form.control, name: "originPath" }) ?? "";
   const strmPrefix = useWatch({ control: form.control, name: "strmPrefix" }) ?? "";
-  const enable302 = useWatch({ control: form.control, name: "enable302" }) ?? false;
+  const enable302 = useWatch({ control: form.control, name: "enable302" });
   const copyEnabled = useWatch({ control: form.control, name: "copyEnabled" }) ?? false;
   const copyDstDir = useWatch({ control: form.control, name: "copyDstDir" }) ?? "";
   const extraFilesMode = useWatch({ control: form.control, name: "extraFilesMode" }) ?? "delete";
@@ -549,13 +569,13 @@ export function AddTaskDialog({
   const cronPreview = useCronPreview(cronExpression);
   const monitoredAccounts = useMonitoredAccounts(open);
 
-  const accountType = accounts.find((acc) => acc.name === account)?.accountType ?? "";
+  const accountType = taskAccountType(accounts, account, task);
   const is115Account = accountType === "115";
   /** 每种账号都能列目录（/api/directory/remote/list 交给各自的 Provider），远程路径旁边给个浏览按钮 */
   const canBrowseRemote = account !== "";
   const isCd2Account = accountType === "cd2";
   const prefixIsHttp = isHttpPrefix(strmPrefix);
-  const is302 = is115Account && enable302;
+  const is302 = effective302(accountType, enable302, !task?.id);
   /** 只有本地挂载路径才拼 /账号名；http(s) 前缀靠任务反查账号 */
   const appendAccount = is302 && !prefixIsHttp;
   const encoding = pathEncodingHint(prefixIsHttp, is302);
@@ -609,8 +629,8 @@ export function AddTaskDialog({
   /** 115 + 302 时前缀后面会拼上 /账号名；示例路径让用户看到最终写进 strm 的样子 */
   const cleanPrefix = normalizePrefix(strmPrefix);
   const effectivePrefix = appendAccount && account ? `${cleanPrefix}/${account}` : cleanPrefix;
-  const preview =
-    strmPrefix || originPath ? `${effectivePrefix}/${originPath.replace(/^\/+/, "").replace(/\/+$/, "")}/…/abc.mkv` : "";
+  // 远程路径还没填时不留空段，不然示例里会冒出两个斜杠
+  const preview = strmPrefix || originPath ? [effectivePrefix, originPath.replace(/^\/+|\/+$/g, ""), "…/abc.mkv"].filter(Boolean).join("/") : "";
 
   const onSubmit = async (values: TaskFormValues) => {
     setLoading(true);
@@ -618,12 +638,14 @@ export function AddTaskDialog({
       // 前缀先去掉尾斜杠（后端也会归一化，这里先做是为了拼账号名时不出现 //）。
       // 115 + 302 且前缀是本地挂载路径时拼上账户名，代理按这个前缀识别挂载点；http(s) 前缀不拼，代理按任务反查账号
       const prefix = normalizePrefix(values.strmPrefix);
-      const withAccount = is115Account && !!values.enable302 && !!values.account && !isHttpPrefix(prefix);
+      const use302 = effective302(accountType, values.enable302, !task?.id);
+      const withAccount = use302 && !!values.account && !isHttpPrefix(prefix);
       const { libraryType, organizeMode, orgMovieTemplate, orgTvTemplate, orgIdTag, orgEpisodeTitle, copyEnabled, copyDstDir, copyAfterCopy, ...rest } = values;
       const movieTpl = orgMovieTemplate?.trim() ?? "";
       const tvTpl = orgTvTemplate?.trim() ?? "";
       const taskData = {
         ...rest,
+        enable302: use302,
         strmPrefix: withAccount ? `${prefix}/${values.account}` : prefix,
         accountType,
         organize: {
@@ -694,7 +716,7 @@ export function AddTaskDialog({
                         </SelectItem>
                       ) : accounts.length === 0 ? (
                         <SelectItem value="no-accounts" disabled>
-                          还没有账号，请先到「账户」页添加
+                          还没有账号
                         </SelectItem>
                       ) : (
                         accounts.map((acc) => (
@@ -705,6 +727,15 @@ export function AddTaskDialog({
                       )}
                     </SelectContent>
                   </Select>
+                  {!accountsLoading && accounts.length === 0 && (
+                    <p className="text-xs text-warning">
+                      还没有账号，
+                      <Link href="/account?new=1" className="text-brand hover:underline">
+                        去添加一个
+                      </Link>
+                      再来建任务
+                    </p>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}
@@ -764,7 +795,13 @@ export function AddTaskDialog({
                     <FormControl>
                       <InputGroupInput
                         {...field}
-                        placeholder={isCd2Account ? "例如：/CloudNAS（CloudDrive2 挂载到媒体服务器上的路径）" : "例如：/mnt/115 或 /CloudNAS/115（rclone、CloudDrive2 的挂载路径）"}
+                        placeholder={
+                          isCd2Account
+                            ? "例如：/CloudNAS（CloudDrive2 挂载到媒体服务器上的路径）"
+                            : is302
+                              ? "例如：/115（没挂载网盘的随便起一个）"
+                              : "例如：/mnt/115 或 /CloudNAS/115（rclone、CloudDrive2 的挂载路径）"
+                        }
                       />
                     </FormControl>
                     {appendAccount && account && (
@@ -772,9 +809,7 @@ export function AddTaskDialog({
                     )}
                   </InputGroup>
                   <FormDescription className="text-xs">
-                    {isCd2Account
-                      ? "写进 strm 文件的地址前缀：填 CloudDrive2 挂载到媒体服务器那台机器上的路径，后面接的是 CD2 里的路径，Emby 要能读到。"
-                      : "写进 strm 文件的地址前缀，一般填 rclone 或 CloudDrive2 把网盘挂到本机的路径，Emby 要能读到。"}
+                    {prefixHint({ isCd2: isCd2Account, is115: is115Account, is302, isHttp: prefixIsHttp })}
                     {preview && (
                       <>
                         {" "}
@@ -916,6 +951,7 @@ export function AddTaskDialog({
                 <SwitchRow
                   control={form.control}
                   name="enable302"
+                  checked={is302}
                   label="Emby 302 直链"
                   description={redirectHint(prefixIsHttp)}
                 />

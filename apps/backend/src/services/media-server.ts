@@ -10,6 +10,7 @@ import axios from "axios";
 import { readAppSettings } from "../db/repositories/settings.js";
 import { moduleLogger } from "../lib/logger.js";
 import { DEFAULT_TIMEOUT_MS } from "../lib/http.js";
+import { embyConfigured } from "./emby/api.js";
 import { nudgeEmbyNewWatch } from "./emby/library-new.js";
 
 /** 安静多久后触发刷新（秒） */
@@ -20,9 +21,8 @@ const DEFAULT_MAX_WAIT_SECONDS = 300;
 const log = moduleLogger("media-server");
 
 function embyEndpoint(): string | null {
-  const s = readAppSettings();
-  if (!s.emby?.url || !s.emby?.apiKey) return null;
-  return `${s.emby.url.replace(/\/$/, "")}/Library/Refresh?api_key=${encodeURIComponent(s.emby.apiKey)}`;
+  const emby = embyConfigured(readAppSettings());
+  return emby && `${emby.base}/Library/Refresh?api_key=${encodeURIComponent(emby.apiKey)}`;
 }
 
 /** 立即发一次刷新，失败只记日志不抛——通知媒体服务器不该影响主流程 */
