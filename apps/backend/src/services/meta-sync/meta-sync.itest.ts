@@ -512,6 +512,7 @@ test("监控：双向同步档里本地已有的（名字不分大小写）新�
 
   const removed = await handleRemove(ctx, ev({ kind: "remove", path: "/lib/Show/M/movie.nfo" }));
   assert.equal(removed.status, "skipped", removed.detail);
+  assert.match(removed.detail, /本地先留着.*片子也没了就一起删/, "视频也删了的那一集下一轮是删本地，不能说成「会再传上去」");
   assert.ok(localExists("M/movie.nfo"), "本地不删");
 
   // 别的档照旧：删除档的单文件删除事件删本地

@@ -532,7 +532,8 @@ class AccountMonitor {
       upsertLifeEvents([toRow(this.name, ev)]);
 
       const name = KIND_NAME[ev.kind];
-      const wait = ev.problem ? null : gate.check(ev);
+      // 删的是同名几份里的一份：本地不动，不用等同步跑完
+      const wait = ev.problem || ev.twinRemains ? null : gate.check(ev);
       if (ev.problem) {
         markLifeEvent(id, "skipped", ev.problem);
         this.stats.skipped++;

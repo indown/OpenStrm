@@ -9,13 +9,17 @@
  *   CONFIG_DIR=... DATA_DIR=... pnpm test:file src/services/life/sources/cloud115.itest.ts
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import type { AccountInfo } from "@openstrm/shared";
 import { KEY } from "../../../db/keys.js";
 import { deleteAccount, listAccounts, replaceAccounts } from "../../../db/repositories/accounts.js";
-import { deleteKv, listRecentLifeEvents, readKv, writeKv } from "../../../db/repositories/life.js";
+import { deleteKv, getPathCacheRow, listRecentLifeEvents, readKv, writeKv } from "../../../db/repositories/life.js";
 import { readAppSettings, replaceAppSettings } from "../../../db/repositories/settings.js";
+import { listTasks, replaceTasks } from "../../../db/repositories/tasks.js";
 import { rememberPath } from "../../cloud-115/path-resolver.js";
+import { RemoteDirNotFoundError } from "../../drive/types.js";
 import type { LifeEvent, PullOptions } from "../../cloud-115/life.js";
 import {
   getLifeMonitorStatus,
@@ -42,6 +46,9 @@ let eventsFor: Record<string, LifeEvent[]> = {};
 let failFor: (opts: PullOptions) => Error | null = () => null;
 let hangFor: (opts: PullOptions) => boolean = () => false;
 let pulls: Array<{ account: string; app: string | undefined; gate: boolean }> = [];
+/** 「父目录里现在有哪些文件」回什么；null 是接口出错，gone 是父目录也没了。looked 记着看过哪些目录 */
+let onDrive: string[] | "gone" | null = [];
+let looked: string[] = [];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -66,6 +73,12 @@ before(() => {
   rememberPath({ fileId: "20", parentId: "0", name: "b-dir", path: "/b-dir", isDir: true, accountName: "B" });
   setCloud115SourceDeps({
     enable: async () => ({ ok: true, message: "已开启" }),
+    fileIds: async (_account, dirId) => {
+      looked.push(dirId);
+      if (onDrive === null) throw new Error("列目录出错");
+      if (onDrive === "gone") throw new RemoteDirNotFoundError(`id ${dirId}`);
+      return new Set(onDrive);
+    },
     pull: (opts: PullOptions) => {
       // 启动门禁只拉一条（maxPages 1 / firstBatchSize 1），和正式轮询区分开
       const gate = opts.maxPages === 1 && opts.firstBatchSize === 1;
@@ -88,6 +101,8 @@ beforeEach(() => {
   failFor = () => null;
   hangFor = () => false;
   pulls = [];
+  onDrive = [];
+  looked = [];
   // 各用例之间不留游标 / 降级状态，谁也别依赖前一个用例写下的东西
   for (const name of ["A", "B"]) {
     deleteKv(KEY.lifeCursor(name));
@@ -399,5 +414,68 @@ test("删除事件的 parent_id 一律是 \"0\"，不是真父目录：缓存里
     assert.equal(rows.find((e) => e.id === "6003")?.path, "/a-dir/real-parent.nfo", "真父目录照旧反推");
   } finally {
     await stopLifeMonitor();
+  }
+});
+
+test("115 允许同名并存，删掉其中一份：路径上还有别的就不动本地，缓存只忘掉删的那个；都没了才删（2026-12-16 真机）", async () => {
+  configure({ accounts: ["A"], pullMode: "latest", intervalSeconds: 5 });
+  const tasks = listTasks();
+  replaceTasks([{ id: "t-dup", account: "A", accountType: "115", originPath: "a-dir", targetPath: "dup-local", strmPrefix: "/mnt" }]);
+  const strm = (name: string) => fs.existsSync(path.join(process.env.DATA_DIR!, "dup-local", `${name}.strm`));
+  let at = 1_900_000_030;
+  const put = (id: string, file: string, name: string) => ev({ id, file_id: file, file_name: `${name}.mkv`, update_time: ++at });
+  const del = (id: string, file: string, name: string) => ev({ id, type: 22, file_id: file, parent_id: "0", file_name: `${name}.mkv`, update_time: ++at });
+  const row = (id: string) => listRecentLifeEvents(50).find((x) => x.id === id);
+  const run = async (...list: LifeEvent[]) => {
+    eventsFor = { A: [...list].reverse() };
+    const r = await startLifeMonitor();
+    assert.equal(r.ok, true, r.message);
+    try {
+      await waitFor(() => list.every((e) => ["done", "skipped"].includes(row(e.id)?.status ?? "")), "这几条都处理完");
+    } finally {
+      await stopLifeMonitor();
+    }
+  };
+  try {
+    // 换版本：先传新的 9702，再删旧的 9701
+    await run(put("7001", "9701", "E06"));
+    assert.ok(strm("E06"));
+    assert.deepEqual(looked, [], "缓存里只有它自己的，不去网盘看");
+    onDrive = ["9702"];
+    await run(put("7002", "9702", "E06"), del("7003", "9701", "E06"));
+    assert.ok(strm("E06"), "新版本还在网盘上，strm 不能被删旧版本的事件带走");
+    assert.match(row("7003")!.detail, /删的是其中一份/);
+    assert.deepEqual(looked, ["10"], "看的是它的父目录");
+    assert.equal(getPathCacheRow("9701"), undefined, "删掉的忘掉");
+    assert.equal(getPathCacheRow("9702")?.path, "/a-dir/E06.mkv", "剩下的还认得：以后它改名、删除才找得到旧路径");
+
+    // 反过来：又存进来一份同名的 9705，人删掉的正是新的这份，旧的 9702 还在
+    await run(put("7004", "9705", "E06"), del("7005", "9705", "E06"));
+    assert.ok(strm("E06"), "旧的那份还在");
+    assert.equal(getPathCacheRow("9702")?.path, "/a-dir/E06.mkv");
+
+    // 最后一份也删了：这时候才删本地
+    onDrive = [];
+    await run(del("7006", "9702", "E06"));
+    assert.ok(!strm("E06"));
+
+    // 缓存里记着的另一份其实早就没了（监控没开着的时候删的）：不能因为它就不删
+    await run(put("7007", "9703", "E07"), put("7008", "9704", "E07"));
+    await run(del("7009", "9704", "E07"));
+    assert.ok(!strm("E07"));
+
+    // 去网盘看的时候出错：先不动本地，也不能把整轮卡住
+    await run(put("7010", "9706", "E08"), put("7011", "9707", "E08"));
+    onDrive = null;
+    await run(del("7012", "9707", "E08"), put("7013", "9708", "E09"));
+    assert.ok(strm("E08") && strm("E09"));
+
+    // 父目录也没了：另一份自然也没了，照删，不是「没看成」
+    await run(put("7014", "9709", "E10"), put("7015", "9710", "E10"));
+    onDrive = "gone";
+    await run(del("7016", "9710", "E10"));
+    assert.ok(!strm("E10"));
+  } finally {
+    replaceTasks(tasks);
   }
 });

@@ -10,9 +10,9 @@
  */
 import type { LifePullMode } from "@openstrm/shared";
 import { KEY } from "../../../db/keys.js";
-import { dropSubtree, readKv, repathSubtree, writeKv } from "../../../db/repositories/life.js";
+import { deletePathCache, dropSubtree, findPathCacheDirId, listPathCacheFiles, readKv, repathSubtree, writeKv } from "../../../db/repositories/life.js";
 import { isAbortError } from "../../../lib/errors.js";
-import type { AccountInfo as Cloud115Account } from "../../cloud-115/client.js";
+import { listDirEntries, type AccountInfo as Cloud115Account } from "../../cloud-115/client.js";
 import {
   BEHAVIOR_TYPE_TO_NAME,
   CREATE_TYPES,
@@ -28,7 +28,8 @@ import {
   type LifeEvent,
   type PullOptions as LifePullOptions,
 } from "../../cloud-115/life.js";
-import { forgetPathsUnder, joinPanPath, lookupCachedPath, rememberPath, resolveDirPath } from "../../cloud-115/path-resolver.js";
+import { forgetPath, forgetPathsUnder, joinPanPath, lookupCachedPath, rememberPath, resolveDirPath } from "../../cloud-115/path-resolver.js";
+import { RemoteDirNotFoundError } from "../../drive/types.js";
 import type {
   ChangeCursor,
   ChangeEvent,
@@ -53,8 +54,15 @@ interface Deps {
   pull: typeof pullLifeEvents;
   /** 开启 115 生活事件开关 */
   enable: typeof enableLifeCalendar;
+  /** 一个目录里现在有哪些文件（id）；绕开目录缓存 */
+  fileIds: (account: Cloud115Account, dirId: string, signal?: AbortSignal) => Promise<Set<string>>;
 }
-const realDeps: Deps = { pull: pullLifeEvents, enable: enableLifeCalendar };
+const realDeps: Deps = {
+  pull: pullLifeEvents,
+  enable: enableLifeCalendar,
+  fileIds: async (accountInfo, dirId, signal) =>
+    new Set((await listDirEntries(dirId, { accountInfo, signal }, undefined, { fresh: true })).flatMap((e) => (e.fid == null ? [] : [String(e.fid)]))),
+};
 let deps: Deps = { ...realDeps };
 /** 测试用：传 null 恢复真实现 */
 export function setCloud115SourceDeps(partial: Partial<Deps> | null): void {
@@ -182,13 +190,13 @@ export class Cloud115ChangeSource implements ChangeSource {
     let time = cursor.time;
     const changes: PendingChange[] = ordered.map((ev) => {
       time = Number(ev.update_time) || time;
-      return { id: String(ev.id), at: Number(ev.update_time) || 0, cursor: { time, id: String(ev.id) }, resolve: () => this.toChange(ev) };
+      return { id: String(ev.id), at: Number(ev.update_time) || 0, cursor: { time, id: String(ev.id) }, resolve: () => this.toChange(ev, opts.signal, log) };
     });
     const last = changes[changes.length - 1];
     return { changes, cursor: last?.cursor ?? cursor };
   }
 
-  private async toChange(ev: LifeEvent): Promise<ChangeEvent> {
+  private async toChange(ev: LifeEvent, signal: AbortSignal | undefined, log: ChangeLog): Promise<ChangeEvent> {
     const type = Number(ev.type);
     const isDir = Number(ev.file_category) === 0;
     const base = {
@@ -219,6 +227,13 @@ export class Cloud115ChangeSource implements ChangeSource {
         if (!dir) return { ...base, kind, path: name, oldPath: null, problem: `无法确定 ${name} 的路径，跳过删除` };
         path = joinPanPath(dir, name);
       }
+      // 115 同一目录里允许同名的几份并存：换版本先传新的再删旧的、同一个分享存了两次删掉一份。路径上还有别的，本地就不该动，
+      // 只忘掉删掉的这一个 id（2026-12-16 真机：本地 strm 被带走，剩下那份的缓存也一起没了，以后它改名、删除都认不出来）
+      if (!isDir && (await this.twinRemains(path, fileId, signal, log))) {
+        deletePathCache([fileId]);
+        forgetPath(accountName, fileId);
+        return { ...base, kind, path, oldPath: null, twinRemains: true };
+      }
       dropSubtree(path);
       if (isDir) forgetPathsUnder(accountName, path);
       return { ...base, kind, path, oldPath: null };
@@ -236,6 +251,28 @@ export class Cloud115ChangeSource implements ChangeSource {
       forgetPathsUnder(accountName, oldPath);
     }
     return { ...base, kind, path, oldPath: oldPath && oldPath !== path ? oldPath : null };
+  }
+
+  /**
+   * 删掉一个文件以后，同一路径上是不是还有同名的另一份。缓存里记着别的 id 才去网盘看一眼（那一行也可能是早就没了的），平时不多打接口。
+   * 看不了就当还在：宁可多留一个 strm 等下一轮同步清，也不把一集还在的删了
+   */
+  private async twinRemains(path: string, fileId: string, signal: AbortSignal | undefined, log: ChangeLog): Promise<boolean> {
+    const twins = listPathCacheFiles(this.account.name, path).filter((r) => r.fileId !== fileId);
+    if (twins.length === 0) return false;
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    const dirId = dir === "" ? "0" : (twins.find((t) => t.parentId !== "" && t.parentId !== "0")?.parentId ?? findPathCacheDirId(this.account.name, dir));
+    try {
+      if (!dirId) throw new Error("不知道它的父目录是哪个");
+      const there = await deps.fileIds(this.account, dirId, signal);
+      return twins.some((t) => there.has(t.fileId));
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
+      // 父目录都没了，另一份自然也没了
+      if (err instanceof RemoteDirNotFoundError) return false;
+      log("warn", `${path} 删了一份，没看成还有没有同名的另一份（${err instanceof Error ? err.message : err}），本地先不动`);
+      return true;
+    }
   }
 
   /** 只拉不处理：确认「事件开关是否已开、能不能拉到数据」 */

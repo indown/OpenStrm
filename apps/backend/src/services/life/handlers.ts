@@ -362,10 +362,11 @@ export async function handleRemove(ctx: LifeContext, ev: ChangeEvent): Promise<H
     ctx.log("warn", `${panPath} 是任务 ${match.task.id} 的 originPath 本身，拒绝整目录删除`);
     return skipped("命中任务根目录，不做删除");
   }
-  // 双向同步档：网盘上单个元数据文件删了不删本地（两边都不删，下一轮会再传上去）。后台上传替换时先删旧的，
-  // 那条删除事件也落在这里——要是跟着删了本地，新的又没传成，两边就都没了。整个目录删了照旧
+  if (ev.twinRemains) return skipped(`${panPath} 网盘上有同名的几份，删的是其中一份，本地不动`);
+  // 双向同步档：网盘上单个元数据文件删了，这里不删本地，留给下一轮同步对着网盘判：视频还在的再传上去，视频也没了的本地跟着删。
+  // 后台上传替换时先删旧的，那条删除事件也落在这里——要是跟着删了本地，新的又没传成，两边就都没了。整个目录删了照旧
   if (!ev.isDir && isMetaSynced(ctx, match.task, match.relPath)) {
-    return skipped(`双向同步：网盘上删了 ${match.relPath}，本地不删，下一轮会再传上去`);
+    return skipped(`双向同步：网盘上删了 ${match.relPath}，本地先留着。下一轮同步再定：片子还在就传回去，片子也没了就一起删`);
   }
 
   if (!ev.isDir) noteStrmGone(ctx, match);

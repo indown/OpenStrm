@@ -324,6 +324,8 @@ export interface ChangeEvent {
   at: number;
   /** 来源没法把它变成完整事件（115 的父目录解析不出来之类）：监控只记一笔 skipped，不处理 */
   problem?: string;
+  /** 只有删除事件带：删的是同名几份里的一份（115 允许并存），这个路径上还有别的。目录照样变了，本地不动 */
+  twinRemains?: boolean;
   /** 来源自己的事件类型码（115 的 behavior type），只用于展示 */
   rawType?: number;
 }

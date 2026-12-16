@@ -94,6 +94,25 @@ export function findPathCacheFile(accountName: string, path: string): PathCacheR
     .get();
 }
 
+/** 这个路径上记着的所有文件。115 同一目录里允许同名的几份并存；也可能是早就没了、还没清掉的旧行 */
+export function listPathCacheFiles(accountName: string, path: string): PathCacheRow[] {
+  return db
+    .select()
+    .from(pathCache)
+    .where(and(eq(pathCache.accountName, accountName), eq(pathCache.path, path), eq(pathCache.isDir, 0)))
+    .all();
+}
+
+/** 按路径找目录的 id；没记着是 undefined */
+export function findPathCacheDirId(accountName: string, path: string): string | undefined {
+  return db
+    .select({ fileId: pathCache.fileId })
+    .from(pathCache)
+    .where(and(eq(pathCache.accountName, accountName), eq(pathCache.path, path), eq(pathCache.isDir, 1)))
+    .orderBy(desc(pathCache.updatedAt), desc(sql`rowid`))
+    .get()?.fileId;
+}
+
 export function deletePathCache(fileIds: string[]): void {
   if (fileIds.length === 0) return;
   db.delete(pathCache).where(inArray(pathCache.fileId, fileIds)).run();
