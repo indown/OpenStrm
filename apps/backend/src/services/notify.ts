@@ -85,8 +85,8 @@ export type NotifyEvent =
   | { type: "subscribe-missing"; id: string; name: string; days: number }
   /** 太久没找到，订阅停了 */
   | { type: "subscribe-timeout"; id: string; name: string; days: number }
-  /** 订阅连续几次出错；按订阅 id 一小时只说一次 */
-  | { type: "subscribe-failed"; id: string; name: string; detail: string }
+  /** 订阅连着好几次没找成；同一个原因一天只说一次（PanSou 断了，几十部会一起失败），others 是同样情况的另外几部 */
+  | { type: "subscribe-failed"; id: string; name: string; detail: string; others: number }
   /** 收藏夹巡检确认有分享失效了（正在用时发现的由界面当场说，不推） */
   | { type: "library-expired"; shareCode: string; shareTitle: string; sources: number }
   /** OpenStrm 有新版本（默认关，同一个版本只推一次） */

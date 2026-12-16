@@ -193,9 +193,15 @@ test("订阅：等你确认的带两个按钮；入库了、本地已有、还�
     assert.equal(await notify({ type: "subscribe-timeout", id, name: "沙丘2", days: 60 }), true);
     assert.match(withButtons.at(-1)!.text, /订阅已停<\/b>/);
     assert.deepEqual(withButtons.at(-1)!.buttons, open);
-    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错" }), true);
+    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错：连不上 PanSou", others: 39 }), true);
+    assert.match(withButtons.at(-1)!.text, /沙丘2 等 40 部\n资源搜索出错：连不上 PanSou\n/);
     assert.deepEqual(withButtons.at(-1)!.buttons, open);
-    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错" }), false, "同一条一小时只说一次");
+    const n = withButtons.length;
+    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "资源搜索出错：连不上 PanSou", others: 39 }), false);
+    assert.equal(await notify({ type: "subscribe-failed", id: "别的", name: "繁花 第 1 季", detail: "资源搜索出错：连不上 PanSou", others: 39 }), false, "几十部一起断，同一个原因一天只说一次");
+    assert.equal(withButtons.length, n);
+    assert.equal(await notify({ type: "subscribe-failed", id, name: "沙丘2", detail: "转存没成：空间不够", others: 0 }), true, "原因不同的照说");
+    assert.match(withButtons.at(-1)!.text, /\n沙丘2\n转存没成：空间不够\n/);
   } finally {
     setButtonSender(null);
   }

@@ -81,8 +81,8 @@ export const SUBSCRIBE = {
   /** 候选、结果里留几个文件名 */
   FILES_SHOWN: 20,
   RECENT_KEEP: 20,
-  /** 连续失败几次发通知（同追更） */
-  FAIL_NOTIFY_STREAK: 3,
+  /** 自动找连着几次没找成才发通知：头一次半小时后就再试，6 次是大半天（刚上线、每小时一次的是四五个小时） */
+  FAIL_NOTIFY_STREAK: 6,
   /** 会长的分享（夸克）上「没认出正片」这类结论多久作废、再看 */
   REEXAMINE_MS: 24 * 3600_000,
   /** 入库前问「本地已经有了吗」最多等多久（第一次要扫盘） */
@@ -758,6 +758,8 @@ interface SettleOpts {
   found?: SubscriptionCandidate[];
   /** 这一轮白找了（找的时候人换了任务）：不按间隔等，马上再来 */
   again?: boolean;
+  /** 人点的。没找成不往连续次数上加，不然等不及多点几下，自动重试反而被推到几小时以后；人正看着，也不用发通知 */
+  byHand?: boolean;
 }
 
 /** 一轮没入库的收尾：记结论、待确认、状态、下一次；到点的「还没找到」提醒、停下，连续失败的通知 */
@@ -771,7 +773,7 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
   // 还没到上线时间、人点了「立即找一次」没找成的：下一次本来就排在上线那天，不记成这条订阅出错。
   // 记了的话，两个月后才上线的会一直挂在出错的里面，说的还是「隔一阵会再试」。没找成这件事在最近几次里有
   const erring = failed && phase !== "waiting";
-  const streak = erring ? s0.errorStreak + 1 : 0;
+  const streak = erring ? Math.max(1, s0.errorStreak + (o.byHand ? 0 : 1)) : 0;
   // 先来的一条都不挤：新的只填空位（人多半正看着、Telegram 里的按钮也还挂着）
   const found = (o.found ?? []).filter((c) => !s.pending.some((p) => p.code === c.code)).slice(0, Math.max(0, SUBSCRIBE.PENDING_KEEP - s.pending.length));
   const pending = [...found, ...s.pending];
@@ -815,7 +817,10 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
     log.info(`订阅「${name}」${SCHEDULE.TIMEOUT_DAYS} 天没找到，停下`);
     void deps.notify({ type: "subscribe-timeout", id: s.id, name, days: SCHEDULE.TIMEOUT_DAYS }).catch(() => {});
   }
-  if (failed && streak >= SUBSCRIBE.FAIL_NOTIFY_STREAK) void deps.notify({ type: "subscribe-failed", id: s.id, name, detail: o.error! }).catch(() => {});
+  if (erring && !o.byHand && streak >= SUBSCRIBE.FAIL_NOTIFY_STREAK) {
+    const others = listRows().filter((x) => x.id !== s.id && x.enabled && x.status !== "done" && x.errorStreak > 0 && x.lastError === o.error).length;
+    void deps.notify({ type: "subscribe-failed", id: s.id, name, detail: o.error!, others }).catch(() => {});
+  }
   return run;
 }
 
@@ -1111,17 +1116,18 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
   };
 }
 
-async function runCheck(s0: Subscription, signal?: AbortSignal): Promise<SubscriptionRun | null> {
+async function runCheck(s0: Subscription, byHand: boolean, signal?: AbortSignal): Promise<SubscriptionRun | null> {
+  const end = (s: Subscription, o: SettleOpts) => settle(s, { ...o, byHand });
   let target: Target;
   try {
     target = resolveTarget(s0.taskId);
   } catch (err) {
-    return settle(s0, { error: errMsg(err) });
+    return end(s0, { error: errMsg(err) });
   }
-  if (!pansouConn()) return settle(s0, { note: "还没配资源搜索：到设置页「资源搜索」填上 PanSou 的地址，订阅才会去找" });
+  if (!pansouConn()) return end(s0, { note: "还没配资源搜索：到设置页「资源搜索」填上 PanSou 的地址，订阅才会去找" });
   const s = dropExpiredPending(await refreshWork(s0), deps.now());
   if (s.pending.length >= SUBSCRIBE.PENDING_KEEP) {
-    return settle(s, { note: `等你确认的已有 ${SUBSCRIBE.PENDING_KEEP} 条，先不找新的：处理掉几条再接着找` });
+    return end(s, { note: `等你确认的已有 ${SUBSCRIBE.PENDING_KEEP} 条，先不找新的：处理掉几条再接着找` });
   }
   const settings = readAppSettings();
   const prefs = prefsOf(settings);
@@ -1136,11 +1142,11 @@ async function runCheck(s0: Subscription, signal?: AbortSignal): Promise<Subscri
     }
   } catch (err) {
     signal?.throwIfAborted();
-    return settle(s, { error: `资源搜索出错：${errMsg(err)}` });
+    return end(s, { error: `资源搜索出错：${errMsg(err)}` });
   }
   const ex = await examine(s, target, hits, prefs, signal);
   const text = roundText(target.provider.kind, ex);
-  if (ex.failure) return settle(s, { error: ex.failure, verdicts: ex.verdicts, found: ex.found });
+  if (ex.failure) return end(s, { error: ex.failure, verdicts: ex.verdicts, found: ex.found });
 
   // 强证据的里挑分最高的入库；同分的挑新发的
   ex.accepted.sort((a, b) => b.group.score - a.group.score || (b.cand.publishedAt ?? "").localeCompare(a.cand.publishedAt ?? ""));
@@ -1151,8 +1157,8 @@ async function runCheck(s0: Subscription, signal?: AbortSignal): Promise<Subscri
     // 搜加上一个个打开看要一两分钟，人可能改了主意。删了、暂停了就不存（不记成看过，继续以后还会找到）；
     // 换了任务的别存进老地方；改成先问的拿去问
     const cur = getSubscription(s.id);
-    if (!cur || (s0.enabled && !cur.enabled)) return settle(s, { verdicts });
-    if (cur.taskId !== s.taskId) return settle(s, { text: "找的时候换了任务，这一轮没存，马上按新的重新找", verdicts, found, again: true });
+    if (!cur || (s0.enabled && !cur.enabled)) return end(s, { verdicts });
+    if (cur.taskId !== s.taskId) return end(s, { text: "找的时候换了任务，这一轮没存，马上按新的重新找", verdicts, found, again: true });
     if (cur.mode === "ask") {
       found.push(candidateOf(o, deps.now()));
       continue;
@@ -1169,9 +1175,9 @@ async function runCheck(s0: Subscription, signal?: AbortSignal): Promise<Subscri
       continue;
     }
     // 转存没成：这一条不记成看过，下一轮还能再试；整轮按出错退避
-    return settle(s, { error: out.error, verdicts, found });
+    return end(s, { error: out.error, verdicts, found });
   }
-  return settle(s, { text: found.length > ex.found.length ? roundText(target.provider.kind, { ...ex, found }) : text, verdicts, found });
+  return end(s, { text: found.length > ex.found.length ? roundText(target.provider.kind, { ...ex, found }) : text, verdicts, found });
 }
 
 export interface SubscribeCheckResult {
@@ -1180,8 +1186,11 @@ export interface SubscribeCheckResult {
   run: SubscriptionRun | null;
 }
 
-/** 找一次。界面的「立即找一次」和循环都走这里；同一条不会并发。signal 是停服务：放手、不算出错，重启后照样到期 */
-export async function checkSubscription(id: string, signal?: AbortSignal): Promise<SubscribeCheckResult> {
+/**
+ * 找一次。界面的「立即找一次」和循环都走这里；同一条不会并发。
+ * auto 是到点了自己找的，不给就当人点的（没找成怎么算不一样，见 SettleOpts.byHand）；signal 是停服务：放手、不算出错，重启后照样到期
+ */
+export async function checkSubscription(id: string, { auto = false, signal }: { auto?: boolean; signal?: AbortSignal } = {}): Promise<SubscribeCheckResult> {
   const s = getSubscription(id);
   if (!s) throw new HttpError(404, "订阅不存在");
   if (s.status === "done") throw new HttpError(400, "这条订阅已经入库了");
@@ -1191,7 +1200,7 @@ export async function checkSubscription(id: string, signal?: AbortSignal): Promi
   try {
     let run: SubscriptionRun | null;
     try {
-      run = await runCheck(s, signal);
+      run = await runCheck(s, !auto, signal);
     } catch (err) {
       if (signal?.aborted) {
         if (getSubscription(id)?.status === "checking") updateSubscription(id, { status: s.status === "checking" ? "idle" : s.status });
@@ -1201,7 +1210,7 @@ export async function checkSubscription(id: string, signal?: AbortSignal): Promi
       // 循环每分钟又从头打一遍分享接口
       log.warn({ err, id }, `订阅「${nameOf(s)}」这一轮意外出错`);
       try {
-        settle(s, { error: `这一轮出错了：${errMsg(err)}` });
+        settle(s, { error: `这一轮出错了：${errMsg(err)}`, byHand: !auto });
       } catch (inner) {
         log.warn({ err: inner, id }, "订阅出错后记状态也没成");
       }
@@ -1300,7 +1309,7 @@ export async function tickSubscriptions(signal?: AbortSignal): Promise<void> {
     const s = getSubscription(due[i]);
     if (!s || !s.enabled || s.status === "done" || s.nextCheckAt > deps.now() || checking.has(s.id)) continue;
     try {
-      await checkSubscription(s.id, signal);
+      await checkSubscription(s.id, { auto: true, signal });
     } catch (err) {
       if (signal?.aborted) return;
       log.warn({ err, id: s.id }, "订阅检查抛错");

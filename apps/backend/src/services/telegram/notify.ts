@@ -33,16 +33,17 @@ const TRIGGER_LABEL: Record<TaskTrigger, string> = {
 
 /* ------------------------------- 去重 ------------------------------- */
 
-const COOLDOWN_MS = 60 * 60 * 1000;
-const recent = new Map<string, number>();
+const HOUR_MS = 60 * 60 * 1000;
+/** 键 → 到什么时候之前不再说 */
+const quietUntil = new Map<string, number>();
 
-/** 同一个 key 一小时内只放行一次 */
-function throttled(key: string, now = Date.now()): boolean {
-  const last = recent.get(key);
-  if (last !== undefined && now - last < COOLDOWN_MS) return true;
-  recent.set(key, now);
-  if (recent.size > 500) {
-    for (const [k, t] of recent) if (now - t >= COOLDOWN_MS) recent.delete(k);
+/** 同一个 key 隔这么久只放行一次，不给就是一小时 */
+function throttled(key: string, quietMs = HOUR_MS): boolean {
+  const now = Date.now();
+  if (now < (quietUntil.get(key) ?? 0)) return true;
+  quietUntil.set(key, now + quietMs);
+  if (quietUntil.size > 500) {
+    for (const [k, until] of quietUntil) if (now >= until) quietUntil.delete(k);
   }
   return false;
 }
@@ -170,7 +171,7 @@ function render(event: NotifyEvent): string {
     case "subscribe-timeout":
       return `💤 <b>订阅已停</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到，先停下不再找。要继续就打开点「继续找」（网页上在「追更」页）。`;
     case "subscribe-failed":
-      return `❌ <b>订阅出错</b>\n${esc(event.name)}\n${esc(event.detail)}`;
+      return `❌ <b>订阅没找成</b>\n${esc(event.name)}${event.others > 0 ? ` 等 ${event.others + 1} 部` : ""}\n${esc(event.detail)}\n连着好几次了，还会接着自己试。`;
     case "update-available":
       return `🆕 <b>OpenStrm 有新版本</b>\n${esc(event.current)} → <b>${esc(event.version)}</b>\n${esc(event.url)}\n升级前记得在「设置」里下载一次备份。`;
     case "emby-new": {
@@ -230,7 +231,7 @@ export function setNotifySender(fn: Sender | null): void {
 }
 
 export function __test_resetNotify(): void {
-  recent.clear();
+  quietUntil.clear();
 }
 
 /** 安全告警（比如管理员密码一小时里错了太多次）：不看通知开关，配了机器人就发 */
@@ -398,7 +399,7 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
       case "subscribe-timeout":
       case "subscribe-failed":
         if (!prefs.follow) return false;
-        if (event.type === "subscribe-failed" && throttled(`subscribe-failed:${event.id}`)) return false;
+        if (event.type === "subscribe-failed" && throttled(`subscribe-failed:${event.detail.slice(0, 80)}`, 24 * HOUR_MS)) return false;
         await buttonSender(telegram.chatId, render(event), [[openSubscriptionButton(event.id)]]);
         return true;
       case "subscribe-candidate": {

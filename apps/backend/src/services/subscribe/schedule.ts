@@ -10,6 +10,7 @@
  *   没填日期 / 过了上线日        6 小时一次
  *   14 天以后                    每天一次，提醒一次「还没找到」
  *   60 天以后                    停下，提醒一次；人点「继续」从那一刻重新算
+ *   没找成（PanSou 连不上之类）  先隔半小时，再翻倍，最长到上面各自的间隔
  *
  * 「多久没找到」最早从订阅那一刻算：订一部早就上线了的（TMDB 上的数字版日期是两年前），不能一订上就算超过 60 天。
  * 每小时一次只看真正的上线日（订的时候已经过了三天的，按 6 小时一次）
@@ -29,8 +30,8 @@ export const SCHEDULE = {
   WINDOW_MIN: 12 * 60,
   WARM_MIN: 6 * 60,
   COLD_MIN: 24 * 60,
-  /** 出错退避的上限 */
-  MAX_BACKOFF_MS: DAY,
+  /** 没找成先隔这么久再试（分钟），之后每次翻倍，最长到这个阶段平时的间隔 */
+  RETRY_MIN: 30,
 } as const;
 
 /** YYYY-MM-DD → 本地那天 0 点（ms）；格式不对、日子不存在（2 月 30 日）是 null */
@@ -106,9 +107,11 @@ export function missingDue(s: Pick<Subscription, "airFrom" | "airTo" | "createdA
 }
 
 /**
- * 下一次什么时候找。还没到开始时间的就排在开始时间；否则按阶段的间隔，连续出错的翻倍（封顶一天），再加 ±10% 抖动，
- * 几条订阅不会总在同一秒挤到网盘。间隔跨进了更密的阶段（时间段里 12 小时一次，下一次已经过了开始找的点）不用管：
- * 每一轮都按那一刻重新算
+ * 下一次什么时候找。还没到开始时间的就排在开始时间；否则按阶段的间隔，再加 ±10% 抖动，几条订阅不会总在同一秒挤到网盘。
+ * 间隔跨进了更密的阶段（时间段里 12 小时一次，下一次已经过了开始找的点）不用管：每一轮都按那一刻重新算。
+ *
+ * 没找成的（streak：连着几次）比平时早一点再试：多半是 PanSou 在重启、网络断了一下，过一会儿就好。以前是在平时的间隔上翻倍，
+ * 6 小时一次的赶上一次重启就要等半天
  */
 export function nextCheckAt(
   s: Pick<Subscription, "airFrom" | "airTo" | "createdAt" | "resumedAt">,
@@ -120,7 +123,7 @@ export function nextCheckAt(
   if (now < t.startAt) return t.startAt;
   const minutes = intervalOf(phaseAt(s, now)) ?? SCHEDULE.COLD_MIN;
   const base = minutes * 60_000;
-  const delay = streak > 0 ? Math.min(base * 2 ** Math.min(streak, 5), SCHEDULE.MAX_BACKOFF_MS) : base;
+  const delay = streak > 0 ? Math.min(SCHEDULE.RETRY_MIN * 60_000 * 2 ** Math.min(streak - 1, 10), base) : base;
   const jitter = 1 + (random() - 0.5) * 0.2;
   return now + Math.round(delay * jitter);
 }

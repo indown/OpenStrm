@@ -588,7 +588,7 @@ test("一轮里意外抛错：记成出错、按退避排下一次，不卡在�
   assert.equal(row.status, "error");
   assert.equal(row.errorStreak, 1);
   assert.match(row.lastError, /这一轮出错了：扫本地目录出错了/);
-  assert.equal(row.nextCheckAt, T0 + 2 * 6 * HOUR, "6 小时一次，出错一次翻倍");
+  assert.equal(row.nextCheckAt, T0 + HOUR / 2, "没找成先隔半小时再试");
   assert.equal(listSubscriptionSummaries().items[0].status, "error");
 });
 
@@ -627,7 +627,7 @@ test("转存没成：出错退避、刚建的追更和目录收回去、这条�
   assert.equal(row.status, "error");
   assert.match(row.lastError, /转存没成/);
   assert.equal(row.errorStreak, 1);
-  assert.equal(row.nextCheckAt, T0 + 2 * 6 * HOUR, "没填日期 6 小时一次，出错一次翻倍");
+  assert.equal(row.nextCheckAt, T0 + HOUR / 2, "没找成先隔半小时再试");
   assert.equal(listShareFollows().length, 0, "刚建的追更删掉");
   assert.equal(drive.tree.get("/tv/繁花 (2023)"), undefined, "为它建的目录收回去");
   assert.ok(!row.examined.some((x) => x.code === "show"), "没记成看过，下一轮再试");
@@ -647,12 +647,56 @@ test("转存没成：出错退避、刚建的追更和目录收回去、这条�
   assert.equal(events_("account-alert").length, 1);
 });
 
-test("资源搜索出错、没配资源搜索、任务删了：各自说清楚；连续失败三次发通知", async () => {
+test("PanSou 断了一会儿：隔半小时自己再试，好了就找到；断着的时候越隔越久，连着 6 次才发通知", async () => {
+  const s = await subscribeDune();
+  const other = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  searchError = new Error("连不上");
+  await tickSubscriptions();
+  assert.equal(getSubscription(s.id)!.nextCheckAt, T0 + HOUR / 2);
+  // 第 2～5 次：一小时、两小时、四小时、六小时（平时就是 6 小时一次，不再往上加）
+  for (const wait of [0.5, 1, 2, 4]) {
+    assert.equal(events_("subscribe-failed").length, 0);
+    now += wait * HOUR;
+    await tickSubscriptions();
+  }
+  assert.equal(getSubscription(s.id)!.errorStreak, 5);
+  assert.equal(getSubscription(s.id)!.nextCheckAt, now + 6 * HOUR);
+  now += 6 * HOUR;
+  await tickSubscriptions();
+  const sent = events_("subscribe-failed") as Array<Extract<NotifyEvent, { type: "subscribe-failed" }>>;
+  assert.deepEqual(sent.map((e) => [e.id, e.others]), [[s.id, 1], [other.id, 1]], "断了大半天才说；同样情况的还有几部一起报上去，合成一条是通知那头的事");
+
+  searchError = null;
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  now += 6 * HOUR;
+  await tickSubscriptions();
+  assert.equal(getSubscription(s.id)!.status, "done", getSubscription(s.id)!.lastError);
+});
+
+test("人等不及、自己点了几次「再找一次」都没找成：不算进次数，自动重试还是半小时以后；也不为它发通知", async () => {
   const s = await subscribeDune();
   searchError = new Error("连不上");
-  for (let i = 0; i < 3; i++) await checkSubscription(s.id);
+  await tickSubscriptions();
+  for (let i = 0; i < 8; i++) {
+    now += 60_000;
+    const r = await checkSubscription(s.id);
+    assert.equal(r.run?.error, true, "点的人照样看得到没找成");
+  }
+  const row = getSubscription(s.id)!;
+  assert.deepEqual([row.errorStreak, row.nextCheckAt], [1, now + HOUR / 2]);
+  assert.equal(events_("subscribe-failed").length, 0);
+
+  // 一上来就是人点的：算一次，照样在「没找成」里
+  const t = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  await checkSubscription(t.id);
+  assert.deepEqual([getSubscription(t.id)!.status, getSubscription(t.id)!.errorStreak], ["error", 1]);
+});
+
+test("资源搜索出错、没配资源搜索、任务删了：各自说清楚", async () => {
+  const s = await subscribeDune();
+  searchError = new Error("连不上");
+  await checkSubscription(s.id);
   assert.match(getSubscription(s.id)!.lastError, /资源搜索出错：连不上/);
-  assert.equal(events_("subscribe-failed").length, 1);
 
   searchError = null;
   writeAppSetting("pansou", {});
@@ -734,8 +778,9 @@ test("有候选等着人点头的：过了 60 天也不停，不发「没找到�
 test("没找成的改了上线时间：上回的错不算了，等到新的日子再找（评审）", async () => {
   const s = await subscribeDune();
   searchError = new Error("连不上");
-  await checkSubscription(s.id);
-  await checkSubscription(s.id);
+  await tickSubscriptions();
+  now += HOUR;
+  await tickSubscriptions();
   assert.equal(getSubscription(s.id)!.errorStreak, 2);
   const moved = updateSubscriptionSettings(s.id, { airFrom: "2027-06-01" });
   assert.equal(moved.phase, "waiting");

@@ -114,15 +114,23 @@ test("订的时候早就过了上线日（TMDB 上的数字版日期是两年前
   assert.equal(phaseAt(fresh, day(2026, 12, 3) + HOUR), "warm");
 });
 
-test("下一次：等着的排在开始时间；之后按阶段的间隔，出错翻倍封顶一天，±10% 抖动", () => {
+test("下一次：等着的排在开始时间；之后按阶段的间隔，±10% 抖动", () => {
   const s = sub({ airFrom: "2026-12-20" });
   const d20 = day(2026, 12, 20);
   assert.equal(nextCheckAt(s, day(2026, 12, 1), 0, fixed), d20 - SCHEDULE.LEAD_MS);
   assert.equal(nextCheckAt(s, d20, 0, fixed), d20 + HOUR);
-  assert.equal(nextCheckAt(s, d20, 2, fixed), d20 + 4 * HOUR, "连续出错两次：间隔翻两倍");
-  assert.equal(nextCheckAt(s, d20, 10, fixed), d20 + DAY, "封顶一天");
   assert.equal(nextCheckAt(s, d20 + 20 * DAY, 0, fixed), d20 + 21 * DAY);
   const low = nextCheckAt(s, d20, 0, () => 0);
   const high = nextCheckAt(s, d20, 0, () => 0.999);
   assert.ok(low >= d20 + 0.9 * HOUR && high <= d20 + 1.1 * HOUR && low < high);
+});
+
+test("没找成：先隔半小时，再翻倍，最长不超过这个阶段平时的间隔（PanSou 重启一下，不该等到半天以后）", () => {
+  const s = sub({ airFrom: "2026-12-20" });
+  const d20 = day(2026, 12, 20);
+  const hours = (at: number) => [1, 2, 3, 4, 5, 6, 7, 30].map((streak) => (nextCheckAt(s, at, streak, fixed) - at) / HOUR);
+  assert.deepEqual(hours(d20), [0.5, 1, 1, 1, 1, 1, 1, 1], "头几天每小时一次");
+  assert.deepEqual(hours(d20 + 5 * DAY), [0.5, 1, 2, 4, 6, 6, 6, 6], "6 小时一次");
+  assert.deepEqual(hours(d20 + 20 * DAY), [0.5, 1, 2, 4, 8, 16, 24, 24], "一天一次");
+  assert.equal(nextCheckAt(s, day(2026, 12, 1), 3, fixed), d20 - SCHEDULE.LEAD_MS, "还没到时间的照旧排在开始时间");
 });
