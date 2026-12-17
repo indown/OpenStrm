@@ -1,3 +1,4 @@
+# 只装 OpenStrm。还没有 Emby 的用 deploy/docker-compose.yml，两样一起装
 services:
   openstrm:
     image: indown/openstrm:latest

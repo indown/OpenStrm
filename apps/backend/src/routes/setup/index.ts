@@ -29,7 +29,7 @@ const librarySchema = z.object({
 const changeSchema = z.object({ taskIds, source: sourceSchema });
 const embySchema = z.union([
   z.object({ url: z.string().min(1, "先填 Emby 的地址").max(500), apiKey: z.string().min(1).max(500) }),
-  z.object({ url: z.string().min(1, "先填 Emby 的地址").max(500), username: z.string().min(1).max(200), password: z.string().max(500) }),
+  z.object({ url: z.string().min(1, "先填 Emby 的地址").max(500), username: z.string().min(1).max(200), password: z.string().max(500), fresh: z.boolean().optional() }),
 ]);
 const pathSchema = z.object({ path: z.string().max(2000).default("") });
 /** 毫秒。封顶一天，超过的按一天算、不报错：页面开着等了几天才去放片的，也要认得出来 */

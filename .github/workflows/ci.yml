@@ -42,6 +42,14 @@ jobs:
       - name: Hygiene
         run: bash scripts/check-hygiene.sh
 
+      # 用户直接拿去用的几份 compose，写错一个缩进就起不来
+      - name: Compose files
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.build.yml config -q
+          docker compose -f deploy/docker-compose.yml config -q
+          COMPOSE_PROFILES=search docker compose -f deploy/docker-compose.yml config -q
+
       # 用例会改写 settings 表、在 DATA_DIR 里建删目录，必须指到临时目录——
       # src/test/setup.ts 见不到这两个变量会直接拒绝运行
       - name: Unit and integration tests

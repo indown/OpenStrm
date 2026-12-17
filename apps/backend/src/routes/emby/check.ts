@@ -4,7 +4,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { EmbyCheckResult, EmbyFound } from "@openstrm/shared";
+import type { EmbyCheckResult, EmbyDetectResult } from "@openstrm/shared";
 import { parse } from "../../lib/validate.js";
 import { checkEmby, detectEmby, embyCandidates } from "../../services/emby/check.js";
 
@@ -24,8 +24,8 @@ export default async function (fastify: FastifyInstance) {
     checkEmby(parse(checkSchema, request.body ?? {})),
   );
 
-  fastify.post("/api/emby/detect", { preHandler: [fastify.authenticate] }, async (request): Promise<{ found: EmbyFound[] }> => {
+  fastify.post("/api/emby/detect", { preHandler: [fastify.authenticate] }, async (request): Promise<EmbyDetectResult> => {
     const { host } = parse(detectSchema, request.body ?? {});
-    return { found: await detectEmby(embyCandidates(host)) };
+    return detectEmby(embyCandidates(host));
   });
 }

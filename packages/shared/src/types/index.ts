@@ -28,6 +28,7 @@ export type {
   ResourceLinkState,
   ResourceSearchResult,
   ResourceSource,
+  PansouFound,
   ResourceStatus,
 } from "./resource.js";
 export type {
@@ -168,7 +169,7 @@ export type {
   TaskOrganizeSettings,
 } from "./organize.js";
 export type { UpdateRelease, UpdateState, UpdateStatus } from "./update.js";
-export type { DirectLinkFailure, EmbyCheckResult, EmbyFound, PlaybackDiagnosis } from "./emby.js";
+export type { DirectLinkFailure, EmbyCheckResult, EmbyDetectResult, EmbyFound, PlaybackDiagnosis } from "./emby.js";
 export type {
   AgentCall,
   AgentInfo,

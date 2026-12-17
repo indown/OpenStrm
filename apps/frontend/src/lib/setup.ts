@@ -118,7 +118,7 @@ export const wrongDevices = (play: SetupPlayState | null, guiding: boolean): Set
 export function playStation(overview: SetupOverview, play: SetupPlayState | null, guiding: boolean): Station {
   if (play && !play.proxy && overview.tasks.some((t) => t.enable302)) return { state: "broken", summary: "播放代理没有回应" };
   const wrong = guiding ? undefined : wrongDevices(play, guiding)[0];
-  if (wrong) return { state: "broken", summary: `${playerName(wrong)} 没走 8091` };
+  if (wrong) return { state: "broken", summary: `${playerName(wrong)} 没走 ${overview.playerPort}` };
   const last = play?.last ?? (guiding ? overview.firstPlay : null);
   if (last) return { state: "ok", summary: `${last.client || last.device || "播放器"}，${last.direct ? "走直链" : "经过 Emby"}` };
   return { state: "todo", summary: guiding ? "最后放一部片试试" : "最近没有放过，放一部试试" };
@@ -213,17 +213,31 @@ export function suggestedPrefix(kind: string, url?: string): string {
 /** 只在容器里认得的：compose 里的服务名（叫什么的都有，没有点的都算）、Docker 的固定写法、本机。给播放器用要换成打开管理界面的那个主机 */
 const insideOnly = (host: string): boolean => /^([^.:]+|host\.docker\.internal|172\.17\.0\.1|127(\.\d+){3}|\[::1\])$/i.test(host);
 
+type Here = { protocol: string; hostname: string };
+
 /**
- * 播放器里该填的地址。有任务开着 302 的填播放代理的 8091；一个都没开的，从 8091 绕一道没有好处，填 Emby 自己的。
- * 用 https 打开管理界面的是反代出来的域名，8091 在外面是哪个地址这里不知道，回 null
+ * 播放代理的地址。用 https 打开管理界面的是反代出来的域名，代理在外面是哪个地址这里不知道，回 null
  */
-export function playerAddress(here: { protocol: string; hostname: string }, redirecting: boolean, embyUrl: string): string | null {
-  if (redirecting) return here.protocol === "http:" ? `http://${here.hostname}:8091` : null;
+export const proxyAddress = (here: Here, port: number): string | null => (here.protocol === "http:" ? `http://${here.hostname}:${port}` : null);
+
+/** 一起装的那台 Emby，和我们在同一份 compose 里，按服务名找到的 */
+const bundled = (embyUrl: string): boolean => URL.canParse(embyUrl) && new URL(embyUrl).hostname === "emby";
+
+/** 从浏览器、播放器打得开的 Emby 地址；看不出来的是 null，同上。一起装的那台知道映射成了几号端口 */
+export function embyAddress(here: Here, embyUrl: string, embyPort: number | null): string | null {
   if (!URL.canParse(embyUrl)) return null;
   const url = new URL(embyUrl);
   if (!insideOnly(url.hostname)) return url.href.replace(/\/+$/, "");
-  return here.protocol === "http:" ? `http://${here.hostname}:${url.port || 80}` : null;
+  return here.protocol === "http:" ? `http://${here.hostname}:${(bundled(embyUrl) && embyPort) || url.port || 80}` : null;
 }
+
+/** 给出去的 Emby 端口是照容器里的写的，映射成别的端口就不对了 */
+export const embyPortGuessed = ({ emby, embyPort }: SetupOverview): boolean =>
+  URL.canParse(emby.url) && insideOnly(new URL(emby.url).hostname) && !(bundled(emby.url) && embyPort);
+
+/** 播放器里该填的地址。有任务开着 302 的填播放代理的；一个都没开的，从代理绕一道没有好处，填 Emby 自己的 */
+export const playerAddress = (here: Here, overview: SetupOverview): string | null =>
+  overview.tasks.some((t) => t.enable302) ? proxyAddress(here, overview.playerPort) : embyAddress(here, overview.emby.url, overview.embyPort);
 
 /** 从 localhost 打开管理界面的，给出来的地址只有这台电脑自己连得上。回要换掉的主机名，不用换的是 null */
 export function loopbackHost(address: string): string | null {

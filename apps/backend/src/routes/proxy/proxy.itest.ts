@@ -911,6 +911,13 @@ test("System/Info/Public 也换端口：Public 版没有端口字段，Emby 的�
     assert.equal(JSON.parse(lower.body).LocalAddress, "http://192.168.1.2:8091", "小写路径同样命中");
   });
 
+test("8091 在宿主机上映射成了别的端口：给客户端的地址写映射后的那个，8091 在外面没人听", async (t) => {
+  process.env.PLAYER_PORT = "18091";
+  t.after(() => delete process.env.PLAYER_PORT);
+  const res = await app.inject({ method: "GET", url: "/emby/System/Info/Public" });
+  assert.equal(JSON.parse(res.body).LocalAddress, "http://192.168.1.2:18091");
+});
+
 after(async () => {
   setSettings(baseline);
   await app.close();

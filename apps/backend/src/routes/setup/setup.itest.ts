@@ -361,6 +361,78 @@ test("拿管理员账号登录一次换密钥：密钥叫 OpenStrm、登录退�
   assert.equal(emby.keys.size, 1);
 });
 
+test("全新的 Emby：照填的用户名密码替人走完它的向导，接上；起个名字，不开自动端口映射", async () => {
+  emby.state = "fresh";
+  emby.config.ServerName = undefined;
+  const input = { url: emby.base, username: "家里", password: "一个密码" };
+  // 页面还不知道它是全新的：说清楚，不拿填的账号悄悄建一个
+  const told = await call<{ code?: string }>("POST", "/api/setup/emby", input);
+  assert.deepEqual([told.status, told.body.code, emby.state], [409, "EMBY_FRESH", "fresh"]);
+  assert.equal((await call("POST", "/api/setup/emby", { ...input, password: "", fresh: true })).status, 400, "8096 谁都打得开，密码不能空");
+  assert.equal(emby.state, "fresh");
+
+  const res = await call<SetupOverview>("POST", "/api/setup/emby", { ...input, fresh: true });
+  assert.deepEqual([res.status, res.body.emby], [200, { url: emby.base, hasKey: true }]);
+  assert.equal(emby.state, "ready");
+  assert.deepEqual([...emby.users], [["家里", { password: "一个密码", admin: true }]]);
+  assert.deepEqual([emby.config.ServerName, emby.config.UICulture, emby.config.EnableUPnP], ["Emby", "zh-CN", false]);
+  assert.equal(emby.logins.size, 0);
+  assert.ok(!JSON.stringify(readAppSettings()).includes("一个密码"));
+});
+
+test("全新的 Emby 没设成：说清楚，没设完的下次接着设；中途被别人设完了的，说用那个账号登录", async () => {
+  emby.state = "fresh";
+  emby.broken.add("POST /Startup/RemoteAccess");
+  const input = { url: emby.base, username: "admin2", password: "p", fresh: true };
+  const failed = await call("POST", "/api/setup/emby", input);
+  assert.equal(failed.status, 400);
+  assert.match(failed.body.message ?? "", /Emby 没设成/);
+  assert.equal(emby.state, "fresh", "自动端口映射没关成就不算设完，别把 Emby 悄悄放到公网上");
+  emby.broken.clear();
+  assert.equal((await call("POST", "/api/setup/emby", input)).status, 200);
+
+  // 页面以为还是全新的：账号对得上就直接接上（上一次其实设成了、只是没等到回话），对不上的说已经有人设过
+  assert.equal((await call("POST", "/api/setup/emby", input)).status, 200);
+  const taken = await call<{ code?: string }>("POST", "/api/setup/emby", { ...input, username: "别人" });
+  assert.deepEqual([taken.status, taken.body.code], [409, "EMBY_SET_UP"]);
+});
+
+test("全新的 Emby 这会儿没答上来：说等一会儿再试，不说成「已经有人设过管理员」", async () => {
+  emby.state = "fresh";
+  emby.broken.add("GET /Startup/Configuration");
+  const input = { url: emby.base, username: "admin2", password: "p", fresh: true };
+  const busy = await call<{ code?: string }>("POST", "/api/setup/emby", input);
+  assert.deepEqual([busy.status, busy.body.code, emby.state], [400, undefined, "fresh"]);
+  assert.match(busy.body.message ?? "", /没答上来/);
+  emby.broken.clear();
+  assert.equal((await call("POST", "/api/setup/emby", input)).status, 200);
+});
+
+test("端口在宿主机上映射成了几号：compose 说了就按它；没说、写错了的，播放器的按代理自己听的，Emby 的不知道", async (t) => {
+  const listening = process.env.PROXY_PORT;
+  t.after(() => {
+    delete process.env.PLAYER_PORT;
+    delete process.env.EMBY_PORT;
+    process.env.PROXY_PORT = listening;
+  });
+  // 代理在这个测试文件里听的是随机端口
+  delete process.env.PROXY_PORT;
+  const ports = async () => {
+    const { playerPort, embyPort } = await overview();
+    return [playerPort, embyPort];
+  };
+  assert.deepEqual(await ports(), [8091, null]);
+  process.env.PLAYER_PORT = "18091";
+  process.env.EMBY_PORT = "18096";
+  assert.deepEqual(await ports(), [18091, 18096]);
+  for (const bad of ["", "abc", "0", "70000"]) {
+    process.env.PLAYER_PORT = process.env.EMBY_PORT = bad;
+    assert.deepEqual(await ports(), [8091, null], bad);
+  }
+  process.env.PROXY_PORT = "8092";
+  assert.deepEqual(await ports(), [8092, null], "没走 compose 的映射，改的是代理自己听的端口");
+});
+
 test("说了自己建媒体库的那几个不再问，后来加的照样问；换一台 Emby 全都重新问", async (t) => {
   await connected();
   await addLibrary("主号", ["电影", "剧集"], { mode: "direct" });

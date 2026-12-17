@@ -64,6 +64,14 @@ export interface ResourceCheckResult {
 }
 
 /** 设置页「检查连接」的结果 */
+/** 「自动查找」认出来的 PanSou */
+export interface PansouFound {
+  url: string;
+  authEnabled: boolean;
+  plugins: number;
+  channels: number;
+}
+
 export interface ResourceStatus {
   /** 填了地址 */
   configured: boolean;

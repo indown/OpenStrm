@@ -50,6 +50,10 @@ export interface SetupOverview {
   emby: { url: string; hasKey: boolean };
   /** strm 目录在宿主机上的路径，给媒体服务器的 compose 那一行用；看不出来是空串 */
   hostDir: string;
+  /** 播放代理的 8091 在宿主机上是几号端口：给播放器的地址按它写 */
+  playerPort: number;
+  /** 一起装的那台 Emby 在宿主机上是几号端口；不是一起装的是 null */
+  embyPort: number | null;
 }
 
 /**
@@ -66,8 +70,8 @@ export interface SetupLibraryInput {
   source: SetupSource;
 }
 
-/** 连 Emby：拿管理员账号登录一次换密钥，或者直接给密钥 */
-export type SetupEmbyInput = { url: string; username: string; password: string } | { url: string; apiKey: string };
+/** 连 Emby：拿管理员账号登录一次换密钥，或者直接给密钥。fresh：这台是全新的，先照着填的建好管理员 */
+export type SetupEmbyInput = { url: string; username: string; password: string; fresh?: boolean } | { url: string; apiKey: string };
 
 /**
  * strm 里写的网盘路径 Emby 读不读得到。direct：直接从网盘播，本来就不用它读；unset：还没填挂载目录；

@@ -23,7 +23,7 @@ import type {
   CopyAfterCopy,
   CopyEngine,
   EmbyCheckResult,
-  EmbyFound,
+  EmbyDetectResult,
   LibrarySearchResult,
   LibraryShareHealth,
   LibraryUnit,
@@ -59,6 +59,7 @@ import type {
   Qrcode115Status,
   ResourceCheckResult,
   ResourceSearchResult,
+  PansouFound,
   ResourceStatus,
   SetupEmby,
   SetupEmbyInput,
@@ -703,6 +704,12 @@ export interface TelegramBotStatus {
 
 const data = <T>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
 
+/** 「自动查找」顺带试试打开管理界面用的这个主机。后端只收主机名和 IPv4：IPv6 打开的就不带，照样试别的几个地址 */
+const detectHost = (): string | undefined => {
+  const { hostname } = window.location;
+  return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(hostname) ? hostname : undefined;
+};
+
 export const api = {
   auth: {
     login: (username: string, password: string) =>
@@ -1139,6 +1146,8 @@ export const api = {
     /** 设置页的「检查连接」：用表单里还没保存的值，密码是掩码就用库里的 */
     status: (input: { baseUrl?: string; username?: string; password?: string }) =>
       data(axiosInstance.post<ResourceStatus>("/api/resource/status", input, { timeout: 20_000 })),
+    /** 「自动查找」：几个常见的地址一起试，没找到是 null */
+    detect: () => data(axiosInstance.post<{ found: PansouFound | null }>("/api/resource/detect", { host: detectHost() }, { timeout: 15_000 })),
   },
 
   hdhive: {
@@ -1193,8 +1202,8 @@ export const api = {
   emby: {
     /** 设置页的「检查连接」：用表单里还没保存的值，Key 是掩码就用库里的 */
     check: (input: { url: string; apiKey: string }) => data(axiosInstance.post<EmbyCheckResult>("/api/emby/check", input, { timeout: 30_000 })),
-    /** 「自动查找」：几个常见的地址一起试，host 是打开管理界面用的主机名 */
-    detect: (host?: string) => data(axiosInstance.post<{ found: EmbyFound[] }>("/api/emby/detect", { host }, { timeout: 15_000 })),
+    /** 「自动查找」：几个常见的地址一起试 */
+    detect: () => data(axiosInstance.post<EmbyDetectResult>("/api/emby/detect", { host: detectHost() }, { timeout: 15_000 })),
     /** 起播诊断：会让 Emby 真探测一次、向网盘真要一次直链，PlaybackInfo 慢的要几十秒 */
     // Emby 探测最多等 90 秒，网盘那一段冷的也可能要几十秒：等得比后端的最坏情况长，别让前端先放弃
     playbackDiagnose: (itemId?: string) =>

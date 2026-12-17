@@ -8,7 +8,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { LRUCache } from "lru-cache";
-import type { PansouSettings, ResourceCheckResult, ResourceHit, ResourceLinkState, ResourceSearchResult, ResourceStatus } from "@openstrm/shared";
+import type { PansouFound, PansouSettings, ResourceCheckResult, ResourceHit, ResourceLinkState, ResourceSearchResult, ResourceStatus } from "@openstrm/shared";
 import { readAppSetting } from "../../db/repositories/settings.js";
 import { listShareFollowRefs } from "../../db/repositories/share-follows.js";
 import { listTasks } from "../../db/repositories/tasks.js";
@@ -536,4 +536,37 @@ export async function pansouStatus(input: { baseUrl?: string; username?: string;
     return { configured: true, ok: true, ...counts, message: "连上了，但 PanSou 没启用任何频道和插件，搜不到东西：照它仓库里的 docker-compose.yml 配好 CHANNELS 和 ENABLED_PLUGINS" };
   }
   return { configured: true, ok: true, ...counts };
+}
+
+/** 自动查找是几个地址一起试，多半都不通，不用等太久 */
+const DETECT_TIMEOUT_MS = 3_000;
+
+/**
+ * 「自动查找」要试的地址，排前面的优先：同一份 compose 里的服务名（带网页的镜像听 80，纯接口的听 8888），
+ * 再是宿主机上映射出来的 8888
+ */
+export function pansouCandidates(host?: string): string[] {
+  const hosts = ["host.docker.internal", "172.17.0.1", ...(host ? [host] : []), "127.0.0.1"];
+  return ["http://pansou", "http://pansou:8888", ...[...new Set(hosts)].map((h) => `http://${h}:8888`)];
+}
+
+/**
+ * 几个地址一起试，回排最前的那个；都不是就是 null。别的程序也可能听着 8888、也有 /api/health，
+ * 报得出频道或者插件的才算 PanSou——两样都没有的就算是，也搜不到东西
+ */
+export async function detectPansou(urls: string[]): Promise<PansouFound | null> {
+  const tries = urls.map(async (url): Promise<PansouFound | null> => {
+    try {
+      const { authEnabled, plugins, channels } = await pansouHealth({ baseUrl: url }, AbortSignal.timeout(DETECT_TIMEOUT_MS));
+      return plugins.length + channels.length > 0 ? { url, authEnabled, plugins: plugins.length, channels: channels.length } : null;
+    } catch {
+      return null;
+    }
+  });
+  // 按顺序等：前面的通了就不管后面的，不用陪着没人听的地址等到超时
+  for (const one of tries) {
+    const found = await one;
+    if (found) return found;
+  }
+  return null;
 }

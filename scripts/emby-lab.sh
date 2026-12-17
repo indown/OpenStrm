@@ -22,6 +22,8 @@ HOST_IP="${HOST_IP:-192.168.65.254}"
 RAW_LINK='https://cdn-qn.115.com/lab/%E4%B8%AD%E6%96%87%E5%90%8D.mkv?t=1&u=a%2Bb&sign=xY%3D%3D'
 
 PLATFORM="${PLATFORM:---platform linux/amd64}"
+# deploy/docker-compose.yml 装的是 emby/embyserver:latest，它出了新版就换成它跑一遍
+EMBY_IMAGE="${EMBY_IMAGE:-amilys/embyserver:latest}"
 
 log() { printf '\033[36m[lab]\033[0m %s\n' "$*"; }
 
@@ -73,11 +75,11 @@ up() {
   media_fixtures
   start_stub
 
-  log "启动 Emby (amilys/embyserver)"
+  log "启动 Emby ($EMBY_IMAGE)"
   docker rm -f emby-lab >/dev/null 2>&1 || true
   docker run -d --name emby-lab $PLATFORM -p "$EMBY_PORT:8096" \
     -v "$LAB/config":/config -v "$LAB/media":/media -e UID=0 -e GID=0 \
-    amilys/embyserver:latest >/dev/null
+    "$EMBY_IMAGE" >/dev/null
   wait_for "http://127.0.0.1:$EMBY_PORT/System/Info/Public" || { log "Emby 起不来"; exit 1; }
 
   local E="http://127.0.0.1:$EMBY_PORT"

@@ -41,6 +41,7 @@ export function LibraryPanel({ overview, onChanged }: { overview: SetupOverview;
               key={name}
               account={account}
               tasks={tasks.filter((t) => t.account === name)}
+              playerPort={overview.playerPort}
               onSynced={(o) => {
                 setAdding(false);
                 onChanged(o);
@@ -110,7 +111,7 @@ const MOUNT_QUESTION: Record<Exclude<DriveKind, "115">, { title: string; note: s
   cd2: { title: "CloudDrive2 挂载在 Emby 的哪里？", note: "填 CloudDrive2 的挂载点，后面接的是它里面的路径，比如 /115/电影。" },
 };
 
-function PickDirs({ account, tasks, onSynced }: { account: Account; tasks: SetupTask[]; onSynced: (o: SetupOverview) => void }) {
+function PickDirs({ account, tasks, playerPort, onSynced }: { account: Account; tasks: SetupTask[]; playerPort: number; onSynced: (o: SetupOverview) => void }) {
   const is115 = account.accountType === "115";
   const before = tasks[0];
   const [picked, setPicked] = useState<Map<string, SetupLibraryType>>(new Map());
@@ -154,7 +155,7 @@ function PickDirs({ account, tasks, onSynced }: { account: Account; tasks: Setup
           <fieldset className="space-y-3">
             <legend className="mb-3 text-base font-medium">播放时片子从哪里来？</legend>
             <Choice name="source" checked={mode === "direct"} onSelect={() => setMode("direct")} title="播放器直接从 115 取">
-              不用挂载网盘，流量也不经过这台机器。播放器要连 OpenStrm 的 8091 端口，放的是原片，不能转码。
+              不用挂载网盘，流量也不经过这台机器。播放器要连 OpenStrm 的 {playerPort} 端口，放的是原片，不能转码。
             </Choice>
             <Choice name="source" checked={mode === "path"} onSelect={() => setMode("path")} title="我已经把网盘挂载给 Emby 了">
               用 rclone、CloudDrive2 或者 OpenList 挂好的选这个。Emby 自己读得到文件，能显示编码和音轨，续播也更准。

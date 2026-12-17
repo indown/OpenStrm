@@ -7,6 +7,7 @@
 import type { SetupPlay, SetupPlayState, TaskDefinition } from "@openstrm/shared";
 import { listTasks } from "../../db/repositories/tasks.js";
 import { INTERNAL_HEADER, internalToken } from "../../lib/internal-token.js";
+import { proxyPort } from "../../lib/ports.js";
 import { ACTIVITY_PATH, type ProxyActivity, type ProxyPlay } from "../emby/proxy-activity.js";
 import { SETUP_DEVICE_ID, taskLibraries, taskOfFile } from "./emby.js";
 import { emby, ok } from "./emby-http.js";
@@ -43,7 +44,7 @@ function titleOf(item: EmbyItem | undefined): string {
 function proxyBase(): string {
   const host = process.env.BACKEND_HOST?.trim() ?? "";
   const reachable = ["", "0.0.0.0", "::"].includes(host) ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
-  return `http://${reachable}:${Number(process.env.PROXY_PORT) || 8091}`;
+  return `http://${reachable}:${proxyPort()}`;
 }
 
 async function askProxy(): Promise<ProxyActivity | null> {

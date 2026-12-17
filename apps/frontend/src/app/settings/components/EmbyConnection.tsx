@@ -4,16 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Loader2, PlugZap, Search, Stethoscope } from "lucide-react";
 import { toast } from "sonner";
-import type { EmbyFound } from "@openstrm/shared";
+import type { EmbyDetectResult, EmbyFound } from "@openstrm/shared";
 import { Button } from "@/components/ui/button";
 import { ReadmeLink } from "@/components/readme-link";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
+import { proxyAddress } from "@/lib/setup";
 import { CheckLines, type CheckLine } from "./check-lines";
 import { CopyButton } from "./agent-common";
-
-/** 后端只收主机名和 IPv4：IPv6 打开的就不带，照样试别的几个地址 */
-const PLAIN_HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i;
 
 /**
  * Emby 地址和 Key 下面那一排：「检查连接」用表单里还没保存的值试，「自动查找」把几个常见地址挨个试一遍；
@@ -25,17 +23,19 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
   // 结果只对检查时那组值有效：改过就不再显示，免得旧的「连上了」误导人
   const key = JSON.stringify([url, apiKey]);
   const [checked, setChecked] = useState<{ key: string; lines: CheckLine[] } | null>(null);
-  const [found, setFound] = useState<EmbyFound[] | null>(null);
-  /** 播放器该填的地址。用 https 打开的是反代出来的域名，8091 在外面是哪个地址这里不知道，只说端口 */
-  const [player, setPlayer] = useState<{ url: string | null } | null>(null);
+  const [look, setLook] = useState<EmbyDetectResult | null>(null);
+  /** 播放器该填的地址；看不出来的只说端口 */
+  const [player, setPlayer] = useState<{ url: string | null; port: number } | null>(null);
   useEffect(() => {
-    const { protocol, hostname } = window.location;
-    setPlayer({ url: protocol === "http:" ? `http://${hostname}:8091` : null });
+    void api.setup
+      .get()
+      .then((o) => o.playerPort, () => 8091)
+      .then((port) => setPlayer({ port, url: proxyAddress(window.location, port) }));
   }, []);
 
   const check = async () => {
     setBusy("check");
-    setFound(null);
+    setLook(null);
     try {
       const r = await api.emby.check({ url, apiKey });
       setChecked({
@@ -54,24 +54,29 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
 
   const pick = (server: EmbyFound) => {
     onPick(server.url);
-    setFound(null);
+    setLook(null);
     toast.success(`找到了 ${server.name || "Emby"}（${server.version}），地址已填上，保存后生效`);
   };
 
   const detect = async () => {
     setBusy("detect");
     setChecked(null);
-    setFound(null);
+    setLook(null);
     try {
-      const r = await api.emby.detect(PLAIN_HOST.test(window.location.hostname) ? window.location.hostname : undefined);
-      if (r.found.length === 1) pick(r.found[0]!);
-      else setFound(r.found);
+      const r = await api.emby.detect();
+      const usable = r.found.filter((f) => !f.fresh);
+      // 还有一台在启动的不替他定：要接的多半是刚装的那台
+      if (usable.length === 1 && !r.starting) pick(usable[0]!);
+      else setLook(r);
     } catch (err) {
       toast.error(apiErrorMessage(err, "查找失败"));
     } finally {
       setBusy(null);
     }
   };
+
+  const usable = look?.found.filter((f) => !f.fresh) ?? [];
+  const fresh = look?.found.find((f) => f.fresh);
 
   return (
     <div className="space-y-3">
@@ -92,14 +97,17 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
         </Button>
       </div>
       {checked?.key === key && <CheckLines lines={checked.lines} />}
-      {found?.length === 0 && (
-        <CheckLines lines={[{ tone: "warn", text: "没找到。Emby 在别的机器上、或者改过端口的，手动填，比如 http://192.168.1.10:8096" }]} />
+      {look && (look.starting || look.found.length === 0) && (
+        <CheckLines
+          lines={[{ tone: "warn", text: look.starting ? `${look.found.length > 0 ? "还有一台 " : ""}Emby 正在启动，过一两分钟再找` : "没找到。Emby 在别的机器上、或者改过端口的，手动填，比如 http://192.168.1.10:8096" }]}
+        />
       )}
-      {found && found.length > 1 && (
+      {fresh && usable.length === 0 && <CheckLines lines={[{ tone: "warn", text: `${fresh.url} 的 Emby 是刚装好的，还没有账号。点上面的「播放体检」，在那里给它设管理员、连上` }]} />}
+      {usable.length > 0 && (
         <div className="space-y-1.5 text-xs">
-          <p className="text-muted-foreground">找到了几个，选一个：</p>
+          <p className="text-muted-foreground">{usable.length > 1 ? "找到了几个，选一个：" : "找到了这个："}</p>
           <div className="flex flex-wrap gap-2">
-            {found.map((s) => (
+            {usable.map((s) => (
               <Button key={s.url} type="button" variant="outline" size="sm" onClick={() => pick(s)}>
                 {s.name || "Emby"}（{s.version}）· {s.url}
               </Button>
@@ -115,10 +123,12 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
               <CopyButton text={player.url} label="复制播放器要填的地址" />
             </p>
           ) : (
-            <p className="text-sm text-foreground">播放器里填 OpenStrm 的 8091 端口；从外网看的，填反代到 8091 的那个地址</p>
+            <p className="text-sm text-foreground">
+              播放器里填 OpenStrm 的 {player.port} 端口；从外网看的，填反代到 {player.port} 的那个地址
+            </p>
           )}
           <p>
-            Infuse、Emby 客户端、浏览器都一样。填 Emby 自己的端口就绕过了 OpenStrm，不走 302 直链；没给 Emby 挂网盘的还会播不了。容器的 8091 映射成别的端口的，按映射后的填。
+            Infuse、Emby 客户端、浏览器都一样。填 Emby 自己的端口就绕过了 OpenStrm，不走 302 直链；没给 Emby 挂网盘的还会播不了。{player.port === 8091 && "容器的 8091 映射成别的端口的，按映射后的填。"}
             <ReadmeLink section="emby302">302 直链怎么配</ReadmeLink>
           </p>
         </div>

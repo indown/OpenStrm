@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { CopyButton } from "@/app/settings/components/agent-common";
+import { InputGroup, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
 
 /** 一句主话，下面可以跟几句补充 */
@@ -124,6 +126,17 @@ export function Segments<T extends string>({ name, label, value, options, disabl
         </label>
       ))}
     </fieldset>
+  );
+}
+
+/** 新设的密码：默认看得见，不用再输一遍 */
+export function NewPassword({ onChange, ...props }: Omit<React.ComponentProps<"input">, "type" | "onChange"> & { onChange: (value: string) => void }) {
+  const [shown, setShown] = useState(true);
+  return (
+    <InputGroup>
+      <InputGroupInput type={shown ? "text" : "password"} spellCheck={false} autoCapitalize="none" onChange={(e) => onChange(e.target.value)} {...props} />
+      <InputGroupButton onClick={() => setShown((v) => !v)}>{shown ? "隐藏" : "显示"}</InputGroupButton>
+    </InputGroup>
   );
 }
 

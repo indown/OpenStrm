@@ -20,6 +20,7 @@ import { registerErrorHandling } from "../../plugins/error-handler.js";
 import { configuredApiKey, embyConfigured, embyUpstream } from "../../services/emby/api.js";
 import { detectEmby, embyCandidates } from "../../services/emby/check.js";
 import { resetSettingsMemo } from "../../services/settings-safe.js";
+import { FakeEmby } from "../../test/fake-emby.js";
 import proxyPlugin from "../proxy/index.js";
 import checkRoute from "./check.js";
 
@@ -101,7 +102,7 @@ test("服务器名是 Docker 的容器 id：当没有名字，不念出来", asy
     const r = await check({ url: unnamed.url, apiKey: KEY });
     assert.equal(r.address.message, "连上了：Emby，版本 4.9.3.0");
     assert.deepEqual(r.server, { name: "", version: "4.9.3.0" });
-    assert.deepEqual(await detectEmby([unnamed.url]), [{ url: unnamed.url, name: "", version: "4.9.3.0" }]);
+    assert.deepEqual((await detectEmby([unnamed.url])).found, [{ url: unnamed.url, name: "", version: "4.9.3.0", fresh: false }]);
   } finally {
     await unnamed.close();
   }
@@ -171,7 +172,7 @@ test("地址会跳走（http 跳 https、反代的登录页）：当场说跳去
     assert.equal(emby.seen.length, 0, "没有跟着跳过去");
     const sso = await check({ url: login.url, apiKey: KEY });
     assert.match(sso.address.message, /会跳到 https:\/\/sso\.example\.com\/login/);
-    assert.deepEqual(await detectEmby([moved.url]), []);
+    assert.deepEqual(await detectEmby([moved.url]), { found: [], starting: false });
   } finally {
     await moved.close();
     await login.close();
@@ -213,8 +214,44 @@ test("Key 还是掩码：换成存着的那个去验；不带参数就验存着�
 test("自动找：认出来的列出来，同一个 Emby 只留排最前的地址，Jellyfin 和不通的不算；找的时候不带 Key", async () => {
   const same = emby.url.replace("127.0.0.1", "localhost");
   const found = await detectEmby(["http://127.0.0.1:1", jellyfin.url, emby.url, same, website.url]);
-  assert.deepEqual(found, [{ url: emby.url, name: "客厅", version: "4.9.3.0" }]);
+  assert.deepEqual(found, { found: [{ url: emby.url, name: "客厅", version: "4.9.3.0", fresh: false }], starting: false });
   assert.ok(emby.seen.every((s) => s.token === undefined));
+});
+
+test("刚起来还在加载的：检查时说正在启动，不说成「不是 Emby」；自动找报一声有一台在启动", async (t) => {
+  const fake = await new FakeEmby().start();
+  t.after(() => fake.stop());
+  fake.state = "loading";
+  const r = await check({ url: fake.base, apiKey: KEY });
+  assert.deepEqual([r.address.ok, r.key.ok], [false, false]);
+  assert.match(r.address.message, /正在启动/);
+  assert.deepEqual(await detectEmby([fake.base, website.url]), { found: [], starting: true });
+});
+
+test("一起装的那台还没开始听：容器在跑、连不上或者回 5xx，也是正在启动；别的地址连不上就是没有", async (t) => {
+  // 起过又关掉的端口：真的没人听。端口 1 这种是 fetch 自己拦下的，不算
+  const gone = await startServer((res) => res.end());
+  await gone.close();
+  const refused = gone.url;
+  assert.deepEqual(await detectEmby([refused, website.url], refused), { found: [], starting: true });
+  assert.deepEqual(await detectEmby([refused, website.url], "http://emby:8096"), { found: [], starting: false });
+  const early = await startServer((res) => res.writeHead(500).end());
+  t.after(() => early.close());
+  assert.equal((await detectEmby([early.url], early.url)).starting, true);
+  assert.equal((await detectEmby([early.url], refused)).starting, false);
+  // 另一台好着的照样列出来，同时说还有一台在启动
+  const both = await detectEmby([refused, emby.url], refused);
+  assert.deepEqual([both.found.map((f) => f.url), both.starting], [[emby.url], true]);
+});
+
+test("刚装好、没设过的：自动找标出来；设好了就不标", async (t) => {
+  const fake = await new FakeEmby().start();
+  t.after(() => fake.stop());
+  fake.state = "fresh";
+  fake.config.ServerName = undefined;
+  assert.deepEqual((await detectEmby([fake.base])).found, [{ url: fake.base, name: "", version: "4.9.3.0", fresh: true }]);
+  fake.state = "ready";
+  assert.equal((await detectEmby([fake.base])).found[0]?.fresh, false);
 });
 
 test("自动找要试的地址：服务名排最前，打开管理界面用的主机也试，重复的只试一次", () => {

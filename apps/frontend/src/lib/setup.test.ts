@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SetupEmby, SetupEmbyTask, SetupOverview, SetupPlayState, SetupTask } from "@openstrm/shared";
-import { checkupFocus, embyStation, embyUnsettled, guessLibraryType, itemPage, libraryStation, loopbackHost, newAccountName, nextStation, playerAddress, presetDirs, sortDirs, stationsOf as stations, suggestedPrefix, unreadableTasks, wrongDevices } from "./setup";
+import { checkupFocus, embyAddress, embyPortGuessed, embyStation, embyUnsettled, guessLibraryType, itemPage, libraryStation, loopbackHost, newAccountName, nextStation, playerAddress, presetDirs, proxyAddress, sortDirs, stationsOf as stations, suggestedPrefix, unreadableTasks, wrongDevices } from "./setup";
 
 const task = (over: Partial<SetupTask> = {}): SetupTask => ({
   id: "t1", account: "115", accountType: "115", originPath: "电影", targetPath: "115/电影", strmPrefix: "/115/115", enable302: true, libraryType: "movie", state: "ok", done: 1204, total: 1204, message: "", ownLibrary: false, ...over,
 });
 const overview = (over: Partial<SetupOverview> = {}): SetupOverview => ({
-  guide: "open", firstPlay: null, accounts: [{ name: "115", accountType: "115", url: "", status: "ok", message: "" }], tasks: [task()], emby: { url: "http://nas:8096", hasKey: true }, hostDir: "", ...over,
+  guide: "open", firstPlay: null, accounts: [{ name: "115", accountType: "115", url: "", status: "ok", message: "" }], tasks: [task()], emby: { url: "http://nas:8096", hasKey: true }, hostDir: "", playerPort: 8091, embyPort: null, ...over,
 });
 const emby = (tasks: Array<Partial<SetupEmbyTask>> = [{}], over: Partial<SetupEmby> = {}): SetupEmby => ({
   check: { address: { ok: true, message: "" }, key: { ok: true, message: "" }, server: { name: "客厅 NAS", version: "4.9.3.0" } },
@@ -111,6 +111,7 @@ test("连错端口：体检时开着的 Emby 网页不算，除非它正在放�
   assert.deepEqual(wrongDevices(play({ bypass: [{ ...web, playing: "沙丘" }] }), false).length, 1);
   assert.deepEqual(wrongDevices(play({ bypass: [web] }), true), [web], "引导里正等着第一次播放，网页也要提醒");
   assert.deepEqual(stationsOf(overview(), emby(), play({ bypass: [tv] }), false).play, { state: "broken", summary: "客厅电视上的 Infuse 没走 8091" });
+  assert.equal(stationsOf(overview({ playerPort: 18091 }), emby(), play({ bypass: [tv] }), false).play.summary, "客厅电视上的 Infuse 没走 18091");
 });
 
 test("看名字猜里面是什么", () => {
@@ -143,12 +144,21 @@ test("OpenList 先填它自己的下载地址", () => {
 
 test("播放器填哪个地址", () => {
   const lan = { protocol: "http:", hostname: "192.168.1.10" };
-  assert.equal(playerAddress(lan, true, "http://emby:8096"), "http://192.168.1.10:8091");
-  assert.equal(playerAddress({ protocol: "https:", hostname: "strm.example.com" }, true, "http://emby:8096"), null);
-  assert.equal(playerAddress(lan, false, "http://host.docker.internal:8096"), "http://192.168.1.10:8096", "容器里的名字播放器不认得");
-  assert.equal(playerAddress(lan, false, "http://emby-server:8096"), "http://192.168.1.10:8096", "compose 里的服务名叫什么的都有，没有点的都算");
-  assert.equal(playerAddress(lan, false, "http://192.168.1.20:8096/"), "http://192.168.1.20:8096");
-  assert.equal(playerAddress(lan, false, "http://emby.lan:8096"), "http://emby.lan:8096");
+  const https = { protocol: "https:", hostname: "strm.example.com" };
+  assert.equal(playerAddress(lan, overview()), "http://192.168.1.10:8091");
+  assert.equal(playerAddress(lan, overview({ playerPort: 18091 })), "http://192.168.1.10:18091", "compose 里映射成别的端口的");
+  assert.equal(playerAddress(https, overview()), null);
+  const viaEmby = (url: string) => playerAddress(lan, overview({ tasks: [task({ enable302: false })], emby: { url, hasKey: true } }));
+  assert.equal(viaEmby("http://host.docker.internal:8096"), "http://192.168.1.10:8096", "容器里的名字播放器不认得");
+  assert.equal(viaEmby("http://emby-server:8096"), "http://192.168.1.10:8096", "compose 里的服务名叫什么的都有，没有点的都算");
+  assert.equal(viaEmby("http://192.168.1.20:8096/"), "http://192.168.1.20:8096");
+  assert.equal(viaEmby("http://emby.lan:8096"), "http://emby.lan:8096");
+  assert.equal(embyAddress(lan, "http://emby:8096", 18096), "http://192.168.1.10:18096", "一起装的那台，映射成了几号是知道的");
+  assert.equal(embyAddress(lan, "http://host.docker.internal:8096", 18096), "http://192.168.1.10:8096", "接的是另一台，不能拿那个端口套");
+  assert.deepEqual(
+    ["http://emby:8096", "http://jelly:8096", "http://192.168.1.20:8096"].map((url) => [null, 18096].map((embyPort) => embyPortGuessed(overview({ emby: { url, hasKey: true }, embyPort })))),
+    [[true, false], [true, true], [false, false]],
+  );
   assert.equal(itemPage("http://192.168.1.10:8091", { id: "9", serverId: "abc" }), "http://192.168.1.10:8091/web/index.html#!/item?id=9&serverId=abc");
 });
 
@@ -185,8 +195,8 @@ test("Emby 那一站还有要去别处动手的，就一直看着：挂上了自
 
 test("从 localhost 打开的：给出来的地址别的设备用不了，要说换掉哪一段", () => {
   for (const hostname of ["localhost", "127.0.0.1", "[::1]"]) {
-    assert.equal(loopbackHost(playerAddress({ protocol: "http:", hostname }, true, "http://emby:8096")!), hostname);
-    assert.equal(loopbackHost(playerAddress({ protocol: "http:", hostname }, false, "http://emby:8096")!), hostname);
+    assert.equal(loopbackHost(proxyAddress({ protocol: "http:", hostname }, 8091)!), hostname);
+    assert.equal(loopbackHost(embyAddress({ protocol: "http:", hostname }, "http://emby:8096", null)!), hostname);
   }
   assert.equal(loopbackHost("http://192.168.1.10:8091"), null);
   assert.equal(loopbackHost("http://127.example.com:8091"), null);

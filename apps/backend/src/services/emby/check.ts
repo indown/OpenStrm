@@ -8,7 +8,7 @@
  * 地址手滑填成别的服务时，不把 Key 交给它。存着的 Key 更严：地址和存着的不是同一台就不发——
  * 公开信息谁都装得像，挡不住有意来套 Key 的。和保存设置、PanSou 的密码一个规矩。
  */
-import type { EmbyCheckResult, EmbyFound } from "@openstrm/shared";
+import type { EmbyCheckResult, EmbyDetectResult, EmbyFound } from "@openstrm/shared";
 import { readAppSettings } from "../../db/repositories/settings.js";
 import { messageOf } from "../../lib/errors.js";
 import { isMasked } from "../../lib/secrets.js";
@@ -23,19 +23,29 @@ type Probe =
   | { kind: "jellyfin" }
   /** 我们自己的代理 */
   | { kind: "self" }
+  /** 进程起来了、还在加载 */
+  | { kind: "loading" }
   /** 回了个跳转；to 是跳去的地址 */
   | { kind: "moved"; to: string }
   | { kind: "other"; status: number }
-  | { kind: "down"; message: string };
+  /** 连不上。refused：那台机器在，只是没人听，或者一连上就断 */
+  | { kind: "down"; message: string; refused: boolean };
 
 /** 没起过名字的 Docker 版 Emby 拿容器 id 当服务器名。念出来只会让人纳闷，当它没有名字 */
 const CONTAINER_ID = /^[0-9a-f]{12}$/;
+/** 刚起来那一阵，什么接口都回 503 和这句话（4.9.3、4.10.3 实测） */
+const LOADING = /^emby server is loading/i;
 
-/** 连不上的原因换成人话。fetch 的原话都是「fetch failed」，真正的原因在 cause 里 */
+/** fetch 的原话都是「fetch failed」，真正的原因在 cause 里 */
+function causeOf(err: unknown): { code: string; message: string } {
+  const cause = err instanceof Error ? (err.cause as { code?: unknown; message?: unknown } | undefined) : undefined;
+  return { code: typeof cause?.code === "string" ? cause.code : "", message: typeof cause?.message === "string" ? cause.message : "" };
+}
+
+/** 连不上的原因换成人话 */
 function downMessage(url: string, err: unknown, timeoutMs: number): string {
   if (err instanceof Error && err.name === "TimeoutError") return `${timeoutMs / 1000} 秒没有回应：地址不对，或者被防火墙挡住了`;
-  const cause = err instanceof Error ? (err.cause as { code?: unknown; message?: unknown } | undefined) : undefined;
-  const code = typeof cause?.code === "string" ? cause.code : "";
+  const { code, message } = causeOf(err);
   const { hostname, host } = new URL(url);
   // OpenStrm 多半跑在容器里，这两个名字是最常填、也最常填不对的
   const hint =
@@ -47,12 +57,12 @@ function downMessage(url: string, err: unknown, timeoutMs: number): string {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `找不到 ${hostname} 这台机器${hint}`;
   if (code === "ECONNREFUSED") return `${host} 上没有程序在听：端口不对，或者 Emby 没开${hint}`;
   if (code === "UND_ERR_CONNECT_TIMEOUT") return `连不上 ${host}：地址不对，或者被防火墙挡住了${hint}`;
-  return `连不上：${code || (typeof cause?.message === "string" && cause.message) || messageOf(err)}${hint}`;
+  return `连不上：${code || message || messageOf(err)}${hint}`;
 }
 
 async function probe(url: string, timeoutMs: number): Promise<Probe> {
   let res: Response;
-  let body: Record<string, unknown> | null;
+  let said: string;
   try {
     res = await fetch(`${url}/System/Info/Public`, {
       headers: { Accept: "application/json", [CHECK_HEADER]: "1" },
@@ -66,15 +76,19 @@ async function probe(url: string, timeoutMs: number): Promise<Probe> {
       await res.body?.cancel();
       return { kind: "moved", to: new URL(location, res.url || url).href };
     }
-    // 不是 JSON 的（别的网站的首页）也算有回应，只是那头不是 Emby
-    body = await res.json().catch((err: unknown) => {
-      if (err instanceof SyntaxError) return null;
-      throw err;
-    });
+    said = await res.text();
   } catch (err) {
-    return { kind: "down", message: downMessage(url, err, timeoutMs) };
+    return { kind: "down", message: downMessage(url, err, timeoutMs), refused: ["ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"].includes(causeOf(err).code) };
   }
   if (res.headers.get(PROXY_HEADER)) return { kind: "self" };
+  if (res.status === 503 && LOADING.test(said.trim())) return { kind: "loading" };
+  // 不是 JSON 的（别的网站的首页）也算有回应，只是那头不是 Emby
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = JSON.parse(said) as Record<string, unknown> | null;
+  } catch {
+    /* 下面按不是 Emby 算 */
+  }
   const text = (key: string): string => (typeof body?.[key] === "string" ? (body[key] as string) : "");
   if (!res.ok || !text("Id") || !text("Version")) return { kind: "other", status: res.status };
   // Jellyfin 的同名接口长得一样，只多一个 ProductName
@@ -99,6 +113,8 @@ function addressResult(url: string, found: Probe): EmbyCheckResult["address"] {
         ? { ok: false, message: `这个地址会跳到 ${origin}${pathname.slice(0, -suffix.length)}，播放代理不跟着跳，地址直接填它` }
         : { ok: false, message: `这个地址会跳到 ${origin}${pathname}，多半是反代的登录页：OpenStrm 要能不登录直接访问到 Emby` };
     }
+    case "loading":
+      return { ok: false, message: "Emby 正在启动，等它起来就好，头一次要一两分钟" };
     case "down":
       return { ok: false, message: found.message };
     case "other": {
@@ -148,24 +164,51 @@ export async function checkEmby(input: { url?: string; apiKey?: string } = {}): 
   return { address, server, key: await checkKey(url, apiKey) };
 }
 
+/** 一起装的那台（deploy/docker-compose.yml），按服务名找 */
+export const BUNDLED_EMBY = "http://emby:8096";
+
 /**
  * 「自动找」要试的地址，排前面的优先：同一份 compose 里的服务名、宿主机的两种写法，
  * 再是打开管理界面用的那个主机（Emby 多半和 OpenStrm 在同一台 NAS 上），最后是没跑在容器里时的本机
  */
 export function embyCandidates(host?: string): string[] {
-  const hosts = ["emby", "host.docker.internal", "172.17.0.1", ...(host ? [host] : []), "127.0.0.1"];
-  return [...new Set(hosts)].map((h) => `http://${h}:8096`);
+  const hosts = ["host.docker.internal", "172.17.0.1", ...(host ? [host] : []), "127.0.0.1"];
+  return [...new Set([BUNDLED_EMBY, ...hosts.map((h) => `http://${h}:8096`)])];
 }
 
-/** 几个地址一起试，认出来的列出来；同一个 Emby 从几个地址都通的只留排最前的那个 */
-export async function detectEmby(urls: string[]): Promise<EmbyFound[]> {
+/**
+ * 刚装好、它自己的设置向导还没走过的。这时向导的接口不用登录就打得开，走完就要登录了（4.9.3、4.10.3 实测）。
+ * 没答上来的是 null：当成设过了的话，会对着刚装好的说「已经有人设过管理员」
+ */
+export async function isFreshEmby(url: string, timeoutMs = CHECK_TIMEOUT_MS): Promise<boolean | null> {
+  try {
+    const res = await fetch(`${url}/Startup/Configuration`, { headers: { Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const said = await res.text();
+    if (res.status >= 400 && res.status < 500) return false;
+    return res.ok && "UICulture" in (JSON.parse(said) as object) ? true : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 还没起来的。刚起来那一阵它自己会说；再早一点是没人听、连上就断、回 5xx，这几样单看分不出是谁，
+ * 但按服务名找的那台，名字解析得出来就说明容器在跑，只能是还没起来
+ */
+const booting = (p: Probe, bundled: boolean): boolean => p.kind === "loading" || (bundled && ((p.kind === "down" && p.refused) || (p.kind === "other" && p.status >= 500)));
+
+/** 几个地址一起试，认出来的列出来；同一个 Emby 从几个地址都通的只留排最前的那个。bundled 是按服务名找的那个地址 */
+export async function detectEmby(urls: string[], bundled = BUNDLED_EMBY): Promise<EmbyDetectResult> {
   const probes = await Promise.all(urls.map((url) => probe(url, DETECT_TIMEOUT_MS)));
   const seen = new Set<string>();
-  const found: EmbyFound[] = [];
+  const found: Array<Omit<EmbyFound, "fresh">> = [];
   probes.forEach((p, i) => {
     if (p.kind !== "emby" || seen.has(p.id)) return;
     seen.add(p.id);
     found.push({ url: urls[i]!, name: p.name, version: p.version });
   });
-  return found;
+  return {
+    found: await Promise.all(found.map(async (f) => ({ ...f, fresh: (await isFreshEmby(f.url, DETECT_TIMEOUT_MS)) === true }))),
+    starting: probes.some((p, i) => booting(p, urls[i] === bundled)),
+  };
 }

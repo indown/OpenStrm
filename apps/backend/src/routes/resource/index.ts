@@ -5,11 +5,12 @@
 import type { FastifyInstance } from "fastify";
 import { abandonedSignal } from "../../lib/abandoned-signal.js";
 import { z } from "zod";
+import type { PansouFound } from "@openstrm/shared";
 import { isAbortError } from "../../lib/errors.js";
 import { HttpError } from "../../lib/http-error.js";
 import { parse } from "../../lib/validate.js";
 import { pansouBaseUrlSchema } from "../../schemas/entities.js";
-import { checkResourceLinks, pansouStatus, searchPhase } from "../../services/pansou/search.js";
+import { checkResourceLinks, detectPansou, pansouCandidates, pansouStatus, searchPhase } from "../../services/pansou/search.js";
 
 const searchSchema = z.object({
   keyword: z.string().trim().min(1, "关键词不能为空").max(100, "关键词最多 100 个字"),
@@ -32,6 +33,15 @@ const statusSchema = z.object({
   baseUrl: pansouBaseUrlSchema.optional(),
   username: z.string().max(200).optional(),
   password: z.string().max(500).optional(),
+});
+
+const detectSchema = z.object({
+  /** 打开管理界面用的主机名，只收主机名和 IPv4：要拼进地址里 */
+  host: z
+    .string()
+    .max(253)
+    .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i, "主机名不对")
+    .optional(),
 });
 
 export default async function (fastify: FastifyInstance) {
@@ -66,5 +76,11 @@ export default async function (fastify: FastifyInstance) {
   fastify.post("/api/resource/status", { preHandler: [fastify.authenticate] }, async (request) => {
     const body = parse(statusSchema, request.body ?? {});
     return pansouStatus(body);
+  });
+
+  /** 「自动查找」：几个常见的地址一起试，怎么认在 services/pansou/search.ts。同样不对令牌开放 */
+  fastify.post("/api/resource/detect", { preHandler: [fastify.authenticate] }, async (request): Promise<{ found: PansouFound | null }> => {
+    const { host } = parse(detectSchema, request.body ?? {});
+    return { found: await detectPansou(pansouCandidates(host)) };
   });
 }

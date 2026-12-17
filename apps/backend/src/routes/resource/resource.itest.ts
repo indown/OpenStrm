@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { AccountInfo, AppSettings } from "@openstrm/shared";
@@ -19,7 +20,7 @@ import { listAccounts, replaceAccounts } from "../../db/repositories/accounts.js
 import { patchAppSettings, readAppSettings, replaceAppSettings, writeAppSetting } from "../../db/repositories/settings.js";
 import { __test_resetAgentQuota } from "../../services/agent/rate-limit.js";
 import { __test_clearPansouTokens } from "../../services/pansou/client.js";
-import { __test_clearPansouCaches } from "../../services/pansou/search.js";
+import { __test_clearPansouCaches, detectPansou, pansouCandidates } from "../../services/pansou/search.js";
 import { FakePansou, SAMPLE } from "../../test/fake-pansou.js";
 
 const fake = new FakePansou();
@@ -122,6 +123,18 @@ test("检查连接：用表单里的值；地址不是 http(s) 的 400", async (
   assert.equal((await app.inject({ method: "POST", url: "/api/resource/status", headers: session })).statusCode, 200, "不带 body 就用已存的");
 });
 
+test("自动查找：排前面的优先；不是 PanSou 的、一个频道插件都没有的不算；都没有是 null", async (t) => {
+  const other = http.createServer((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}'));
+  await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+  t.after(() => other.close());
+  const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+  assert.deepEqual(await detectPansou(["http://127.0.0.1:1", otherUrl, fake.url]), { url: fake.url, authEnabled: false, plugins: 1, channels: 1 });
+  assert.equal(await detectPansou(["http://127.0.0.1:1", otherUrl]), null);
+  assert.deepEqual(pansouCandidates("192.168.1.10").slice(0, 2), ["http://pansou", "http://pansou:8888"]);
+  assert.ok(pansouCandidates("192.168.1.10").includes("http://192.168.1.10:8888"));
+  assert.equal((await post("/api/resource/detect", { host: "a/b" })).statusCode, 400);
+});
+
 test("令牌：「查看」档 + 转存那组能搜能检测；没勾转存那组 403；检查连接永远不对令牌开放", async () => {
   fake.onSearch = () => ({ quark: [SAMPLE.quark] });
   const { token } = createApiToken({ name: "搜资源", scopes: ["read"], toolsets: ["transfer"], expiresAt: null });
@@ -129,9 +142,10 @@ test("令牌：「查看」档 + 转存那组能搜能检测；没勾转存那�
   assert.equal(ok.statusCode, 200, ok.body);
   assert.equal((await post("/api/resource/check", { urls: ["https://pan.quark.cn/s/4efe86519372"] }, bearer(token))).statusCode, 200);
 
-  const status = await post("/api/resource/status", { baseUrl: "http://169.254.169.254" }, bearer(token));
-  assert.equal(status.statusCode, 403);
-  assert.equal(status.json().code, "TOKEN_NOT_ALLOWED");
+  for (const [url, body] of [["/api/resource/status", { baseUrl: "http://169.254.169.254" }], ["/api/resource/detect", {}]] as const) {
+    const denied = await post(url, body, bearer(token));
+    assert.deepEqual([denied.statusCode, denied.json().code], [403, "TOKEN_NOT_ALLOWED"], url);
+  }
 
   const { token: syncOnly } = createApiToken({ name: "只管同步", scopes: ["read"], toolsets: ["sync"], expiresAt: null });
   const denied = await post("/api/resource/search", { keyword: "k" }, bearer(syncOnly));

@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { SwitchRow } from "@/components/switch-row";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { toast } from "sonner";
-import { Loader2, PlugZap, Settings as SettingsIcon } from "lucide-react";
+import { Loader2, PlugZap, Search, Settings as SettingsIcon } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { ReadmeLink } from "@/components/readme-link";
@@ -32,6 +32,7 @@ import { UpdateSection } from "./components/UpdateSection";
 import { TmdbCacheButton } from "./components/TmdbCacheButton";
 import { TmdbCheck } from "./components/TmdbCheck";
 import { EmbyConnection } from "./components/EmbyConnection";
+import { CheckLines } from "./components/check-lines";
 import { ComposeSnippet } from "./components/ComposeSnippet";
 import { AgentSection } from "./components/AgentSection";
 import { PathMappingsEditor, RouteRulesEditor } from "./components/EmbyProxyRules";
@@ -564,8 +565,11 @@ export default function SettingsPage() {
     key: "",
     result: null,
   });
+  /** 「自动查找」：missed 是找过了、没找到 */
+  const [pansouLook, setPansouLook] = useState<"idle" | "looking" | "missed">("idle");
   const pansouKey = JSON.stringify([values.pansou?.baseUrl, values.pansou?.username, values.pansou?.password]);
   const checkPansou = async () => {
+    setPansouLook("idle");
     const v = form.getValues("pansou");
     const key = JSON.stringify([v.baseUrl, v.username, v.password]);
     setPansouCheck({ checking: true, key, result: null });
@@ -577,6 +581,15 @@ export default function SettingsPage() {
     }
   };
   const pansouResult = pansouCheck.key === pansouKey ? pansouCheck.result : null;
+  const findPansou = async () => {
+    setPansouLook("looking");
+    const { found } = await api.resource.detect().catch(() => ({ found: null }));
+    setPansouLook(found ? "idle" : "missed");
+    if (!found) return;
+    form.setValue("pansou.baseUrl", found.url, { shouldDirty: true, shouldValidate: true });
+    toast.success("找到了 PanSou，地址已填上，保存后生效");
+    await checkPansou();
+  };
   /** health 回来了（带着插件、频道数）但 ok 是 false：连上了，是登录那一步没过 */
   const pansouReached = pansouResult ? pansouResult.plugins !== undefined || pansouResult.channels !== undefined : false;
 
@@ -1008,6 +1021,11 @@ export default function SettingsPage() {
                   {pansouCheck.checking ? <Loader2 className="size-4 animate-spin" /> : <PlugZap className="size-4" />}
                   检查连接
                 </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void findPansou()} disabled={pansouLook === "looking"} title="把几个常见的地址挨个试一遍，找到就填上">
+                  {pansouLook === "looking" ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+                  自动查找
+                </Button>
+                {pansouLook === "missed" && <CheckLines lines={[{ tone: "warn", text: "没找到。PanSou 在别的机器上、或者改过端口的，手动填" }]} />}
                 {pansouResult && (
                   <>
                     <StatusBadge
@@ -1027,7 +1045,7 @@ export default function SettingsPage() {
               </div>
               <ComposeSnippet title="还没有 PanSou？用 docker compose 起一个" code={PANSOU_COMPOSE}>
                 <p>
-                  起好之后上面的地址填 http://pansou。这个带网页的镜像自带一批 TG 频道和插件，起来就能搜；纯接口的镜像要自己配，裸起几乎搜不到东西。网上的公共实例有限流、说关就关，不建议长期用。
+                  起好之后点上面的「自动查找」，地址会填成 http://pansou。连 Emby 一起装的那份 compose 里已经有它了，不用合：在 .env 里写 COMPOSE_PROFILES=search 再起一次就行。这个带网页的镜像自带一批 TG 频道和插件，起来就能搜；纯接口的镜像要自己配，裸起几乎搜不到东西。网上的公共实例有限流、说关就关，不建议长期用。
                 </p>
               </ComposeSnippet>
             </section>

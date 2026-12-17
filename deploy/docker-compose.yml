@@ -1,0 +1,77 @@
+# OpenStrm 和 Emby 一起装。已经有 Emby 的用仓库根目录那份 docker-compose.yml，只装 OpenStrm。
+#
+# 找个空目录放这个文件，在里面运行 docker compose up -d，然后打开 http://<这台机器的 IP>:3000 照着页面走。
+#
+# 不写 .env 也能用。要改下面这些，在同一个目录建一个叫 .env 的文本文件，写上要改的那几行：
+#
+#   OPENSTRM_PORT=3000         管理界面的端口
+#   PLAYER_PORT=8091           播放器连的端口
+#   EMBY_PORT=8096             Emby 自己的网页
+#   TZ=Asia/Shanghai           时区，定时任务按它算
+#   PUID=1000                  用哪个用户跑，NAS 上填自己的（运行 id 能看到）。不写是 root
+#   PGID=1000
+#   COMPOSE_PROFILES=search    连资源搜索（PanSou）一起装
+#   PANSOU_PROXY=              PanSou 走的代理，比如 socks5://192.168.1.10:7890。国内搜 TG 频道要用
+#
+# 改完再运行一次 docker compose up -d。
+
+services:
+  openstrm:
+    image: indown/openstrm:latest
+    container_name: openstrm
+    ports:
+      - "${OPENSTRM_PORT:-3000}:3000"
+      - "${PLAYER_PORT:-8091}:8091"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PUID=${PUID:-}
+      - PGID=${PGID:-}
+      # 页面上给播放器的地址、打开 Emby 的链接按这两个写
+      - PLAYER_PORT=${PLAYER_PORT:-8091}
+      - EMBY_PORT=${EMBY_PORT:-8096}
+    volumes:
+      - ./data:/app/data         # 生成的 strm
+      - ./config:/app/config     # 账号、设置、任务都在里面，备份它就行
+    # 网盘挂载、OpenList 直接跑在这台机器上的，地址可以填 host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # 服务名别改：OpenStrm 按 http://emby:8096 找它
+  emby:
+    image: emby/embyserver:latest
+    ports:
+      - "${EMBY_PORT:-8096}:8096"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # 和 OpenStrm 用同一个用户，nfo、海报才写得进 strm 旁边
+      - UID=${PUID:-0}
+      - GID=${PGID:-0}
+      - GIDLIST=${PGID:-0}
+    volumes:
+      - ./emby:/config
+      - ./data:/strm
+      # 网盘挂载在这台机器上的，把挂载目录也给 Emby。末尾的 rslave 别漏
+      # - /mnt/cloud:/mnt/cloud:rslave
+    # 用核显转码的去掉下面两行的 #。走 302 直链的不转码，用不上
+    # devices:
+    #   - /dev/dri:/dev/dri
+    restart: unless-stopped
+    logging: *logging
+
+  # 资源搜索，默认不装：.env 里写 COMPOSE_PROFILES=search 才装。服务名别改，OpenStrm 按 http://pansou 找它
+  pansou:
+    image: ghcr.io/fish2018/pansou-web:latest
+    profiles: [search]
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PROXY=${PANSOU_PROXY:-}
+    volumes:
+      - ./pansou:/app/data
+    restart: unless-stopped
+    logging: *logging

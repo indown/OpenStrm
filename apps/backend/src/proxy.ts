@@ -9,10 +9,11 @@ import Fastify from "fastify";
 import { sqlite } from "./db/client.js";
 import { logger } from "./lib/logger.js";
 import { readAppSettings } from "./db/repositories/settings.js";
+import { proxyPort } from "./lib/ports.js";
 import { trustProxyOption } from "./lib/trust-proxy.js";
 import proxyPlugin from "./routes/proxy/index.js";
 
-const PROXY_PORT = Number(process.env.PROXY_PORT) || 8091;
+const PORT = proxyPort();
 const HOST = process.env.BACKEND_HOST || "0.0.0.0";
 
 const app = Fastify({
@@ -87,8 +88,8 @@ if (!dbReady) {
 await app.register(proxyPlugin);
 
 try {
-  await app.listen({ port: PROXY_PORT, host: HOST });
-  app.log.info(`Emby 代理已启动 http://${HOST}:${PROXY_PORT}`);
+  await app.listen({ port: PORT, host: HOST });
+  app.log.info(`Emby 代理已启动 http://${HOST}:${PORT}`);
 } catch (err) {
   app.log.error(err);
   process.exit(1);

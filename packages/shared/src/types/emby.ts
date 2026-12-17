@@ -67,4 +67,12 @@ export interface EmbyFound {
   url: string;
   name: string;
   version: string;
+  /** 刚装好、还没设过管理员的 */
+  fresh: boolean;
+}
+
+export interface EmbyDetectResult {
+  found: EmbyFound[];
+  /** 有一台 Emby 的进程起来了、还在加载：过几秒再找就有 */
+  starting: boolean;
 }

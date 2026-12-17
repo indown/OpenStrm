@@ -39,6 +39,10 @@ export class FakeEmby {
   readonly calls: string[] = [];
   /** 回 500 的接口：`POST /Environment/ValidatePath` */
   readonly broken = new Set<string>();
+  /** ready：平常的；fresh：全新的，它自己的设置向导还没走过；loading：进程刚起来，问什么都说在加载 */
+  state: "ready" | "fresh" | "loading" = "ready";
+  /** 服务器配置；ServerName 空着时公开信息里给的是容器 id */
+  config: { ServerName?: string; EnableUPnP: boolean; [key: string]: unknown } = { ServerName: "假 Emby", EnableUPnP: true };
   private seq = 0;
   private server: http.Server | null = null;
   base = "";
@@ -95,7 +99,29 @@ export class FakeEmby {
       res.end(data === undefined ? undefined : typeof data === "string" ? data : JSON.stringify(data));
     };
 
-    if (route === "GET /System/Info/Public") return send(200, { Id: this.serverId, ServerName: "假 Emby", Version: "4.9.3.0" });
+    if (this.state === "loading") return send(503, "Emby Server is loading. Please try again shortly.");
+    if (route === "GET /System/Info/Public") return send(200, { Id: this.serverId, ServerName: this.config.ServerName ?? "3f862eae5bfb", Version: "4.9.3.0" });
+    // 向导的接口只在没走完时不用登录，走完就和别的一样了
+    if (this.state === "fresh" && url.pathname.startsWith("/Startup/")) {
+      if (this.broken.has(route)) return send(500, "Internal Server Error");
+      switch (route) {
+        case "GET /Startup/Configuration":
+          return send(200, { UICulture: "en-us" });
+        case "POST /Startup/Configuration":
+          this.config = { ...this.config, UICulture: body.UICulture };
+          return send(204);
+        case "POST /Startup/User":
+          this.users.clear();
+          this.users.set(String(body.Name), { password: String(body.Password ?? ""), admin: true });
+          return send(200, {});
+        case "POST /Startup/RemoteAccess":
+          this.config = { ...this.config, EnableRemoteAccess: body.EnableRemoteAccess, EnableUPnP: body.EnableAutomaticPortMapping === true };
+          return send(204);
+        case "POST /Startup/Complete":
+          this.state = "ready";
+          return send(204);
+      }
+    }
     if (route === "POST /Users/AuthenticateByName") {
       const user = this.users.get(String(body.Username));
       if (!user || user.password !== body.Pw) return send(401, "无效用户名或密码。请重试。");
@@ -110,6 +136,11 @@ export class FakeEmby {
     switch (route) {
       case "GET /System/Info":
         return send(200, { Id: this.serverId, Version: "4.9.3.0" });
+      case "GET /System/Configuration":
+        return send(200, this.config);
+      case "POST /System/Configuration":
+        this.config = body as typeof this.config;
+        return send(204);
       case "GET /Auth/Keys":
         return send(200, { Items: [...this.keys].map(([AccessToken, AppName]) => ({ AccessToken, AppName, IsActive: true })), TotalRecordCount: this.keys.size });
       case "POST /Auth/Keys":

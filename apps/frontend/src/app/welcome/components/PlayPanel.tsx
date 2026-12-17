@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { SetupEmby, SetupOverview, SetupPlayState } from "@openstrm/shared";
 import { ReadmeLink } from "@/components/readme-link";
-import { itemPage, loopbackHost, playerAddress, playerName, unshelvedTasks, wrongDevices } from "@/lib/setup";
+import { embyPortGuessed, itemPage, loopbackHost, playerAddress, playerName, unshelvedTasks, wrongDevices } from "@/lib/setup";
 import { CopyLine, Note, Say, Watching, Working } from "./bits";
 
 /** 等了这么久还没动静，就把最可能的几个原因摆出来 */
@@ -12,8 +12,9 @@ const HINT_AFTER_MS = 60_000;
 /** 播放器：给地址，等第一次播放；连错端口的点名说是哪台 */
 export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOverview; emby: SetupEmby | null; play: SetupPlayState | null; checkup: boolean }) {
   const redirecting = overview.tasks.some((t) => t.enable302);
+  const port = overview.playerPort;
   const [address, setAddress] = useState<string | null | undefined>(undefined);
-  useEffect(() => setAddress(playerAddress(window.location, redirecting, overview.emby.url)), [redirecting, overview.emby.url]);
+  useEffect(() => setAddress(playerAddress(window.location, overview)), [overview]);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), HINT_AFTER_MS);
@@ -27,7 +28,7 @@ export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOv
   if (redirecting && !proxy) {
     return (
       <Say tone="bad" title="播放代理没有回应">
-        <Note>它和管理界面在同一个容器里，单独开在 8091。重启一下 OpenStrm 的容器；还不行就看日志里有没有「Emby 代理已启动」。</Note>
+        <Note>它和管理界面在同一个容器里，单独开在 {port}。重启一下 OpenStrm 的容器；还不行就看日志里有没有「Emby 代理已启动」。</Note>
       </Say>
     );
   }
@@ -54,7 +55,7 @@ export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOv
           <CopyLine big text={address} label="复制播放器要填的地址" />
         ) : (
           <Note>
-            {redirecting ? "OpenStrm 的 8091 端口。你是从 https 的域名打开这里的，从外网看要填反代到 8091 的那个地址。" : "Emby 自己的地址。"}
+            {redirecting ? `OpenStrm 的 ${port} 端口。你是从 https 的域名打开这里的，从外网看要填反代到 ${port} 的那个地址。` : "Emby 自己的地址。"}
           </Note>
         )}
         {localOnly && (
@@ -62,13 +63,13 @@ export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOv
             这个地址只有这台电脑上的播放器能用。手机、电视上填的时候，把 <code className="font-mono">{localOnly}</code> 换成这台电脑的局域网 IP。
           </p>
         )}
-        {address && redirecting && <Note>容器的 8091 映射成别的端口的，按映射后的填。</Note>}
-        {address && !redirecting && new URL(address).hostname !== new URL(overview.emby.url).hostname && <Note>Emby 容器的端口映射成别的了的，按映射后的填。</Note>}
+        {address && redirecting && port === 8091 && <Note>容器的 8091 映射成别的端口的，按映射后的填。</Note>}
+        {address && !redirecting && embyPortGuessed(overview) && <Note>Emby 容器的端口映射成别的了的，按映射后的填。</Note>}
       </div>
       {wrong && (
         <Say tone="warn" title={`${playerName(wrong)} 连的是 Emby 自己的端口`}>
           <p className="text-sm">
-            把它服务器地址里的端口改成 <code className="font-mono">8091</code>，再放一次。
+            把它服务器地址里的端口改成 <code className="font-mono">{port}</code>，再放一次。
             {direct ? "直接连 Emby 的话放不了，它会说「没有兼容的流」。" : "直接连 Emby 也能放，只是流量要经过这台机器。"}
           </p>
         </Say>
@@ -88,8 +89,8 @@ export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOv
         <div className="space-y-1.5 text-sm">
           <p>还没等到？多半是这几样之一：</p>
           <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-            <li>播放器连的是 Emby 的 8096，不是 8091</li>
-            <li>防火墙没放行这台机器的 8091</li>
+            <li>播放器连的是 Emby 自己的端口，不是 {port}</li>
+            <li>防火墙没放行这台机器的 {port}</li>
             <li>
               片子点开就报错：看看<ReadmeLink section="emby302">302 直链的几种情况</ReadmeLink>
             </li>

@@ -21,7 +21,27 @@
 
 ### 使用 Docker (推荐)
 
-只是部署的话不用克隆仓库，一个 `docker-compose.yml` 就够了。找个空目录放它，`data`、`config` 两个目录启动时会自动建在旁边：
+只是部署的话不用克隆仓库，一个 `docker-compose.yml` 就够了。按有没有 Emby 选一份。
+
+**还没有 Emby：连 Emby 一起装**
+
+```bash
+mkdir openstrm && cd openstrm
+curl -fsSLO https://raw.githubusercontent.com/indown/OpenStrm/main/deploy/docker-compose.yml
+docker compose up -d
+```
+
+打开 `http://<机器 IP>:3000` 跟着页面走。Emby 不用先去它自己的网页里设置：走到 Emby 那一步，填一个用户名和密码，管理员就建好了，strm 目录也已经挂给它。
+
+要改端口、时区，用自己的用户身份跑（NAS 上常要），或者连资源搜索（PanSou）一起装的，在同一个目录建一个 `.env` 写上就行，不用动 compose 文件。能写哪几项，compose 文件开头都列着，比如：
+
+```bash
+PUID=1000
+PGID=1000
+COMPOSE_PROFILES=search
+```
+
+**已经有 Emby：只装 OpenStrm**
 
 ```bash
 mkdir openstrm && cd openstrm
@@ -29,11 +49,11 @@ curl -fsSLO https://raw.githubusercontent.com/indown/OpenStrm/main/docker-compos
 docker compose up -d
 ```
 
-机器上连不上 `raw.githubusercontent.com` 的话，用浏览器打开仓库里的 [docker-compose.yml](docker-compose.yml)，内容存成同名文件放进这个目录也一样。
+时区默认 `Asia/Shanghai`；`PUID` / `PGID`、`LOG_LEVEL` 等可选项在文件里以注释写好了，要用就去掉 `#` 再 `docker compose up -d` 一次，各项说明见下方「环境变量」。
 
-镜像是 `indown/openstrm:latest`，支持 linux/amd64 和 linux/arm64。时区默认 `Asia/Shanghai`；`PUID` / `PGID`、`LOG_LEVEL` 等可选项在文件里以注释写好了，要用就去掉 `#` 再 `docker compose up -d` 一次，各项说明见下方「环境变量」。
+机器上连不上 `raw.githubusercontent.com` 的话，用浏览器打开仓库里的那一份（[连 Emby 一起装](deploy/docker-compose.yml)、[只装 OpenStrm](docker-compose.yml)），内容存成 `docker-compose.yml` 放进这个目录也一样。两份用的目录名相同，以后想换另一份，直接替换这个文件就行。
 
-启动后打开 `http://<机器 IP>:3000`，接着看下方「第一次用」。
+镜像是 `indown/openstrm:latest`，支持 linux/amd64 和 linux/arm64。启动后打开 `http://<机器 IP>:3000`，接着看下方「第一次用」。
 
 不用 compose 的话：
 
@@ -69,7 +89,7 @@ docker run -d \
 
 打开 `http://<机器 IP>:3000`，跟着页面走：先设一个管理密码，再把网盘、片库目录、Emby、播放器四处挨个接通，直到第一部片放出来。
 
-- 115 直接扫码，登录成功自己往下走；Emby 的地址会自己找，用管理员账号登录一次就换好密钥，账号密码不保存。
+- 115 直接扫码，登录成功自己往下走；Emby 的地址会自己找，用管理员账号登录一次就换好密钥，账号密码不保存；刚装好、还没设过的 Emby，直接在这里给它建管理员。
 - 网盘挂没挂载都行：115 默认让播放器直接从网盘取，不用挂载；已经用 rclone、CloudDrive2、OpenList 挂好的，选「我已经把网盘挂载给 Emby 了」，填错了目录它会去 Emby 那边帮你找。
 - 要给 Emby 加挂载的时候，页面上会给出那一行，改好 compose 重启 Emby，不用回来点。
 - 做到一半可以关掉，再打开接着做。点「先不接，进管理界面」跳过的，任务页上有「接着接」；任务已经建了的，用下面的「播放体检」看还差哪一处。
@@ -292,7 +312,7 @@ CONFIG_DIR=/tmp/openstrm-test/config DATA_DIR=/tmp/openstrm-test/data pnpm test:
 
 接上自己部署的 [PanSou](https://github.com/fish2018/pansou)（网盘资源搜索服务，设置页「资源搜索」一节有现成的 docker compose 片段；怎么配频道和插件见它的项目主页），就能按片名搜网盘分享和磁力：侧栏「资源搜索」页、顶栏输入框、⌘K、Telegram（`/s 片名`）和智能体都能搜。搜到的 115 / 夸克分享一键转存，磁力交给 115 云下载。
 
-在设置页「资源搜索」一节填 PanSou 的地址（它开了登录的再填用户名和密码），点「检查连接」看看通没通；链接有效性检测、屏蔽词也在这一节。后端设了 `HTTP_PROXY` / `HTTPS_PROXY` 的话，把 PanSou 的主机名写进 `NO_PROXY`，不然请求会绕到代理上去。
+和 OpenStrm 一起装的（`.env` 里写 `COMPOSE_PROFILES=search`）或者装在同一台机器上的，打开「资源搜索」页点「接上它」就行。找不到的，在设置页「资源搜索」一节填 PanSou 的地址（它开了登录的再填用户名和密码），点「检查连接」看看通没通；链接有效性检测、屏蔽词也在这一节。后端设了 `HTTP_PROXY` / `HTTPS_PROXY` 的话，把 PanSou 的主机名写进 `NO_PROXY`，不然请求会绕到代理上去。
 
 **订阅**（要配 TMDB 和资源搜索）：知道某部剧、某部电影过一阵才上流媒体的，搜它的时候在顶上那排 TMDB 候选里选中它，点「订阅：上线后自动入库」，填上线时间（确切日期、一段时间，或者「已经上线 / 不知道」；TMDB 有日期的会预填）和存到哪个任务。
 
@@ -487,6 +507,7 @@ docker exec openstrm reset-password
 | `TRUST_PROXY` | 关 | 放在反代 / Cloudflare Tunnel 后面时设。`true`：反代和 OpenStrm 在同一台机器或同一个局域网 / docker 网络里（信任本机和内网来的代理，`X-Forwarded-For` 从右往左取第一个不是它们的地址）；数字：信任最近几跳（比如 CDN → nginx → OpenStrm 填 `2`，前提是源站只能经过 CDN 访问）；也可以直接写代理的地址 / 网段，逗号分隔。前提：反代往 `X-Forwarded-For` 里追加客户端地址，OpenStrm 的端口不能绕过反代从公网直接连上，不然来源能伪造。登录限流、公网上的限流和日志里的客户端 IP 都按它来；设置页「连接自检」的「来源地址」一项会查设得对不对。Emby 代理（8091）也按它取来源：播放路由规则里的「来源」条件、回源给 Emby 的 X-Real-IP 都用这个地址 |
 | `FRAME_ANCESTORS` | 只许同源 | 管理界面防点击劫持：默认只许同源页面把它嵌进去（v2.12 起的新行为：之前用 iframe 把 OpenStrm 嵌在导航页、仪表盘里的，升级后要设这个）。写允许嵌入它的地址（空格或逗号分隔，比如 `https://home.example.com`），写 `*` 不限制，只写 `'none'` 谁都不许嵌；写错的项启动日志里有警告、会被跳过 |
 | `BACKEND_PORT` / `PROXY_PORT` | `3000` / `8091` | 两个进程的监听端口。改了 `PROXY_PORT` 要同步改 compose 的 `ports` 映射；HEALTHCHECK 跟着 `BACKEND_PORT` 走 |
+| `PLAYER_PORT` | 同 `PROXY_PORT` | 容器的 8091 在宿主机上映射成了别的端口时，把映射后的端口写在这里：页面上给播放器的地址、代理告诉播放器的端口都按它写。映射本身还是在 `ports` 里改；连 Emby 一起装的那份 compose 已经带上了 |
 | `BACKEND_HOST` | `0.0.0.0` | 只想给本机反代用时可设为 `127.0.0.1`（容器里一般不用改） |
 | `TELEGRAM_API_BASE` | `https://api.telegram.org` | 连不上 Telegram 官方接口时指到自己的反代，如 `https://tg.example.com` |
 | `HTTPS_PROXY` / `NO_PROXY` | 不设 | 后端访问外网 https 地址（GitHub、TMDB、Telegram……）走的代理。注意 115 / 夸克的接口和下载也会一起走它，一般不用设；要设的话把不想绕出去的域名写进 `NO_PROXY`，接了 PanSou 的话它的主机名也写进去 |

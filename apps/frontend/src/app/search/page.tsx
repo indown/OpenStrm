@@ -45,6 +45,7 @@ import {
   rememberRecent,
 } from "@/lib/resource";
 import { cn } from "@/lib/utils";
+import { NotConnected } from "./components/NotConnected";
 import { ResultRow } from "./components/ResultRow";
 import { TagFilterBar } from "./components/TagFilterBar";
 import { TmdbStrip, type TmdbPick } from "./components/TmdbStrip";
@@ -430,51 +431,21 @@ function SearchView() {
         )}
       </div>
 
-      {notConfigured && !(q && !qProblem) && (
-        <EmptyState
-          icon={Telescope}
-          title="还没配置资源搜索"
-          description="上面的框现在能搜收藏夹（自己收藏的分享）、粘分享链接和磁力。接上自己部署的 PanSou，还能按片名在网上搜网盘分享和磁力：115 / 夸克的分享直接转存，磁力交给 115 云下载。"
-          action={
-            <Button asChild>
-              <Link href="/settings#pansou">
-                <SettingsIcon />
-                去设置
-              </Link>
-            </Button>
-          }
-        />
-      )}
-
       {config.tmdb && q && !qProblem && <TmdbStrip keyword={q} selected={tmdbParam} year={year} onSelect={pickTmdb} />}
 
       {/* 收藏夹（本地，瞬间）排在网上的结果前面：自己收藏的优先 */}
       {q && !qProblem && <LibraryHits query={q} variant="embedded" pageSize={5} onSummary={setLibSummary} />}
 
-      {notConfigured && q && !qProblem && (
-        // 失效分享里有的，影库那块自己会说，这里只留一行去设置
-        libSummary && !libSummary.loading && libSummary.total === 0 && libSummary.expired === 0 && !libSummary.error ? (
-          <EmptyState
-            icon={SearchX}
-            title={`收藏夹里没有「${q}」`}
-            description="换个写法（英文名、简称）再搜。要在网上搜，先到设置页「资源搜索」接上自己部署的 PanSou。"
-            action={
-              <Button variant="outline" asChild>
-                <Link href="/settings#pansou">
-                  <SettingsIcon />
-                  去设置
-                </Link>
-              </Button>
-            }
-          />
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            网上搜要先到设置页「资源搜索」接上 PanSou，这次只搜了收藏夹。
-            <Link href="/settings#pansou" className="ml-1 underline underline-offset-2 hover:text-foreground">
-              去设置
-            </Link>
-          </p>
-        )
+      {notConfigured && (
+        <NotConnected
+          q={qProblem ? "" : q}
+          library={libSummary}
+          onConnected={() => {
+            // 本来就当成配过了的（设置没读出来、在别的标签页里清空了），上面那个 effect 不会再跑，自己搜一次
+            if (config.configured) search(q, { titleEn });
+            else setConfig({ ...config, configured: true });
+          }}
+        />
       )}
 
       {!notConfigured && qProblem === "long" && (

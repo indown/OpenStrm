@@ -1,19 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import type { EmbyFound, SetupEmby, SetupOverview, SetupTask } from "@openstrm/shared";
+import type { EmbyDetectResult, EmbyFound, SetupEmby, SetupOverview, SetupTask } from "@openstrm/shared";
 import { TreeSelectDialog } from "@/components/TreeSelectDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SecretInput } from "@/components/ui/secret-input";
+import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
-import { apiErrorMessage } from "@/lib/axios";
+import { apiErrorBody, apiErrorMessage } from "@/lib/axios";
 import { accountLabel } from "@/lib/drive";
-import { unansweredTasks, unreadableTasks, unseenTasks, unshelvedTasks } from "@/lib/setup";
-import { Check, CopyLine, Fix, Note, Problem, Say, Segments, TextButton, Watching, Working } from "./bits";
+import { embyAddress, unansweredTasks, unreadableTasks, unseenTasks, unshelvedTasks } from "@/lib/setup";
+import { Check, CopyLine, Fix, NewPassword, Note, Problem, Say, Segments, TextButton, Watching, Working } from "./bits";
 
 interface EmbyPanelProps {
   overview: SetupOverview;
@@ -43,6 +44,7 @@ export function EmbyPanel(props: EmbyPanelProps) {
         saved={overview.emby.url}
         expired={Boolean(emby && !emby.check.key.ok)}
         hostDir={overview.hostDir}
+        embyPort={overview.embyPort}
         onConnected={async (next) => {
           setAgain(false);
           await onConnected(next);
@@ -63,44 +65,84 @@ export function EmbyPanel(props: EmbyPanelProps) {
   return <Verdict {...props} emby={emby} onReconnect={() => setAgain(true)} />;
 }
 
-/** 后端只收主机名和 IPv4：IPv6 打开的就不带，照样试别的几个地址 */
-const PLAIN_HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i;
+/** login：已经有账号的；create：刚装好、一个账号都没有的，给它建管理员；key：自己建好了密钥 */
+type Way = "login" | "create" | "key";
 
-function Connect({ saved, expired, hostDir, onConnected, onLeave }: { saved: string; expired: boolean; hostDir: string; onConnected: (overview: SetupOverview) => Promise<void>; onLeave: () => void }) {
-  /** null：正在找 */
-  const [found, setFound] = useState<EmbyFound[] | null>(saved ? [] : null);
+interface ConnectProps {
+  /** 存着的地址；没连过是空串 */
+  saved: string;
+  /** 存着的密钥 Emby 不认了 */
+  expired: boolean;
+  hostDir: string;
+  embyPort: number | null;
+  onConnected: (overview: SetupOverview) => Promise<void>;
+  onLeave: () => void;
+}
+
+function Connect({ saved, expired, hostDir, embyPort, onConnected, onLeave }: ConnectProps) {
+  /** null：头一次还没找完 */
+  const [look, setLook] = useState<EmbyDetectResult | null>(null);
   const [url, setUrl] = useState(saved);
   const [manual, setManual] = useState(saved !== "");
-  const [byKey, setByKey] = useState(false);
-  const [login, setLogin] = useState({ username: "", password: "" });
+  const [way, setWay] = useState<Way>("login");
+  const [account, setAccount] = useState({ username: "", password: "" });
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [other, setOther] = useState(false);
 
+  /**
+   * 人动过手了：填了字、挑了哪台、换了表单。这以后再找到什么都只列出来，不改他选的和填的——
+   * 悄悄换一台的话，填好的账号密码就交给别的服务器了。ref 给还在路上的那次查找看，它回来时要看最新的
+   */
+  const [decided, setDecided] = useState(saved !== "");
+  const decidedNow = useRef(decided);
+  decidedNow.current = decided;
+  const found = look?.found ?? [];
+  const starting = look?.starting === true;
+  const hit = manual ? undefined : found.find((f) => f.url === url);
+  /** 刚装好的那台，人说自己去它的网页里设 */
+  const elsewhere = way === "login" && hit?.fresh === true;
+
+  const pick = (server: EmbyFound) => {
+    setUrl(server.url);
+    setWay((w) => (server.fresh ? "create" : w === "key" ? "key" : "login"));
+    // 播放器里登录要填它，给一个现成的，不想要再改
+    if (server.fresh) setAccount((a) => ({ ...a, username: a.username || "admin" }));
+  };
   const search = useCallback(async () => {
-    setFound(null);
-    setManual(false);
-    try {
-      const { hostname } = window.location;
-      const list = (await api.emby.detect(PLAIN_HOST.test(hostname) ? hostname : undefined)).found;
-      setFound(list);
-      setUrl(list[0]?.url ?? "");
-    } catch {
-      setFound([]);
-    }
+    const next = await api.emby.detect().catch((): EmbyDetectResult => ({ found: [], starting: false }));
+    // 上一轮找到、这一轮没答上来的留着：多半只是慢，别让选着的那台从眼前没了
+    setLook((prev) => ({ ...next, found: [...next.found, ...(prev?.found ?? []).filter((p) => !next.found.some((n) => n.url === p.url))] }));
+    if (next.found[0] && !decidedNow.current) pick(next.found[0]);
   }, []);
-  useEffect(() => {
-    if (!saved) void search();
-  }, [saved, search]);
+  useEffect(() => void search(), [search]);
+  // 一直接着找：正在启动的、人刚去装的、去它的网页里设好了的，回来这里都看得见。都找到了就放慢
+  usePolling(search, found.length > 0 && !starting ? 10_000 : 3000, { enabled: look !== null && !busy });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setProblem("");
+    const server = url.trim();
     try {
-      await onConnected(await api.setup.connectEmby(byKey ? { url: url.trim(), apiKey: apiKey.trim() } : { url: url.trim(), username: login.username.trim(), password: login.password }));
+      await onConnected(
+        await api.setup.connectEmby(
+          way === "key" ? { url: server, apiKey: apiKey.trim() } : { url: server, username: account.username.trim(), password: account.password, fresh: way === "create" },
+        ),
+      );
     } catch (err) {
+      const { code } = apiErrorBody(err);
+      // 换一张表单，填好的留着
+      if (code === "EMBY_FRESH") {
+        setWay("create");
+        // 标题里会说，不用再报一遍；说了自己去设、还没设完的，要告诉他为什么又回到这张
+        if (!elsewhere) return;
+      }
+      if (code === "EMBY_SET_UP") {
+        setWay("login");
+        setLook((prev) => prev && { ...prev, found: prev.found.map((f) => (f.url === server ? { ...f, fresh: false } : f)) });
+      }
       setProblem(apiErrorMessage(err, "没连上，再试一次"));
     } finally {
       setBusy(false);
@@ -108,43 +150,131 @@ function Connect({ saved, expired, hostDir, onConnected, onLeave }: { saved: str
   };
 
   if (other) return <NotEmby hostDir={hostDir} onBack={() => setOther(false)} onLeave={onLeave} />;
-  if (found === null) return <Working>在找 Emby…</Working>;
+  if (look === null && !saved) return <Working>在找 Emby…</Working>;
+  if (starting && found.length === 0 && !decided) {
+    return (
+      <>
+        <Say title="Emby 正在启动">
+          <Note>头一次要一两分钟。</Note>
+        </Say>
+        <Watching>
+          起来了这里会自己往下走。不是在等它的，
+          <TextButton
+            onClick={() => {
+              setDecided(true);
+              setManual(true);
+            }}
+          >
+            手动填地址
+          </TextButton>
+          。
+        </Watching>
+      </>
+    );
+  }
 
-  const hit = found.find((f) => f.url === url);
-  const ready = url.trim() !== "" && (byKey ? apiKey.trim() !== "" : login.username.trim() !== "");
+  const ready = url.trim() !== "" && (way === "key" ? apiKey.trim() !== "" : account.username.trim() !== "" && (way === "login" || account.password !== ""));
+  const web = URL.canParse(url.trim()) ? embyAddress(window.location, url.trim(), embyPort) : null;
+  const title = hit
+    ? way === "create"
+      ? "找到一台刚装好的 Emby，给它设一个管理员"
+      : elsewhere
+        ? "在 Emby 的网页里设好管理员，再用那个账号登录"
+        : `找到了：${hit.name || "Emby"}，版本 ${hit.version}`
+    : way === "create"
+      ? "这台 Emby 是刚装好的，给它设一个管理员"
+      : expired
+        ? "Emby 不认原来的密钥了，重新连一次"
+        : saved
+          ? "换一台 Emby，或者重新连一次"
+          : found.length === 0 && !starting
+            ? "没找到 Emby，把地址填上"
+            : "Emby 的地址";
+  /** 人自己换的表单 */
+  const choose = (next: Way) => {
+    setDecided(true);
+    setWay(next);
+  };
+  const others = found.filter((f) => f !== hit && f.url !== url.trim());
   return (
     <>
-      {hit && !manual ? (
-        <div className="space-y-2.5">
-          <Say title={`找到了：${hit.name || "Emby"}，版本 ${hit.version}`} />
-          {found.length > 1 && <Segments name="emby-found" label="用哪个 Emby" value={url} options={found.map((f) => ({ value: f.url, label: `${f.name || "Emby"}（${f.url}）` }))} onChange={setUrl} />}
-          <Note>
-            <code className="font-mono">{hit.url}</code>　<TextButton onClick={() => setManual(true)}>不是这个，手动填</TextButton>
-          </Note>
-        </div>
-      ) : (
-        <Say title={expired ? "Emby 不认原来的密钥了，重新连一次" : saved ? "换一台 Emby，或者重新连一次" : found.length === 0 ? "没找到 Emby，把地址填上" : "Emby 的地址"}>
-          {!saved && found.length === 0 && (
+      <div className="space-y-2.5">
+        <Say title={title}>{way === "create" && <Note>以后在播放器里登录 Emby，用的就是这个账号。</Note>}</Say>
+        {hit ? (
+          <>
+            {found.length > 1 && (
+              <Segments
+                name="emby-found"
+                label="用哪个 Emby"
+                value={url}
+                options={found.map((f) => ({ value: f.url, label: `${f.fresh ? "刚装好的 Emby" : f.name || "Emby"}（${f.url}）` }))}
+                onChange={(v) => {
+                  setDecided(true);
+                  pick(found.find((f) => f.url === v)!);
+                }}
+              />
+            )}
             <Note>
-              在别的机器上、或者改过端口的会找不到。还没装的先装好，再<TextButton onClick={() => void search()}>找一次</TextButton>。
+              {found.length === 1 && <code className="mr-3 font-mono">{hit.url}</code>}
+              <TextButton
+                onClick={() => {
+                  choose("login");
+                  setManual(true);
+                }}
+              >
+                {found.length === 1 ? "不是这个" : "都不是"}，手动填
+              </TextButton>
             </Note>
-          )}
-        </Say>
-      )}
-      <form className="space-y-4" onSubmit={(e) => void submit(e)}>
-        {(manual || !hit) && (
+          </>
+        ) : others.length > 0 ? (
+          <Note>
+            找到的是
+            {others.map((f) => (
+              <TextButton
+                key={f.url}
+                className="ml-1.5 font-mono"
+                onClick={() => {
+                  setManual(false);
+                  setProblem("");
+                  pick(f);
+                }}
+              >
+                {f.url}
+              </TextButton>
+            ))}
+            ，点一下就用它。
+          </Note>
+        ) : (
+          !saved && !starting && found.length === 0 && way === "login" && <Note>在别的机器上、或者改过端口的会找不到。还没装的先装好，起来了会列在这里。</Note>
+        )}
+        {starting && <Watching>{found.length > 0 ? "还有一台" : "有一台"} Emby 正在启动，起来了会列在这里。</Watching>}
+      </div>
+      <form className="space-y-4" onInput={() => setDecided(true)} onSubmit={(e) => void submit(e)}>
+        {!hit && (
           <div className="space-y-2">
             <Label htmlFor="emby-url">地址</Label>
-            <Input id="emby-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:8096" inputMode="url" spellCheck={false} className="font-mono" />
+            <Input
+              id="emby-url"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                // 换了地址，刚装好的那台说的就不是它了
+                if (way === "create") setWay("login");
+              }}
+              placeholder="http://192.168.1.10:8096"
+              inputMode="url"
+              spellCheck={false}
+              className="font-mono"
+            />
           </div>
         )}
-        {byKey ? (
+        {way === "key" ? (
           <div className="space-y-2">
             <Label htmlFor="emby-key">API 密钥</Label>
             <SecretInput id="emby-key" value={apiKey} onChange={setApiKey} placeholder="在 Emby 的「API 密钥」页里新建" />
-            {URL.canParse(url.trim()) && (
+            {web && (
               <Note>
-                <a href={`${url.trim().replace(/\/+$/, "")}/web/index.html#!/apikeys`} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+                <a href={`${web}/web/index.html#!/apikeys`} target="_blank" rel="noreferrer" className="text-brand hover:underline">
                   打开 Emby 的 API 密钥页
                 </a>
               </Note>
@@ -154,29 +284,51 @@ function Connect({ saved, expired, hostDir, onConnected, onLeave }: { saved: str
           <>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="emby-user">Emby 管理员</Label>
-                <Input id="emby-user" value={login.username} onChange={(e) => setLogin({ ...login, username: e.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                <Label htmlFor="emby-user">{way === "create" ? "用户名" : "Emby 管理员"}</Label>
+                <Input id="emby-user" value={account.username} onChange={(e) => setAccount({ ...account, username: e.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="emby-password">密码</Label>
-                <SecretInput id="emby-password" value={login.password} onChange={(password) => setLogin({ ...login, password })} />
+                {way === "create" ? (
+                  <NewPassword id="emby-password" autoComplete="off" value={account.password} onChange={(password) => setAccount({ ...account, password })} />
+                ) : (
+                  <SecretInput id="emby-password" value={account.password} onChange={(password) => setAccount({ ...account, password })} />
+                )}
               </div>
             </div>
-            <Note>只登录这一次。OpenStrm 会在 Emby 里建一个自己的密钥，账号和密码不保存。</Note>
+            <Note>{way === "create" ? "账号建在 Emby 里，OpenStrm 不保存密码。" : "只登录这一次。OpenStrm 会在 Emby 里建一个自己的密钥，账号和密码不保存。"}</Note>
           </>
         )}
         {problem && <Problem>{problem}</Problem>}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <Button disabled={!ready || busy}>
             {busy && <Loader2 className="animate-spin" />}
-            连上 Emby
+            {way === "create" ? "建好并连上" : "连上 Emby"}
           </Button>
-          <TextButton className="text-sm" onClick={() => setByKey((v) => !v)}>
-            {byKey ? "用账号登录" : "我有 API 密钥"}
-          </TextButton>
-          <TextButton className="text-sm text-muted-foreground" onClick={() => setOther(true)}>
-            我用的不是 Emby
-          </TextButton>
+          {way === "create" ? (
+            <TextButton
+              className="text-sm"
+              onClick={() => {
+                if (web) window.open(web, "_blank", "noopener");
+                choose("login");
+              }}
+            >
+              我自己去 Emby 里设
+            </TextButton>
+          ) : elsewhere ? (
+            <TextButton className="text-sm" onClick={() => choose("create")}>
+              还是在这里设
+            </TextButton>
+          ) : (
+            <>
+              <TextButton className="text-sm" onClick={() => choose(way === "key" ? "login" : "key")}>
+                {way === "key" ? "用账号登录" : "我有 API 密钥"}
+              </TextButton>
+              <TextButton className="text-sm text-muted-foreground" onClick={() => setOther(true)}>
+                我用的不是 Emby
+              </TextButton>
+            </>
+          )}
         </div>
       </form>
     </>

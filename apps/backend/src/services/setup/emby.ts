@@ -14,7 +14,7 @@ import { DATA_DIR, resolveInDataDir } from "../../paths.js";
 import { providerFor } from "../drive/registry.js";
 import { driveErrorToHttp } from "../drive/errors.js";
 import { embyBaseOf } from "../emby/api.js";
-import { checkEmby } from "../emby/check.js";
+import { checkEmby, isFreshEmby } from "../emby/check.js";
 import { emby, embyCall, ok, saidBy } from "./emby-http.js";
 import { embyCanRead, embyContains, embyJoin, embyMountPoints, findDriveMounts, locateInEmby } from "./emby-fs.js";
 import { directPrefix } from "./library.js";
@@ -26,11 +26,14 @@ const KEY_NAME = "OpenStrm";
 export const SETUP_DEVICE_ID = "openstrm-setup";
 const CLIENT = `MediaBrowser Client="${KEY_NAME}", Device="${KEY_NAME}", DeviceId="${SETUP_DEVICE_ID}", Version="1"`;
 
+/** 用户名或密码不对 */
+const REFUSED = "EMBY_REFUSED";
+
 /** 拿管理员账号登录一次，换一个 OpenStrm 自己的密钥，再退出来。账号和密码用完就扔，不落库也不进日志 */
 async function keyByLogin(base: string, username: string, password: string): Promise<string> {
   const anonymous = { base, headers: { "X-Emby-Authorization": CLIENT } };
   const login = await embyCall(anonymous, "/Users/AuthenticateByName", { method: "POST", body: { Username: username, Pw: password } });
-  if (login.status === 401) throw new HttpError(400, "Emby 不认这个用户名或密码");
+  if (login.status === 401) throw new HttpError(400, "Emby 不认这个用户名或密码", { code: REFUSED });
   if (!ok(login)) throw new HttpError(400, `Emby 没让登录：${saidBy(login)}`);
   const session = login.body as { AccessToken?: string; User?: { Policy?: { IsAdministrator?: boolean } } };
   const signedIn = { base, headers: { "X-Emby-Authorization": CLIENT, "X-Emby-Token": session.AccessToken ?? "" } };
@@ -53,6 +56,55 @@ async function keyByLogin(base: string, username: string, password: string): Pro
   }
 }
 
+/**
+ * 全新的 Emby：替人走完它自己的设置向导，建好管理员。这几步都不用登录，走完就关上了。
+ * 自动端口映射要明着关掉：不碰那一页的话默认是开的（4.9.3、4.10.3 实测），它会去路由器上开端口，把 Emby 直接放到公网上
+ */
+async function walkWizard(base: string, username: string, password: string): Promise<void> {
+  const anonymous = { base, headers: { "X-Emby-Authorization": CLIENT } };
+  const steps: Array<[page: string, body?: object]> = [
+    // 这一页只认界面语言。刮削用什么语言是建媒体库时按库给的
+    ["Configuration", { UICulture: "zh-CN" }],
+    ["User", { Name: username, Password: password }],
+    ["RemoteAccess", { EnableRemoteAccess: true, EnableAutomaticPortMapping: false }],
+    ["Complete"],
+  ];
+  for (const [page, body] of steps) {
+    const r = await embyCall(anonymous, `/Startup/${page}`, { method: "POST", body });
+    if (!ok(r)) throw new HttpError(400, `Emby 没设成：${saidBy(r)}。也可以打开它的网页自己设，再回来登录`);
+  }
+}
+
+/** 没起过名字的 Emby，播放器里显示的是容器 id */
+async function nameServer(base: string, apiKey: string): Promise<void> {
+  const target = { base, headers: { "X-Emby-Token": apiKey } };
+  const r = await embyCall(target, "/System/Configuration");
+  if (!ok(r) || typeof r.body !== "object" || !r.body || (r.body as { ServerName?: string }).ServerName) return;
+  await embyCall(target, "/System/Configuration", { method: "POST", body: { ...r.body, ServerName: "Emby" } });
+}
+
+/** 登录换密钥；全新的先建好管理员。页面不知道它是全新的、或者以为它还是，都说清楚，让页面换一张表单 */
+async function keyByAccount(url: string, { username, password, fresh: expected }: { username: string; password: string; fresh?: boolean }): Promise<string> {
+  const fresh = await isFreshEmby(url);
+  if (fresh === null && expected) throw new HttpError(400, "Emby 没答上来，多半是刚起来还在忙。等一会儿再点一次");
+  if (fresh) {
+    if (!expected) throw new HttpError(409, "这台 Emby 是刚装好的，还没有账号。给它设一个管理员", { code: "EMBY_FRESH" });
+    if (!password) throw new HttpError(400, "给 Emby 的管理员设一个密码");
+    await walkWizard(url, username, password);
+  }
+  try {
+    const key = await keyByLogin(url, username, password);
+    // 起不成不碍事
+    if (fresh) await nameServer(url, key).catch(() => {});
+    return key;
+  } catch (err) {
+    if (expected && fresh === false && err instanceof HttpError && err.extra.code === REFUSED) {
+      throw new HttpError(409, "这台 Emby 已经有人设过管理员了，用那个账号登录", { code: "EMBY_SET_UP" });
+    }
+    throw err;
+  }
+}
+
 /** 连上 Emby 并存下地址和密钥。哪里不行直接抛，话是给人看的 */
 export async function connectEmby(input: SetupEmbyInput): Promise<void> {
   const url = embyBaseOf(input.url);
@@ -62,7 +114,7 @@ export async function connectEmby(input: SetupEmbyInput): Promise<void> {
   if ("apiKey" in input) apiKey = input.apiKey.trim();
   else {
     try {
-      apiKey = await keyByLogin(url, input.username, input.password);
+      apiKey = await keyByAccount(url, input);
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw upstreamError(`登录 Emby 时出错：${messageOf(err)}`);

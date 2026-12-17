@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SetupOverview } from "@openstrm/shared";
 import { listAccounts } from "../../db/repositories/accounts.js";
 import { readAppSettings } from "../../db/repositories/settings.js";
+import { mappedEmbyPort, mappedPlayerPort, proxyPort } from "../../lib/ports.js";
 import { DATA_DIR } from "../../paths.js";
 import { accountHealth } from "../drive/account-health.js";
 import { dataDirOnHost } from "./host-path.js";
@@ -22,5 +23,7 @@ export function setupOverview(): SetupOverview {
     tasks: listSetupTasks(),
     emby: { url: emby?.url ?? "", hasKey: Boolean(emby?.apiKey?.trim()) },
     hostDir: dataDirOnHost(path.resolve(DATA_DIR)).host,
+    playerPort: mappedPlayerPort() ?? proxyPort(),
+    embyPort: mappedEmbyPort(),
   };
 }
