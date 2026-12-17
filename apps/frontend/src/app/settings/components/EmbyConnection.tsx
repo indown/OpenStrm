@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, PlugZap, Search } from "lucide-react";
+import Link from "next/link";
+import { Loader2, PlugZap, Search, Stethoscope } from "lucide-react";
 import { toast } from "sonner";
 import type { EmbyFound } from "@openstrm/shared";
 import { Button } from "@/components/ui/button";
@@ -82,6 +83,12 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
         <Button type="button" variant="ghost" size="sm" onClick={() => void detect()} disabled={busy !== null} title="把几个常见的地址挨个试一遍，找到就填上">
           {busy === "detect" ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
           自动查找
+        </Button>
+        <Button asChild variant="ghost" size="sm" title="从网盘到播放器挨个看一遍，断在哪就从哪修">
+          <Link href="/welcome?check=1&from=/settings%23emby">
+            <Stethoscope className="size-4" />
+            播放体检
+          </Link>
         </Button>
       </div>
       {checked?.key === key && <CheckLines lines={checked.lines} />}

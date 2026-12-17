@@ -39,7 +39,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api, type DriveKind } from "@/lib/api";
-import { DRIVE_FULL_LABEL, effective302, isMountLayerKind, supportsMetaSync, taskAccountType } from "@/lib/drive";
+import { DRIVE_FULL_LABEL, effective302, isMountLayerKind, prefixHasAccount, supportsMetaSync, taskAccountType } from "@/lib/drive";
 import { EXTRA_FILES_MODE_HINT, extraFilesModeOf, missingMetaExts } from "@/lib/extra-files";
 import { TemplateEditor, previewFor } from "@/components/template-editor";
 import { DEFAULT_TEMPLATES, serverFromIdTag, type MediaKind } from "@/lib/organize-presets";
@@ -116,15 +116,12 @@ interface AddTaskDialogProps {
 }
 
 /**
- * 编辑时，如果启用了 302 且 strmPrefix 以账号结尾，需要去掉账号后缀（保存时会再拼回去）。
+ * 编辑时，开着 302、前缀后面拼过账号名的，去掉那一段（保存时会再拼回去）。拼没拼过和 withAccount 开关用同一个判断。
  * http(s) 前缀不拼账号名，也就不能剥：OpenList 存储正好叫账号名时会把最后一段吃掉。
  */
 function stripAccountSuffix(task: TaskEditable): string {
-  let prefix = task.strmPrefix || "";
-  if (task.enable302 && task.account && !isHttpPrefix(prefix) && prefix.endsWith("/" + task.account)) {
-    prefix = prefix.slice(0, -(task.account.length + 1));
-  }
-  return prefix;
+  const { account, enable302, strmPrefix: prefix = "" } = task;
+  return enable302 && account && !isHttpPrefix(prefix) && prefixHasAccount(task) ? prefix.slice(0, -(account.length + 1)) : prefix;
 }
 
 /** 当前应当显示的表单值：编辑时来自 task（去掉 302 拼上的账号后缀），新增时是空表单 */
@@ -473,9 +470,10 @@ function pathEncodingHint(prefixIsHttp: boolean, is302: boolean): { allowed: boo
  * 前缀那一栏的说明。115 开了 302 的不用 Emby 读得到：播放器从 8091 来，代理按前缀认出是哪个账号，直接给直链。
  * 以前一律写「Emby 要能读到」，没挂载网盘的人以为得先装 rclone / CloudDrive2
  */
-function prefixHint({ isCd2, is115, is302, isHttp }: { isCd2: boolean; is115: boolean; is302: boolean; isHttp: boolean }): string {
+function prefixHint({ isCd2, is115, is302, isHttp, withAccount }: { isCd2: boolean; is115: boolean; is302: boolean; isHttp: boolean; withAccount: boolean }): string {
   if (isCd2) return "写进 strm 文件的地址前缀：填 CloudDrive2 挂载到媒体服务器那台机器上的路径，后面接的是 CD2 里的路径，Emby 要能读到。";
   if (is302 && isHttp) return "写进 strm 文件的地址前缀。http(s) 地址后面不拼账号名。";
+  if (is302 && !withAccount) return "写进 strm 文件的地址前缀：网盘挂在 Emby 那台机器上的路径，Emby 要能读到。播放照样走 302 直链。";
   if (is302) {
     return "写进 strm 文件的地址前缀，后面会自动拼上 /账号名。Emby 那台机器没挂载网盘的，随便起一个就行，播放走 302 直链；挂载了的，要让示例里的路径在那台机器上真的存在。";
   }
@@ -492,7 +490,7 @@ function redirectHint(prefixIsHttp: boolean): string {
   if (prefixIsHttp) {
     return "播放时代理换到 115 直链就 302，换不到时回给 Emby 按 strm 里的地址播放。http(s) 前缀不拼账号名，OpenList 上挂的要是同一个 115 账号。";
   }
-  return "播放器连 OpenStrm 的 8091 端口时，直接 302 到 115 直链，不再中转流量。代理靠前缀里的 /账号名 认账号；挂载目录里没有这一层的，调一下前缀，或者关掉它。";
+  return "播放器连 OpenStrm 的 8091 端口时，直接 302 到 115 直链，不再中转流量。挂载了网盘、目录里没有 /账号名 这一层的，在前缀那一栏点「不拼账号名」。";
 }
 
 export function AddTaskDialog({
@@ -520,6 +518,8 @@ export function AddTaskDialog({
   /** 设置里的下载扩展名：选双向同步时说缺了哪几种元数据扩展名 */
   const [downloadExts, setDownloadExts] = React.useState<string[] | undefined>(undefined);
   const [copyBrowseOpen, setCopyBrowseOpen] = React.useState(false);
+  /** 开着 302 时前缀后面拼不拼 /账号名 */
+  const [withAccount, setWithAccount] = React.useState(() => prefixHasAccount(task));
   /** 定时下拉选了"自定义"：表达式为空或不等于预设时也保持输入框可编辑 */
   const [customCron, setCustomCron] = React.useState(false);
 
@@ -577,7 +577,7 @@ export function AddTaskDialog({
   const prefixIsHttp = isHttpPrefix(strmPrefix);
   const is302 = effective302(accountType, enable302, !task?.id);
   /** 只有本地挂载路径才拼 /账号名；http(s) 前缀靠任务反查账号 */
-  const appendAccount = is302 && !prefixIsHttp;
+  const appendAccount = is302 && !prefixIsHttp && withAccount;
   const encoding = pathEncodingHint(prefixIsHttp, is302);
   /** 挂载层账号（OpenList / CloudDrive2）的任务没有新文件的来路（转存 / 追更 / 云下载 / 监控都只落到网盘账号上），复制开关没意义 */
   const isMountLayerTask = isMountLayerKind(accountType);
@@ -613,6 +613,7 @@ export function AddTaskDialog({
   const handleOpenChange = (next: boolean) => {
     if (next) {
       form.reset(defaultsFor(task));
+      setWithAccount(prefixHasAccount(task));
       setCustomCron(false);
     }
     setOpen(next);
@@ -622,6 +623,7 @@ export function AddTaskDialog({
   React.useEffect(() => {
     if (isControlled && openProp) {
       form.reset(defaultsFor(task));
+      setWithAccount(prefixHasAccount(task));
       setCustomCron(false);
     }
   }, [isControlled, openProp, task, form]);
@@ -639,14 +641,14 @@ export function AddTaskDialog({
       // 115 + 302 且前缀是本地挂载路径时拼上账户名，代理按这个前缀识别挂载点；http(s) 前缀不拼，代理按任务反查账号
       const prefix = normalizePrefix(values.strmPrefix);
       const use302 = effective302(accountType, values.enable302, !task?.id);
-      const withAccount = use302 && !!values.account && !isHttpPrefix(prefix);
+      const appends = use302 && withAccount && !!values.account && !isHttpPrefix(prefix);
       const { libraryType, organizeMode, orgMovieTemplate, orgTvTemplate, orgIdTag, orgEpisodeTitle, copyEnabled, copyDstDir, copyAfterCopy, ...rest } = values;
       const movieTpl = orgMovieTemplate?.trim() ?? "";
       const tvTpl = orgTvTemplate?.trim() ?? "";
       const taskData = {
         ...rest,
         enable302: use302,
-        strmPrefix: withAccount ? `${prefix}/${values.account}` : prefix,
+        strmPrefix: appends ? `${prefix}/${values.account}` : prefix,
         accountType,
         organize: {
           ...(organizeMode ? { mode: organizeMode } : {}),
@@ -809,11 +811,19 @@ export function AddTaskDialog({
                     )}
                   </InputGroup>
                   <FormDescription className="text-xs">
-                    {prefixHint({ isCd2: isCd2Account, is115: is115Account, is302, isHttp: prefixIsHttp })}
+                    {prefixHint({ isCd2: isCd2Account, is115: is115Account, is302, isHttp: prefixIsHttp, withAccount })}
                     {preview && (
                       <>
                         {" "}
                         示例：<code className="break-all">{preview}</code>
+                      </>
+                    )}
+                    {is302 && !prefixIsHttp && account && (
+                      <>
+                        {" "}
+                        <button type="button" className="cursor-pointer text-brand hover:underline" onClick={() => setWithAccount((v) => !v)}>
+                          {withAccount ? "不拼账号名" : `拼上 /${account}`}
+                        </button>
                       </>
                     )}
                   </FormDescription>

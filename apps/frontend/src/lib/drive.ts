@@ -41,6 +41,17 @@ export function effective302(kind: string | undefined, value: boolean | undefine
   return kind === "115" && (value ?? isNew);
 }
 
+/**
+ * 开着 302 时，前缀后面拼不拼 /账号名。新建的默认拼：没挂载网盘的人前缀是随便起的，这样两个账号也撞不到一起。
+ * 已经有的按存着的样子来：前缀就是挂载目录、没有账号名这一层的（引导里选「已经挂载」就这么建），改别的栏时不能给它拼上，
+ * 拼上以后 strm 里的路径就不存在了。代理按任务认账号，没有这一层照样认得出。
+ * 前缀整个就是 /账号名 的，是挂载目录正好叫这个名字：拆掉就什么都不剩了，也当没有这一层
+ */
+export function prefixHasAccount(task: { account?: string; strmPrefix?: string; enable302?: boolean } | undefined): boolean {
+  if (!task?.enable302 || !task.account || !task.strmPrefix) return true;
+  return task.strmPrefix !== `/${task.account}` && task.strmPrefix.endsWith(`/${task.account}`);
+}
+
 const labelOf = (kind?: string): string => DRIVE_LABEL[(kind ?? "") as DriveKind] ?? "";
 
 /** 账号 + 网盘类型：`kuake（夸克）`；账号名字本身已经说明了是哪家就不重复（`115`） */

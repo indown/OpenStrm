@@ -16,6 +16,7 @@ import { readKv, writeKv } from "../../db/repositories/life.js";
 import { patchAppSettings, readAppSettings } from "../../db/repositories/settings.js";
 import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { providerForTask } from "../../services/drive/registry.js";
+import { patchSetupState } from "../../services/setup/state.js";
 import { normalizePath, splitPath } from "../../services/drive/types.js";
 import { assertLab } from "./guard.js";
 
@@ -148,6 +149,8 @@ export async function prepareLab(opts: PrepareOptions): Promise<PrepareResult> {
 
   const password = randomBytes(12).toString("hex");
   await writeAuthPassword(password);
+  // lab 里账号和任务都建好了，打开就该是管理界面。要看首次使用引导：lab.mjs api POST /api/setup/guide '{"guide":"open"}'
+  patchSetupState({ guide: "skipped" });
 
   const tasks = account ? labTasks(account, opts.dir) : [];
   replaceTasks(tasks);

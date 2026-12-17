@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { loginUrl } from './site-path';
 
 // 获取存储的token
 export function getToken(): string | null {
@@ -65,8 +66,7 @@ export function handleAuthFailure(status: number, data: unknown, url = ""): void
     // 跳登录页并记住当前位置，登录后回来；已经在登录页就不用再跳
     if (window.location.pathname !== '/login' && !redirectingToLogin) {
       redirectingToLogin = true;
-      const here = window.location.pathname + window.location.search;
-      window.location.href = here && here !== '/' ? `/login?next=${encodeURIComponent(here)}` : '/login';
+      window.location.href = loginUrl();
     }
   }
   // 默认密码没改之前，后端会挡下改密码以外的全部接口。

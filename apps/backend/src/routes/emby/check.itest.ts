@@ -87,8 +87,24 @@ const check = async (payload: Record<string, unknown>): Promise<EmbyCheckResult>
 
 test("地址和 Key 都对：说出服务器名和版本；地址末尾的斜杠不碍事", async () => {
   const r = await check({ url: `${emby.url}/`, apiKey: KEY });
-  assert.deepEqual(r, { address: { ok: true, message: "连上了：客厅，版本 4.9.3.0" }, key: { ok: true, message: "API Key 可用" } });
+  assert.deepEqual(r, {
+    address: { ok: true, message: "连上了：客厅，版本 4.9.3.0" },
+    key: { ok: true, message: "API Key 可用" },
+    server: { name: "客厅", version: "4.9.3.0" },
+  });
   assert.ok(!JSON.stringify(r).includes(KEY));
+});
+
+test("服务器名是 Docker 的容器 id：当没有名字，不念出来", async () => {
+  const unnamed = await startServer(json({ ServerName: "6d3c7dc1eac1", Version: "4.9.3.0", Id: "e2" }));
+  try {
+    const r = await check({ url: unnamed.url, apiKey: KEY });
+    assert.equal(r.address.message, "连上了：Emby，版本 4.9.3.0");
+    assert.deepEqual(r.server, { name: "", version: "4.9.3.0" });
+    assert.deepEqual(await detectEmby([unnamed.url]), [{ url: unnamed.url, name: "", version: "4.9.3.0" }]);
+  } finally {
+    await unnamed.close();
+  }
 });
 
 test("Key 填错、没填：地址那段照样是通的", async () => {

@@ -3,7 +3,7 @@
  *
  * - `app.*`     应用设置。readAppSettings / patchAppSettings 只认这个前缀，
  *               GET /api/settings 返回的就是这一组，前端能看到、能改。
- * - `auth.*`    登录凭据：用户名、口令哈希、mustChangePassword。
+ * - `auth.*`    登录凭据：用户名、口令哈希、mustChangePassword（老库还在用默认口令）、setupPending（新库还没设过口令）。
  * - `system.*`  不该随任何响应体外发的机密：JWT 密钥、OAuth 令牌派生用的密钥。
  * - `life.*`    生活事件监控的运行状态：游标、接口降级状态，按账号各存一份。
  * - `meta.*`    元数据双向同步的运行状态，按任务各存一份。
@@ -13,6 +13,7 @@
  * - `emby.*`    Emby 侧的运行状态，目前只有入库通知的游标。
  * - `update.*`  检查更新的运行状态：上次查到的版本、时间、失败原因。
  * - `library.*` 影库索引的运行状态：搜索文本按哪一版规则算的（规则变了启动时就地重算，不用重抄网盘）。
+ * - `setup.*`   首次使用引导：走没走完、第一次从 8091 播成是什么时候。
  * - `account.*` 账号状态：各功能撞上的登录失效 / 风控（services/drive/account-health.ts），重启后还在。
  * - 无前缀的标记键：任何前缀匹配都碰不到它，用来记「已初始化」这类一次性事实。
  */
@@ -50,4 +51,6 @@ export const KEY = {
   libraryIdentifyVersion: "library.identifyVersion",
   /** 各账号撞上的登录失效 / 风控，按 area 各一条（services/drive/account-health.ts） */
   accountHealth: "account.health",
+  /** 首次使用引导的状态（services/setup/state.ts）。新装的建库时就写 guide: open；没有这个键 = 老库，不给看引导 */
+  setupState: "setup.state",
 } as const;

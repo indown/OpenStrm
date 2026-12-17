@@ -1,30 +1,16 @@
 "use client";
 
 import * as React from "react";
-import axios from "axios";
 import { QrCode, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import type { Qrcode115App, Qrcode115Start } from "@openstrm/shared";
+import type { Qrcode115App } from "@openstrm/shared";
 
-import { api } from "@/lib/api";
-import { apiErrorMessage } from "@/lib/axios";
 import { cn } from "@/lib/utils";
-import { usePolling } from "@/hooks/use-polling";
+import { QRCODE_APPS, useQrcode115, type QrcodePhase } from "@/hooks/use-qrcode-115";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-/** 下拉里的端；顺序就是显示顺序，第一个是默认。网页和桌面端不给：网页 cookie 跑不了任务，桌面端 115 已停用 */
-const APPS: Array<{ value: Qrcode115App; label: string }> = [
-  { value: "alipaymini", label: "支付宝小程序" },
-  { value: "wechatmini", label: "微信小程序" },
-  { value: "tv", label: "电视端" },
-  { value: "android", label: "安卓 App" },
-  { value: "ios", label: "iOS App" },
-];
-
-type Phase = "idle" | "loading" | "waiting" | "scanned" | "expired" | "cancelled" | "error";
-
-const STATUS_TEXT: Record<Phase, string> = {
+const STATUS_TEXT: Record<QrcodePhase, string> = {
   idle: "",
   loading: "正在向 115 要二维码…",
   waiting: "打开 115 手机 App，扫这个二维码",
@@ -34,7 +20,7 @@ const STATUS_TEXT: Record<Phase, string> = {
   error: "没成功",
 };
 
-const OVERLAY_TEXT: Partial<Record<Phase, string>> = {
+const OVERLAY_TEXT: Partial<Record<QrcodePhase, string>> = {
   loading: "生成中…",
   scanned: "已扫码",
   expired: "已过期",
@@ -55,94 +41,20 @@ interface Qrcode115PanelProps {
  */
 export function Qrcode115Panel({ hasSaved, onCookie }: Qrcode115PanelProps) {
   const [open, setOpen] = React.useState(false);
-  const [app, setApp] = React.useState<Qrcode115App>("alipaymini");
-  const [session, setSession] = React.useState<Qrcode115Start | null>(null);
-  const [phase, setPhase] = React.useState<Phase>("idle");
-  const [error, setError] = React.useState("");
-  // 查状态那次请求会挂很久（后端等 115 的长轮询）：换码、收起、卸载时把它掐掉，
-  // 回来的结果还要对一下 uid，免得旧码的结局盖到新码头上，或者面板已经不在了还往表单里塞 cookie
-  const sessionRef = React.useRef<Qrcode115Start | null>(null);
-  const abortRef = React.useRef<AbortController | null>(null);
-  const mountedRef = React.useRef(true);
-
-  const dropSession = React.useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    sessionRef.current = null;
-    setSession(null);
-  }, []);
-
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  const start = React.useCallback(
-    async (which: Qrcode115App) => {
-      dropSession();
-      setPhase("loading");
-      setError("");
-      try {
-        const s = await api.accounts.qrcode115.start(which);
-        if (!mountedRef.current) return;
-        sessionRef.current = s;
-        abortRef.current = new AbortController();
-        setSession(s);
-        setPhase("waiting");
-      } catch (err) {
-        if (!mountedRef.current) return;
-        setPhase("error");
-        setError(apiErrorMessage(err, "拿不到二维码"));
-      }
-    },
-    [dropSession],
-  );
+  const { app, phase, error, image, start, stop } = useQrcode115((cookie, userName) => {
+    onCookie(cookie, userName);
+    toast.success(userName ? `已拿到「${userName}」的 cookie，保存后生效` : "已拿到 cookie，保存后生效");
+    setOpen(false);
+  });
 
   const openPanel = () => {
     setOpen(true);
     void start(app);
   };
   const closePanel = () => {
-    dropSession();
+    stop();
     setOpen(false);
-    setPhase("idle");
   };
-  const changeApp = (v: Qrcode115App) => {
-    setApp(v);
-    void start(v);
-  };
-
-  // 后端那一步可能要等 115 挂着的请求回来（最长 30 秒）；usePolling 上一轮没回不叠发，正好
-  usePolling(
-    async () => {
-      const current = sessionRef.current;
-      if (!current) return;
-      const { uid } = current;
-      const stale = () => !mountedRef.current || sessionRef.current?.uid !== uid;
-      try {
-        const r = await api.accounts.qrcode115.status(uid, abortRef.current?.signal);
-        if (stale()) return;
-        if (r.status === "confirmed") {
-          onCookie(r.cookie, r.userName);
-          toast.success(r.userName ? `已拿到「${r.userName}」的 cookie，保存后生效` : "已拿到 cookie，保存后生效");
-          closePanel();
-          return;
-        }
-        setPhase(r.status);
-        if (r.status === "expired" || r.status === "cancelled") dropSession();
-      } catch (err) {
-        if (stale() || axios.isCancel(err)) return;
-        setPhase("error");
-        setError(apiErrorMessage(err, "查不到扫码状态"));
-        dropSession();
-      }
-    },
-    1500,
-    { enabled: open && session !== null && (phase === "waiting" || phase === "scanned") },
-  );
 
   if (!open) {
     return (
@@ -164,12 +76,12 @@ export function Qrcode115Panel({ hasSaved, onCookie }: Qrcode115PanelProps) {
     <div className="space-y-3 rounded-lg border bg-muted/40 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm">登录端</span>
-        <Select value={app} onValueChange={(v) => v && changeApp(v as Qrcode115App)}>
+        <Select value={app} onValueChange={(v) => v && void start(v as Qrcode115App)}>
           <SelectTrigger size="sm" className="w-40" aria-label="登录端">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {APPS.map((a) => (
+            {QRCODE_APPS.map((a) => (
               <SelectItem key={a.value} value={a.value}>
                 {a.label}
               </SelectItem>
@@ -192,10 +104,10 @@ export function Qrcode115Panel({ hasSaved, onCookie }: Qrcode115PanelProps) {
       <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
         {/* 二维码要对比度，深色主题下也保持白底 */}
         <div className="relative size-48 shrink-0 overflow-hidden rounded-md bg-white p-2">
-          {session ? (
+          {image ? (
             // 图是后端内联的 data URL，next/image 不认
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={session.image} alt="115 登录二维码" className="size-full" />
+            <img src={image} alt="115 登录二维码" className="size-full" />
           ) : null}
           {overlay ? (
             <div className="absolute inset-0 flex items-center justify-center bg-background/90 text-sm text-foreground">

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "./client.js";
 import { settings } from "./schema.js";
@@ -21,15 +22,15 @@ export async function seedIfEmpty(): Promise<void> {
     return;
   }
 
-  // 默认口令一样要哈希入库：明文只在这一刻存在于内存里
-  const passwordHash = await hashPassword(DEFAULT_AUTH.password);
+  // 新装的没有默认口令：第一个打开页面的人在引导里设（POST /api/auth/setup）。设之前放一个谁都不知道的随机口令，登录一定不成
+  const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
 
   db.transaction((tx) => {
     const auth: Record<string, unknown> = {
       username: DEFAULT_AUTH.username,
       password: passwordHash,
-      // 新库当然还在用默认口令，authenticate 靠这个标记判断，不必现算
-      mustChangePassword: true,
+      mustChangePassword: false,
+      setupPending: true,
     };
     for (const [k, v] of Object.entries(auth)) {
       tx.insert(settings)
@@ -41,6 +42,10 @@ export async function seedIfEmpty(): Promise<void> {
         .values({ key: `app.${k}`, value: JSON.stringify(v) })
         .run();
     }
+    // 首次使用引导从这里开始。老库没有这个键，升级上来的不会看到引导
+    tx.insert(settings)
+      .values({ key: KEY.setupState, value: JSON.stringify({ guide: "open" }) })
+      .run();
     tx.insert(settings)
       .values({ key: SEEDED_MARKER_KEY, value: JSON.stringify(Date.now()) })
       .run();

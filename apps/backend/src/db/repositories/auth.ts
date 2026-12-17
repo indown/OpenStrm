@@ -94,12 +94,33 @@ export function passwordVersion(): string {
   return createHash("sha256").update(stored).digest("base64url").slice(0, 12);
 }
 
+/** 标记和口令必须一起落，否则几样会各自漂移 */
+function storePassword(hash: string, isDefault: boolean): void {
+  upsert(`${AUTH_PREFIX}password`, hash);
+  upsert(`${AUTH_PREFIX}mustChangePassword`, isDefault);
+  upsert(`${AUTH_PREFIX}setupPending`, false);
+}
+
 /** 传明文。哈希是这里做的，调用方没有机会忘记。 */
 export async function writeAuthPassword(plain: string): Promise<void> {
   const hash = await hashPassword(plain);
-  // 标记和口令必须一起落，否则两者会各自漂移
-  db.transaction(() => {
-    upsert(`${AUTH_PREFIX}password`, hash);
-    upsert(`${AUTH_PREFIX}mustChangePassword`, plain === DEFAULT_AUTH.password);
+  db.transaction(() => storePassword(hash, plain === DEFAULT_AUTH.password));
+}
+
+/** 新装的、还没人设过口令。老库没有这个标记，一律算设过 */
+export function isSetupPending(): boolean {
+  return readAuthConfig().setupPending === true;
+}
+
+/**
+ * 第一次设口令。只有还没设过时成功，返回有没有设上。
+ * 算哈希要几十毫秒，两个人同时提交时都能走到这一步：在事务里再看一眼标记，只让先到的那个落下去
+ */
+export async function setFirstPassword(plain: string): Promise<boolean> {
+  const hash = await hashPassword(plain);
+  return db.transaction(() => {
+    if (!isSetupPending()) return false;
+    storePassword(hash, false);
+    return true;
   });
 }

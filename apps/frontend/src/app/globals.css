@@ -375,6 +375,71 @@
     background: linear-gradient(to top, var(--card), transparent);
   }
 
+  /* ---------- 首次使用引导 / 播放体检（app/welcome）：一根线从网盘接到播放器 ---------- */
+
+  /* 两站之间的线段：没接通是虚的，接通了从上往下灌满品牌色。
+     --gutter 是线占的左边距，--node 是圆点的直径，都在页面上给，宽窄屏不一样 */
+  .welcome-seg {
+    position: absolute;
+    top: var(--node);
+    bottom: 0;
+    left: calc(var(--gutter) - var(--node) / 2 - 1rem - 1px);
+    width: 2px;
+    background: repeating-linear-gradient(to bottom, color-mix(in oklch, var(--muted-foreground) 45%, transparent) 0 4px, transparent 4px 9px);
+  }
+  @media (min-width: 40rem) {
+    .welcome-seg {
+      left: calc(var(--gutter) - var(--node) / 2 - 1.5rem - 1px);
+    }
+  }
+  .welcome-seg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--brand);
+    transform: scaleY(0);
+    transform-origin: top;
+    transition: transform 0.55s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .welcome-seg[data-lit="true"]::after {
+    transform: scaleY(1);
+  }
+
+  /* 展开一站：面板从 0 长到自己的高度 */
+  @keyframes welcome-open {
+    from {
+      grid-template-rows: 0fr;
+    }
+    to {
+      grid-template-rows: 1fr;
+    }
+  }
+  .welcome-open {
+    grid-template-rows: 1fr;
+    animation: welcome-open 0.32s ease;
+  }
+
+  /* 直链上往播放器走的光点：零长的虚线加圆头，画出来就是一串点 */
+  @keyframes welcome-flow {
+    to {
+      stroke-dashoffset: -18;
+    }
+  }
+  .welcome-flow {
+    stroke-dasharray: 0.1 18;
+    animation: welcome-flow 1s linear infinite;
+  }
+
+  /* 「这里一直在看」前面那个点 */
+  @keyframes welcome-beat {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  .welcome-beat {
+    animation: welcome-beat 1.6s ease-in-out infinite;
+  }
+
   /* 侧栏选中项左侧的品牌色竖条。挂在 data 属性上，手机抽屉里是同一套按钮，一起生效 */
   [data-sidebar="menu-button"][data-active="true"] {
     position: relative;
@@ -397,8 +462,14 @@
   .progress-drift,
   .running-outline::after,
   tr[data-running="true"] > td:first-child::before,
-  .stream-row {
+  .stream-row,
+  .welcome-open,
+  .welcome-flow,
+  .welcome-beat {
     animation: none;
+  }
+  .welcome-seg::after {
+    transition: none;
   }
   .progress-scan::after {
     display: none;

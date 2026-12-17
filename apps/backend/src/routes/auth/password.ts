@@ -8,11 +8,12 @@ import { assertCurrentPassword } from "../../services/current-password.js";
 import { HttpError } from "../../lib/http-error.js";
 import { parse } from "../../lib/validate.js";
 
-const MIN_LENGTH = 8;
+/** 管理密码最短几位：第一次设（setup.ts）、以后改都按它 */
+export const MIN_PASSWORD_LENGTH = 8;
 
 const changeSchema = z.object({
   currentPassword: z.string().default(""),
-  newPassword: z.string().min(MIN_LENGTH, `新密码至少 ${MIN_LENGTH} 位`),
+  newPassword: z.string().min(MIN_PASSWORD_LENGTH, `新密码至少 ${MIN_PASSWORD_LENGTH} 位`),
   /** 顺带撤销全部智能体令牌（手建的和网页客户端连上的）：它们不随改密码失效，怀疑泄露时改密码要连它们一起收回 */
   revokeAgentTokens: z.boolean().optional(),
 });

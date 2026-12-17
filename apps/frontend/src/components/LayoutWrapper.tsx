@@ -43,6 +43,9 @@ const CommandPalette = dynamic(() => import("@/components/command-palette").then
   ssr: false,
 });
 
+/** 不套侧栏和顶栏的页面：登录、改密码、首次使用引导 */
+const BARE_PAGES = new Set(["/login", "/change-password", "/welcome"]);
+
 function UserMenu({ onLogout }: { onLogout: () => void }) {
   return (
     <DropdownMenu>
@@ -111,7 +114,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   // 加载完才把参数从地址栏摘掉（摘了刷新就不会再弹）：加载时撞上登录失效会跳登录页，记下的回跳地址里
   // 得还带着它，重新登录回来照样弹。和 ⌘K 那个一样必须待在下面那个提前 return 前面
   useEffect(() => {
-    if (pathname === "/login" || pathname === "/change-password") return;
+    if (BARE_PAGES.has(pathname)) return;
     const link = new URLSearchParams(window.location.search).get("share")?.trim();
     if (!link) return;
     void share.load(link, { openImmediately: true }).finally(() => {
@@ -125,8 +128,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
-  // 登录页和强制改密码页都不显示导航等
-  if (pathname === "/login" || pathname === "/change-password") {
+  if (BARE_PAGES.has(pathname)) {
     return <>{children}</>;
   }
 

@@ -1,5 +1,9 @@
 import type { AppSettings } from "@openstrm/shared";
 
+/**
+ * 用户名一直是 admin。口令是老版本建库时写的默认值，新装的不再写它（见 seed.ts）：
+ * 留着是为了认出还没改过口令的老库，强制它先改
+ */
 export const DEFAULT_AUTH = {
   username: "admin",
   password: "admin",

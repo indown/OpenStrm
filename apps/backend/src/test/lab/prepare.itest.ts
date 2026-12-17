@@ -6,7 +6,8 @@ import { beforeEach, describe, it } from "node:test";
 import { sqlite } from "../../db/client.js";
 import { KEY } from "../../db/keys.js";
 import { insertAccount, listAccounts } from "../../db/repositories/accounts.js";
-import { readAuthConfig, resolveJwtSecret } from "../../db/repositories/auth.js";
+import { isSetupPending, readAuthConfig, resolveJwtSecret } from "../../db/repositories/auth.js";
+import { readSetupState } from "../../services/setup/state.js";
 import { writeKv } from "../../db/repositories/life.js";
 import { patchAppSettings, readAppSettings } from "../../db/repositories/settings.js";
 import { getTask, listTasks } from "../../db/repositories/tasks.js";
@@ -120,8 +121,11 @@ describe("隔离库：只留账号和读写网盘要的设置", () => {
       "app.user-agent",
       "auth.mustChangePassword",
       "auth.password",
+      "auth.setupPending",
       "auth.username",
+      KEY.setupState,
     ]);
+    assert.deepEqual([isSetupPending(), readSetupState().guide], [false, "skipped"], "账号和任务都建好了，打开就是管理界面，不进引导");
     const s = readAppSettings();
     assert.equal(s["user-agent"], "prod-ua");
     assert.deepEqual(s.strmExtensions, [".mkv"]);

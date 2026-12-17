@@ -63,7 +63,9 @@ COPY --from=frontend-builder /app/apps/frontend/out ./frontend
 
 # Entrypoint
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+# docker exec openstrm reset-password：忘了管理密码时换一个，不动别的数据
+COPY docker-reset-password.sh /usr/local/bin/reset-password
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/reset-password
 
 # 3000 管理界面 + API / 8091 Emby 代理
 EXPOSE 3000 8091

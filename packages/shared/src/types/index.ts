@@ -211,3 +211,17 @@ export type {
   StrmPosterRef,
   StrmAllPostersResult,
 } from "./strm.js";
+export type {
+  SetupEmby,
+  SetupEmbyInput,
+  SetupEmbyTask,
+  SetupGuide,
+  SetupLibraryInput,
+  SetupLibraryType,
+  SetupMount,
+  SetupOverview,
+  SetupPlay,
+  SetupPlayState,
+  SetupSource,
+  SetupTask,
+} from "./setup.js";

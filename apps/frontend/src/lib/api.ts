@@ -60,6 +60,13 @@ import type {
   ResourceCheckResult,
   ResourceSearchResult,
   ResourceStatus,
+  SetupEmby,
+  SetupEmbyInput,
+  SetupGuide,
+  SetupLibraryInput,
+  SetupOverview,
+  SetupPlayState,
+  SetupSource,
   FollowLinkRelation,
   FollowRelinkPreview,
   ShareFollowFind,
@@ -708,6 +715,34 @@ export const api = {
     changePassword: (currentPassword: string, newPassword: string, opts: { revokeAgentTokens?: boolean } = {}) =>
       data(axiosInstance.post<{ message: string; revokedAgentTokens?: number }>("/api/auth/password", { currentPassword, newPassword, ...opts })),
     logout: () => data(axiosInstance.post<{ message: string }>("/api/auth/logout")),
+    /** 新装的还没设过管理密码。不用登录就能问 */
+    setupPending: () => data(axiosInstance.get<{ pending: boolean; username: string }>("/api/auth/setup")),
+    /** 第一次设管理密码，设完就是登录状态 */
+    setup: (password: string) => data(axiosInstance.post<{ token: string }>("/api/auth/setup", { password })),
+  },
+
+  /** 首次使用引导和播放体检（app/welcome） */
+  setup: {
+    get: () => data(axiosInstance.get<SetupOverview>("/api/setup")),
+    /** ownLibraries：这几个任务的媒体库自己去 Emby 里建 */
+    guide: (patch: { guide?: Exclude<SetupGuide, "none">; ownLibraries?: string[] }) => data(axiosInstance.post<SetupOverview>("/api/setup/guide", patch)),
+    /** 勾好的目录各建一个任务，排队同步 */
+    library: (input: SetupLibraryInput) => data(axiosInstance.post<SetupOverview>("/api/setup/library", input)),
+    sync: (taskIds: string[]) => data(axiosInstance.post<SetupOverview>("/api/setup/sync", { taskIds })),
+    /** 换一种拿片子的办法；已经生成的 strm 会跟着改，几万个的要等一会儿 */
+    source: (taskIds: string[], source: SetupSource) => data(axiosInstance.post<SetupOverview>("/api/setup/source", { taskIds, source }, { timeout: 180_000 })),
+    emby: () => data(axiosInstance.get<SetupEmby>("/api/setup/emby", { timeout: 60_000 })),
+    /** 连 Emby：拿管理员账号换密钥，或者直接给密钥。成了就存下来 */
+    /** 连上并存好。核对目录和媒体库要再调 emby() */
+    connectEmby: (input: SetupEmbyInput) => data(axiosInstance.post<SetupOverview>("/api/setup/emby", input, { timeout: 60_000 })),
+    createLibraries: (taskIds: string[]) => data(axiosInstance.post<{ created: string[] }>("/api/setup/emby/libraries", { taskIds }, { timeout: 300_000 })),
+    /** 网盘在 Emby 那边挂在哪 */
+    findMounts: (taskIds: string[]) => data(axiosInstance.post<{ found: string[] }>("/api/setup/emby/mounts", { taskIds }, { timeout: 60_000 })),
+    /** 浏览 Emby 那边的目录；空串是最上面一层 */
+    embyDirs: (path: string) => data(axiosInstance.post<DirectoryNode[]>("/api/setup/emby/dirs", { path })),
+    /** waited：页面已经等了多少毫秒 */
+    /** 都是毫秒。waited：页面等了多久；within：只认这么久以内放的 */
+    play: ({ waited, within }: { waited: number; within?: number }) => data(axiosInstance.get<SetupPlayState>("/api/setup/play", { params: { waited: Math.round(waited), within } })),
   },
 
   settings: {

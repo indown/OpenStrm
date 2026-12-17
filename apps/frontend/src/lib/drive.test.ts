@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effective302, taskAccountType } from "./drive";
+import { effective302, prefixHasAccount, taskAccountType } from "./drive";
 
 test("新建的 115 任务没动过开关就是开；动过的听用户的", () => {
   assert.equal(effective302("115", undefined, true), true);
@@ -31,4 +31,15 @@ test("任务的账号是哪种网盘：先看账号列表；列表里没有了�
   assert.equal(taskAccountType([{ name: "删掉的", accountType: "quark" }], "删掉的", task), "quark");
   assert.equal(taskAccountType(accounts, "没听过的", task), "");
   assert.equal(taskAccountType(accounts, "", undefined), "");
+});
+
+test("302 的前缀拼不拼账号名：新建的拼；已经有的按存着的样子，挂载目录不能被拼坏", () => {
+  assert.equal(prefixHasAccount(undefined), true);
+  assert.equal(prefixHasAccount({ account: "主号", strmPrefix: "/115/主号", enable302: true }), true);
+  assert.equal(prefixHasAccount({ account: "主号", strmPrefix: "/mnt/115", enable302: true }), false);
+  // 挂载目录正好就叫账号名（/115）：拆掉账号名就什么都不剩了，弹框里必填的前缀会是空的
+  assert.equal(prefixHasAccount({ account: "115", strmPrefix: "/115", enable302: true }), false);
+  assert.equal(prefixHasAccount({ account: "115", strmPrefix: "/115/115", enable302: true }), true);
+  // 以前没开 302 的，存着的前缀本来就没有账号名，现在打开要拼上
+  assert.equal(prefixHasAccount({ account: "主号", strmPrefix: "/mnt/115", enable302: false }), true);
 });

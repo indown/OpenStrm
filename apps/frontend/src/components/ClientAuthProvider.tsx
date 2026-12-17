@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { api } from '@/lib/api';
 import { clearToken, getToken } from '@/lib/axios';
+import { loginUrl } from '@/lib/site-path';
 
 interface ClientAuthProviderProps {
   children: React.ReactNode;
@@ -22,20 +24,14 @@ function decodeJwtPayload(token: string): { exp?: number } | null {
   }
 }
 
-/** 登录页地址，带上当前位置，登录后回来（首页跳过去没意义，不带） */
-function loginUrl(): string {
-  const here = window.location.pathname + window.location.search;
-  return here && here !== '/' ? `/login?next=${encodeURIComponent(here)}` : '/login';
-}
-
 export default function ClientAuthProvider({ children }: ClientAuthProviderProps) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
-    // 检查是否是登录页面或公共页面
-    const publicPaths = ['/login'];
+    // 检查是否是登录页面或公共页面。/welcome 自己管：新装的要在那里设第一个密码，那时还没有登录这回事
+    const publicPaths = ['/login', '/welcome'];
     const isPublicPath = publicPaths.some(path => pathname.startsWith(path));
 
     if (isPublicPath) {
@@ -49,7 +45,12 @@ export default function ClientAuthProvider({ children }: ClientAuthProviderProps
     const now = Math.floor(Date.now() / 1000);
     if (!payload || (payload.exp != null && payload.exp < now)) {
       clearToken();
-      router.replace(loginUrl());
+      const login = loginUrl();
+      // 新装的还没设过管理密码，登录页上输什么都登不上：直接去设
+      void api.auth
+        .setupPending()
+        .then((r) => r.pending, () => false)
+        .then((pending) => router.replace(pending ? '/welcome' : login));
       return;
     }
 

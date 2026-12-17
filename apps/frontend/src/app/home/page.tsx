@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   AlertTriangle,
+  Cable,
   CalendarClock,
   ChevronRight,
   Edit,
@@ -246,6 +247,17 @@ function HomeContent() {
     }
     router.replace("/home");
   }, [wantNew, wantEdit, loaded, data, router]);
+
+  // 首次使用引导没走完的（点了「先不接」进来的）：一个任务都没有时，空状态给「接着接」
+  const [guideLeft, setGuideLeft] = useState(false);
+  const empty = loaded && data.length === 0;
+  useEffect(() => {
+    if (!empty) return;
+    api.setup
+      .get()
+      .then((o) => setGuideLeft(o.guide === "open" || o.guide === "skipped"))
+      .catch(() => {});
+  }, [empty]);
 
   // 有任务在跑时每 5 秒刷一次状态；页面切到后台不刷，切回来立刻刷一次。
   // 元数据双向同步的后台上传在同步结束（任务锁放了）之后才跑，不算 processing：也要刷，不然卡片上的上传进度一直不动
@@ -733,6 +745,28 @@ function HomeContent() {
   let body: React.ReactNode;
   if (!loaded || (data.length === 0 && accountsLoading && !accountsKnown)) {
     body = <TableSkeleton rows={4} />;
+  } else if (data.length === 0 && guideLeft) {
+    body = (
+      <EmptyState
+        icon={Cable}
+        title="还没接好"
+        description="跟着走一遍，把网盘、Emby 和播放器接起来，做过的不用重做"
+        action={
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button asChild>
+              <Link href="/welcome">接着接</Link>
+            </Button>
+            {accounts.length > 0 ? (
+              newTaskButton
+            ) : (
+              <Button asChild variant="outline">
+                <Link href="/account?new=1">只添加账号</Link>
+              </Button>
+            )}
+          </div>
+        }
+      />
+    );
   } else if (data.length === 0 && accountsKnown && accounts.length === 0) {
     // 全新安装第一眼看到的就是这里：任务要从账号里选目录，直接给「新建任务」的话点进去什么都选不了
     body = (

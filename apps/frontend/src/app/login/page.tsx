@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useRouter } from "next/navigation";
 import { AlertCircle } from "lucide-react";
@@ -11,19 +11,17 @@ import { Form, FormField, FormItem, FormLabel, FormMessage } from "@/components/
 import { AuthShell } from "@/components/auth-shell";
 import { apiErrorMessage, setToken } from "@/lib/axios";
 import { api } from "@/lib/api";
+import { sitePath } from "@/lib/site-path";
 
 interface LoginForm {
   username: string;
   password: string;
 }
 
-/** 登录后要回去的站内路径：只认以 / 开头的路径，// 开头（协议相对）、带反斜杠、指回登录页的都不要 */
+/** 登录后要回去的站内路径；指回登录页的不要 */
 function safeNextPath(): string | null {
-  const next = new URLSearchParams(window.location.search).get("next");
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\") || next.startsWith("/login")) {
-    return null;
-  }
-  return next;
+  const next = sitePath(new URLSearchParams(window.location.search).get("next"));
+  return next?.startsWith("/login") ? null : next;
 }
 
 export default function LoginPage() {
@@ -33,6 +31,14 @@ export default function LoginPage() {
   const form = useForm<LoginForm>({
     defaultValues: { username: "", password: "" },
   });
+
+  // 新装的还没设过管理密码：这里输什么都登不上，直接去设
+  useEffect(() => {
+    api.auth.setupPending().then(
+      (r) => r.pending && router.replace("/welcome"),
+      () => {},
+    );
+  }, [router]);
 
   const onSubmit = async (values: LoginForm) => {
     setError(null);

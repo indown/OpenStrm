@@ -28,6 +28,9 @@ type Probe =
   | { kind: "other"; status: number }
   | { kind: "down"; message: string };
 
+/** 没起过名字的 Docker 版 Emby 拿容器 id 当服务器名。念出来只会让人纳闷，当它没有名字 */
+const CONTAINER_ID = /^[0-9a-f]{12}$/;
+
 /** 连不上的原因换成人话。fetch 的原话都是「fetch failed」，真正的原因在 cause 里 */
 function downMessage(url: string, err: unknown, timeoutMs: number): string {
   if (err instanceof Error && err.name === "TimeoutError") return `${timeoutMs / 1000} 秒没有回应：地址不对，或者被防火墙挡住了`;
@@ -76,7 +79,8 @@ async function probe(url: string, timeoutMs: number): Promise<Probe> {
   if (!res.ok || !text("Id") || !text("Version")) return { kind: "other", status: res.status };
   // Jellyfin 的同名接口长得一样，只多一个 ProductName
   if (/jellyfin/i.test(text("ProductName"))) return { kind: "jellyfin" };
-  return { kind: "emby", id: text("Id"), name: text("ServerName"), version: text("Version") };
+  const name = text("ServerName");
+  return { kind: "emby", id: text("Id"), name: CONTAINER_ID.test(name) ? "" : name, version: text("Version") };
 }
 
 function addressResult(url: string, found: Probe): EmbyCheckResult["address"] {
@@ -135,11 +139,13 @@ export async function checkEmby(input: { url?: string; apiKey?: string } = {}): 
   });
   if (!url) return bad("还没填 Emby 地址");
   if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return bad("地址要写全，比如 http://192.168.1.10:8096");
-  const address = addressResult(url, await probe(url, CHECK_TIMEOUT_MS));
-  if (!address.ok) return bad(address.message);
-  if (heldBack) return { address, key: { ok: false, message: "地址改了：存着的 Key 不会发给新地址，把 Key 重新填一遍再检查" } };
-  if (!apiKey) return { address, key: { ok: false, message: "还没填 API Key：到 Emby 管理后台的「API 密钥」里新建一个" } };
-  return { address, key: await checkKey(url, apiKey) };
+  const found = await probe(url, CHECK_TIMEOUT_MS);
+  const address = addressResult(url, found);
+  if (found.kind !== "emby") return bad(address.message);
+  const server = { name: found.name, version: found.version };
+  if (heldBack) return { address, server, key: { ok: false, message: "地址改了：存着的 Key 不会发给新地址，把 Key 重新填一遍再检查" } };
+  if (!apiKey) return { address, server, key: { ok: false, message: "还没填 API Key：到 Emby 管理后台的「API 密钥」里新建一个" } };
+  return { address, server, key: await checkKey(url, apiKey) };
 }
 
 /**

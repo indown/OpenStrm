@@ -58,6 +58,8 @@ export interface PlaybackDiagnosis {
 export interface EmbyCheckResult {
   address: { ok: boolean; message: string };
   key: { ok: boolean; message: string };
+  /** 认出是哪台 Emby；地址不通就没有 */
+  server?: { name: string; version: string };
 }
 
 /** 「自动找」认出来的一个 Emby */

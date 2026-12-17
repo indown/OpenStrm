@@ -8,6 +8,7 @@ import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest }
 import { LRUCache } from "lru-cache";
 import type { EmbyItemLookup } from "../../services/emby/api.js";
 import { clientApiKey, getItemMediaSource, getSyncJobItemPath } from "../../services/emby/api.js";
+import { notePlay } from "../../services/emby/proxy-activity.js";
 import { readSettingsSafe } from "../../services/settings-safe.js";
 import { configRevision } from "../../services/config-revision.js";
 import { clearPathCache, resolveEmbyPath, warmPanPath, type ResolveOptions } from "../../services/resolve/direct-link.js";
@@ -325,12 +326,18 @@ async function redirectWithLookup(
     return reply.redirect(secondHopLocation(request, apiKey), 302);
   }
 
+  /** 给直链的三条路都从这里出去：顺手记一笔谁在放什么（引导和体检要看）。「下载到设备」不算在放 */
+  const toLink = (url: string) => {
+    if (kind === "item" && !/\/download\b/i.test(request.url)) notePlay(request, itemId);
+    return reply.redirect(url, 302);
+  };
+
   const cached = linkCache.get(cacheKey);
   if (cached) {
     // 每次拖进度条都命中一次，info 太吵；首次解析那条仍是 info
     request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 缓存命中");
     reply.header("server-timing", serverTiming({ cache: "hit", total: ms(started) }));
-    return reply.redirect(cached, 302);
+    return toLink(cached);
   }
 
   // PlaybackInfo 之后的预解析可能还在跑（客户端紧接着就来要流）：等它，别再解析一遍
@@ -341,7 +348,7 @@ async function redirectWithLookup(
     if (warmed) {
       request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 等到了预解析的直链");
       reply.header("server-timing", serverTiming({ cache: "prewarm", total: ms(started) }));
-      return reply.redirect(warmed, 302);
+      return toLink(warmed);
     }
   }
 
@@ -397,7 +404,7 @@ async function redirectWithLookup(
   }
 
   reply.header("server-timing", serverTiming(timing));
-  return reply.redirect(target, 302);
+  return toLink(target);
 }
 
 async function handleRedirect(request: FastifyRequest, reply: FastifyReply) {

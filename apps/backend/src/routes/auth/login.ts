@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { isUsingDefaultPassword, writeAuthPassword, readAuthConfig } from "../../db/repositories/auth.js";
+import { isSetupPending, isUsingDefaultPassword, writeAuthPassword, readAuthConfig } from "../../db/repositories/auth.js";
 import { needsRehash, verifyPassword } from "../../services/password.js";
 import { HttpError } from "../../lib/http-error.js";
 import { checkAdminPassword } from "../../services/password-check.js";
@@ -12,6 +12,8 @@ export default async function (fastify: FastifyInstance) {
   fastify.post("/api/auth/login", async (request, reply) => {
     const { username, password } = parse(loginSchema, request.body);
 
+    // 新装的还没设过口令：输什么都登不上，告诉前端去设，别让人以为是自己记错了
+    if (isSetupPending()) throw new HttpError(403, "还没设过管理密码，先去设一个", { code: "SETUP_REQUIRED" });
     const config = readAuthConfig();
     const stored = typeof config.password === "string" ? config.password : "";
 
