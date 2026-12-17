@@ -182,6 +182,13 @@
   - `POST /Users/AuthenticateByName` 密码错、没这个人都是 401，一个说法；登录换 `/Auth/Keys` 之后退掉会话，密钥照样能用。
   - `/Sessions` 里拿 API Key 发的请求也算一个会话，`DeviceId` 就是服务器自己的 Id。
   - 没起过名字的 Docker 版，`ServerName` 就是容器 id（12 位十六进制），别原样念给人听（2026-12-17）。
+- Emby 的启动和设置向导（2026-12-17，官方镜像 4.9.3 和 4.10.3，两个版本一样）：
+  - 启动中所有接口回 `503`，正文是「Emby Server is loading. Please try again shortly.」；更早有一小段是连不上或者空的 500。
+  - 没设过的，`/Startup/*` 不用登录就能用；走完 `/Startup/Complete` 就要登录了（401）。看 `GET /Startup/Configuration` 通不通就知道设没设过。
+  - `POST /Startup/Configuration` 只存 `UICulture`，刮削语言和地区写了也不存，要在建库时按库给。
+  - **不调 `/Startup/RemoteAccess` 的话自动端口映射（`EnableUPnP`）是开的**，会去路由器上开端口。用接口走向导的要明着关。
+  - `/Startup/User` 能反复调，以最后一次为准。
+  - 官方镜像默认用 uid 2 跑，root 建的目录它读得到写不进。身份用环境变量 `UID` / `GID` / `GIDLIST` 给，它自己会改 `/config` 的归属。
 - 本机常驻着别的 Emby（8096）时，OpenStrm 的自动查找和代理默认回源都会碰到它。实验前在进程里把 8096 转走：预加载里改 `net.Socket.prototype.connect`，比改 fetch 管用，代理回源用的不是 fetch。
 
 ## 实验环境的通用做法
