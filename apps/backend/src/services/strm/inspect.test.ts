@@ -8,6 +8,7 @@ import { test } from "node:test";
 import type { TaskDefinition } from "@openstrm/shared";
 import { strmContent } from "./naming.js";
 import { episodeKey, inspectStrm, isForeignStrm, showDirOf } from "./inspect.js";
+import { NFC, NFD } from "../../test/spelling.js";
 
 const plain: TaskDefinition = { id: "t", account: "a", originPath: "tv", targetPath: "tv", strmPrefix: "/mnt/pan" };
 const enc: TaskDefinition = { ...plain, id: "e", strmPrefix: "http://h/d", enablePathEncoding: true };
@@ -100,6 +101,48 @@ test("文件名里带点：a.b.strm 的期望是 a.b.mkv，不是 a.mkv", () => 
   assert.equal(r.matches, true);
   assert.equal(r.expectedRemote, "tv/Show/a.b.mkv");
   assert.equal(strmContent(plain.strmPrefix, r.expectedRemote, false), r.expectedContent);
+});
+
+test("只差 Unicode 写法的算一致，以内容里的为准：文件名不同、只有目录不同、编码过的都一样（issue #14）", () => {
+  // 本地留着先建的那种写法（macOS 的盘），内容里写的是网盘上的写法
+  const both = inspectStrm(plain, `${NFC}/${NFC}.strm`, `/mnt/pan/tv/${NFD}/${NFD}.mkv`);
+  assert.equal(both.reason, undefined);
+  assert.equal(both.matches, true);
+  assert.equal(both.actualRemote, `tv/${NFD}/${NFD}.mkv`);
+  assert.equal(both.expectedRemote, `tv/${NFD}/${NFD}.mkv`, "按本地的写法改会指向一个不存在的网盘路径");
+
+  const dirOnly = inspectStrm(plain, `${NFC}/film.strm`, `/mnt/pan/tv/${NFD}/film.mkv`);
+  assert.deepEqual([dirOnly.matches, dirOnly.actualRemote], [true, `tv/${NFD}/film.mkv`]);
+
+  const encoded = inspectStrm(enc, `${NFC}/film.strm`, strmContent("http://h/d", `tv/${NFD}/film.mkv`, true));
+  assert.deepEqual([encoded.matches, encoded.actualRemote], [true, `tv/${NFD}/film.mkv`]);
+});
+
+test("改了前缀、任务目录或编码开关要重写的：前面按任务的来，后面留着内容里的写法", () => {
+  const moved = { ...plain, strmPrefix: "/new", originPath: "media/tv" };
+  const r = inspectStrm(moved, `${NFC}/${NFC}.strm`, `/mnt/pan/tv/${NFD}/${NFD}.mkv`);
+  assert.deepEqual([r.reason, r.rewritable], ["prefix-mismatch", true]);
+  assert.equal(r.expectedContent, `/new/media/tv/${NFD}/${NFD}.mkv`);
+
+  const turnedOn = inspectStrm({ ...plain, enablePathEncoding: true }, `${NFC}/${NFC}.strm`, `/mnt/pan/tv/${NFD}/${NFD}.mkv`);
+  assert.equal(turnedOn.expectedContent, strmContent("/mnt/pan", `tv/${NFD}/${NFD}.mkv`, true));
+});
+
+test("只差大小写的看得出来，照旧算对不上", () => {
+  const r = inspectStrm(plain, "show/ep1.strm", "/mnt/pan/tv/Show/ep1.mkv");
+  assert.deepEqual([r.matches, r.expectedRemote, r.actualRemote], [false, "tv/show/ep1.mkv", "tv/Show/ep1.mkv"]);
+});
+
+test("内容编没编码看整段路径：目录编码过、文件名是英文的，网盘路径也要解出来", () => {
+  const content = strmContent("http://h/d", "tv/某剧/S01E01.mkv", true);
+  const r = inspectStrm(enc, "某剧/S01E01.strm", content);
+  assert.deepEqual([r.matches, r.actualRemote], [true, "tv/某剧/S01E01.mkv"]);
+  // 后来关掉了编码：内容还是编码的，照样解得出来，重写成不编码的
+  const off = inspectStrm({ ...enc, enablePathEncoding: false }, "某剧/S01E01.strm", content);
+  assert.deepEqual([off.matches, off.actualRemote, off.expectedContent], [false, "tv/某剧/S01E01.mkv", "http://h/d/tv/某剧/S01E01.mkv"]);
+  // 任务目录改过名，整段对不上：开着编码就按编码过的解
+  const elsewhere = inspectStrm(enc, "新名字/S01E01.strm", content);
+  assert.equal(elsewhere.actualRemote, "tv/某剧/S01E01.mkv");
 });
 
 test("isForeignStrm：命中兄弟任务的前缀 + originPath 才算别人的；本任务改了 originPath 的旧内容仍归本任务", () => {

@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideMetaSync, goneStillNeeded, MASS_DELETE_MIN, RECENT_MS, type DecideInput, type LocalMetaFile, type MetaStateRecord, type RemoteMetaFile } from "./decide.js";
+import { NFC, NFD } from "../../test/spelling.js";
 
 const NOW = Date.UTC(2026, 11, 11, 12, 0, 0);
 const OLD = NOW - 3600_000; // 一小时前：不算刚改过
@@ -127,6 +128,41 @@ test("配对不分大小写：本地 X.JPG 和网盘 X.jpg 是同一个；内容
 
   const overwrite = decideMetaSync(input({ remotePaths: ["M/Poster.jpg"], remoteMeta: [R("M/Poster.jpg", "c1", 20, "H2", OLD)], local: [L("M/Poster.JPG", 10, OLDER)] }));
   assert.deepEqual(overwrite.downloads, [{ remote: "M/Poster.jpg", local: "M/Poster.JPG", remoteId: "c1", remoteHash: "H2" }]);
+});
+
+test("本地写法和网盘不同的（at 是网盘的写法，issue #14）：按 at 配对、算往哪里传；开文件、记录用本地的名字", () => {
+  const same = decideMetaSync(
+    input({ remotePaths: [`${NFD}/${NFD}.nfo`], remoteMeta: [R(`${NFD}/${NFD}.nfo`, "c1")], local: [{ ...L(`${NFC}/${NFC}.nfo`), at: `${NFD}/${NFD}.nfo` }], sha1: new Map([[`${NFC}/${NFC}.nfo`, "H1"]]) }),
+  );
+  assert.deepEqual([same.same.map((s) => s.local), same.uploads, same.downloads], [[`${NFC}/${NFC}.nfo`], [], []]);
+
+  const onlyLocal = decideMetaSync(input({ remotePaths: [`${NFD}/a.mkv`], local: [{ ...L(`${NFC}/poster.jpg`), at: `${NFD}/poster.jpg` }] }));
+  assert.deepEqual(onlyLocal.uploads, [{ local: `${NFC}/poster.jpg`, dir: NFD, name: "poster.jpg", replace: [], mkdirs: [] }]);
+  assert.deepEqual(onlyLocal.deleteLocal, []);
+});
+
+test("网盘上有两个看着一样的（分得清写法的盘，Linux）：各归各的，传这个不能把那个当旧版删掉（评审）", () => {
+  const twins = { remotePaths: [`M/${NFC}.nfo`, `M/${NFD}.nfo`], remoteMeta: [R(`M/${NFC}.nfo`, "c1", 20, "H2"), R(`M/${NFD}.nfo`, "c2", 30, "H3")] };
+  const one = decideMetaSync(input({ ...twins, local: [L(`M/${NFC}.nfo`)] }));
+  assert.deepEqual(one.uploads.map((u) => u.replace.map((x) => x.id)), [["c1"]]);
+  assert.deepEqual(one.downloads.map((d) => d.remoteId), ["c2"]);
+  const both = decideMetaSync(input({ ...twins, local: [L(`M/${NFC}.nfo`), L(`M/${NFD}.nfo`)] }));
+  assert.deepEqual(both.skipped, {});
+  assert.deepEqual(both.uploads.map((u) => u.replace.map((x) => x.id)), [["c1"], ["c2"]]);
+});
+
+test("附属文件跟着哪个视频：盘不分 Unicode 写法时也不分，视频没了的删本地、不传上去；分得清的盘照旧当两个名字", () => {
+  const gone = [`S/${NFD}.strm`];
+  const base = { remotePaths: ["S/other.mkv"], localStrm: gone, local: [L(`S/${NFC}-thumb.jpg`)] };
+  const folded = decideMetaSync(input({ ...base, anySpelling: true }));
+  assert.deepEqual([folded.deleteLocal, folded.uploads], [[`S/${NFC}-thumb.jpg`], []]);
+  const strict = decideMetaSync(input(base));
+  assert.deepEqual([strict.deleteLocal, strict.uploads.length], [[], 1]);
+
+  const still = (over: object) => goneStillNeeded({ gone, remotePaths: ["S/other.mkv"], strmExts: VIDEO, localMeta: [`S/${NFC}-thumb.jpg`], ...over });
+  assert.deepEqual(still({ anySpelling: true }), gone);
+  assert.deepEqual(still({ anySpelling: true, remotePaths: [`S/${NFC}.mkv`] }), [], "视频又回来了（换了种写法）");
+  assert.deepEqual(still({}), []);
 });
 
 test("本地两个只差大小写的文件配到同一个：都跳过，网盘那份也不下", () => {

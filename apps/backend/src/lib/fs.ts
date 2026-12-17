@@ -19,6 +19,19 @@ export async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+/**
+ * 列一个目录。报不存在就再列一次：macOS 的 Docker 里，目录刚改过名、或者被另一种写法（大小写、é 的两种编码）碰过之后，
+ * 头一次列必报 ENOENT，第二次就好了（2026-12-17 实测）。真不存在的两次都报
+ */
+export async function listDirents(dir: string): Promise<Dirent[]> {
+  try {
+    return await fsp.readdir(dir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return fsp.readdir(dir, { withFileTypes: true });
+  }
+}
+
 /** Dirent.isDirectory() 对符号链接返回 false；链接指向目录的也算目录（老代码用 statSync 时是这样） */
 export async function isDirectoryEntry(parent: string, entry: Dirent): Promise<boolean> {
   if (entry.isDirectory()) return true;
@@ -37,7 +50,7 @@ export async function isDirectoryEntry(parent: string, entry: Dirent): Promise<b
 export async function removeEmptyParents(dir: string, stopAt: string): Promise<void> {
   if (dir === stopAt || !dir.startsWith(stopAt + path.sep)) return;
   try {
-    if ((await fsp.readdir(dir)).length === 0) {
+    if ((await listDirents(dir)).length === 0) {
       await fsp.rmdir(dir);
       await removeEmptyParents(path.dirname(dir), stopAt);
     }
@@ -70,7 +83,7 @@ export async function* walkTree(
     const dirFull = relDir ? path.join(root, ...relDir.split("/")) : root;
     let entries: Dirent[];
     try {
-      entries = await fsp.readdir(dirFull, { withFileTypes: true });
+      entries = await listDirents(dirFull);
     } catch {
       continue;
     }

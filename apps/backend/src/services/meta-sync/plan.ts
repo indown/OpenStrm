@@ -26,6 +26,10 @@ export interface MetaPlanInput {
   remoteEntries: readonly string[];
   /** 这一轮的本地清单（文件 + 顶层空目录，已去掉暂存区），相对任务目录 */
   localEntries: readonly string[];
+  /** 本地的一项换成网盘的写法（strm/local-names.ts）；写法都一样的不给 */
+  respell?: (local: string) => string;
+  /** 见 DecideInput */
+  anySpelling?: boolean;
   strmExts: ReadonlySet<string>;
   /** 白名单 = 下载扩展名 */
   dlExts: ReadonlySet<string>;
@@ -39,21 +43,21 @@ export interface MetaPlan extends DecideResult {
 }
 
 export async function planMetaSync(input: MetaPlanInput): Promise<MetaPlan> {
-  const { task, provider, saveDir, dlExts } = input;
+  const { task, provider, saveDir, dlExts, respell = (p: string) => p } = input;
   if (!provider.listMetaFiles) throw new Error("这种网盘还不支持双向同步");
 
   // 本地白名单文件：取大小和修改时间（几万个 stat，异步并发着来，别卡事件循环）
   const localRels = input.localEntries.filter((p) => dlExts.has(extOf(p)));
-  const stats = await mapLimit(localRels, 16, async (rel) => {
+  const stats = await mapLimit(localRels, 16, async (rel): Promise<LocalMetaFile | null> => {
     try {
       const st = await fsp.stat(path.join(saveDir, rel));
-      return st.isFile() ? ({ rel, size: st.size, mtimeMs: st.mtimeMs } satisfies LocalMetaFile) : null;
+      return st.isFile() ? { rel, at: respell(rel), size: st.size, mtimeMs: st.mtimeMs } : null;
     } catch {
       return null; // 列完之后被删了
     }
   });
   const local = stats.filter((s): s is LocalMetaFile => s !== null);
-  const localStrm = input.localEntries.filter((p) => extOf(p) === ".strm");
+  const localStrm = input.localEntries.filter((p) => extOf(p) === ".strm").map(respell);
 
   const remoteMeta: RemoteMetaFile[] = (
     await provider.listMetaFiles(task.originPath, [...dlExts], { signal: input.signal, knownPaths: new Set(input.remoteEntries) })
@@ -72,6 +76,7 @@ export async function planMetaSync(input: MetaPlanInput): Promise<MetaPlan> {
     local,
     localStrm,
     gone: readGoneStrm(task.id),
+    anySpelling: input.anySpelling,
     records,
     remoteHasHash,
     now: input.now ?? Date.now(),

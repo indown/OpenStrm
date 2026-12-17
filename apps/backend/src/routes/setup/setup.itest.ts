@@ -31,6 +31,7 @@ import { setStrmManageDeps } from "../../services/strm/manage.js";
 import { isTaskRunning } from "../../services/task/registry.js";
 import { deleteAllHistory } from "../../services/task-history.js";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { NFC, NFD } from "../../test/spelling.js";
 import { FakeEmby } from "../../test/fake-emby.js";
 import proxyPlugin from "../proxy/index.js";
 import { clearLinkCache, setLinkResolver, setPathWarmer } from "../proxy/redirect.js";
@@ -309,6 +310,14 @@ test("本地目录被别的任务占着：换一个，不会互相把对方的 s
   await call("POST", "/api/setup/sync", { taskIds: ["old"] });
   await settled();
   for (const f of ["主号/电影/老片.strm", "主号-2/电影/沙丘 (2021)/沙丘.strm", "主号/动漫/a.strm"]) assert.ok(strm(f), f);
+});
+
+test("勾了两个只差大小写或 Unicode 写法的目录：macOS 上它们是同一个，本地要分开放，不然互相把对方的删掉（评审）", async () => {
+  const tree = drives.get("主号")!.tree;
+  for (const dir of [NFC, NFD, "Movies", "movies"]) tree.addFile(`${dir}/a.mkv`);
+  await addLibrary("主号", [NFC, NFD, "Movies", "movies"], { mode: "direct" });
+  await settled();
+  assert.deepEqual(listTasks().map((t) => t.targetPath), [`主号/${NFC}`, `主号-2/${NFD}`, "主号/Movies", "主号-2/movies"]);
 });
 
 test("有任务把上级目录、甚至整个数据目录当成自己的：避得开就避开，避不开的说清楚", async () => {
@@ -652,6 +661,7 @@ test("体检只认这一阵子放的：好几天前放出来过，说明不了�
   assert.equal(await at("waited=600000&within=30"), undefined);
   assert.equal(await at("waited=600000&within=600000"), "沙丘");
   assert.equal(await at("waited=0"), "沙丘", "引导里不限：早放出来的也算放出来了");
+  assert.equal(await at(`waited=${3 * 24 * 60 * 60_000}`), "沙丘", "页面开着等了几天才去放：照样要认得出来，不能因为等太久就报错（评审）");
 });
 
 test("连错端口：点名是哪台设备；连 8091 的、早就不动的、我们自己都不算", async () => {

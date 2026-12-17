@@ -73,6 +73,14 @@ export function findExportedDir(tree: TreeNode[], dirPath: string): TreeNode | n
   return null;
 }
 
+/** 树里每一项（文件和目录）的相对路径 */
+export function allPaths(nodes: TreeNode[], parentPath = ""): string[] {
+  return nodes.flatMap((node) => {
+    const cur = parentPath ? `${parentPath}/${node.name}` : node.name;
+    return node.children?.length ? [cur, ...allPaths(node.children, cur)] : [cur];
+  });
+}
+
 export function collectFilesAndTopEmptyDirs(nodes: TreeNode[], parentPath = ""): string[] {
   const result: string[] = [];
   function dfs(nodeList: TreeNode[], basePath: string): boolean {

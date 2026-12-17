@@ -9,6 +9,7 @@ import type { DriveProvider } from "../drive/types.js";
 import { writeStrm } from "../download/rate-limited.js";
 import { resolveInDataDir } from "../../paths.js";
 import { moduleLogger } from "../../lib/logger.js";
+import { onDisk, type Listings } from "./local-names.js";
 import { toStrmPath } from "./naming.js";
 
 const log = moduleLogger("share");
@@ -39,7 +40,7 @@ async function writeOneStrm(
   localPath: string,
   task: TaskDefinition,
 ): Promise<"generated" | "skipped"> {
-  if (fs.existsSync(toStrmPath(localPath))) return "skipped";
+  if (fs.existsSync(localPath)) return "skipped";
   await writeStrm(remotePath, localPath, {
     displayPath: remotePath,
     strmPrefix: task.strmPrefix,
@@ -65,9 +66,12 @@ export async function generateStrmForSelected(params: {
   const subPath = normalizeSubPath(params.subPath);
   const originRoot = subPath ? `${task.originPath}/${subPath}` : task.originPath;
   const strmExts = (settings.strmExtensions || []).map((e) => e.toLowerCase());
-  const saveDir = resolveInDataDir(subPath ? path.join(task.targetPath, subPath) : task.targetPath);
-  if (!saveDir) throw new Error(`targetPath 越出了数据目录: ${task.targetPath}`);
-  fs.mkdirSync(saveDir, { recursive: true });
+  const root = resolveInDataDir(task.targetPath);
+  if (!root || !resolveInDataDir(path.join(task.targetPath, subPath))) throw new Error(`targetPath 越出了数据目录: ${task.targetPath}`);
+  const listings: Listings = new Map();
+  /** 任务目录下 subPath 里的 rel 在本地的 strm 路径；已经有只差写法的目录、文件就用它们的名字 */
+  const strmAt = (rel: string) => onDisk(root, toStrmPath(subPath ? `${subPath}/${rel}` : rel), listings);
+  fs.mkdirSync(await onDisk(root, subPath, listings), { recursive: true });
 
   let generatedCount = 0;
   let skippedCount = 0;
@@ -83,8 +87,7 @@ export async function generateStrmForSelected(params: {
       const ext = path.extname(item.name).toLowerCase();
       if (strmExts.length > 0 && !strmExts.includes(ext)) continue;
       const remote = `${originRoot}/${item.name}`;
-      const local = path.join(saveDir, item.name);
-      const r = await writeOneStrm(remote, local, task);
+      const r = await writeOneStrm(remote, await strmAt(item.name), task);
       if (r === "generated") generatedCount++;
       else skippedCount++;
       continue;
@@ -103,8 +106,7 @@ export async function generateStrmForSelected(params: {
       const ext = path.extname(rel).toLowerCase();
       if (strmExts.length > 0 && !strmExts.includes(ext)) continue;
       const remote = `${originRoot}/${item.name}/${rel}`;
-      const local = path.join(saveDir, item.name, rel);
-      const r = await writeOneStrm(remote, local, task);
+      const r = await writeOneStrm(remote, await strmAt(`${item.name}/${rel}`), task);
       if (r === "generated") generatedCount++;
       else skippedCount++;
     }

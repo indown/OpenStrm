@@ -10,7 +10,7 @@ import { getTask, insertTask, listTasks, updateTask } from "../../db/repositorie
 import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 import { HttpError } from "../../lib/http-error.js";
 import { resolveInDataDir } from "../../paths.js";
-import { normalizeStrmPrefix } from "../strm/naming.js";
+import { nameKey, normalizeStrmPrefix } from "../strm/naming.js";
 import { getLastStartOutcome, getRunningTask, isTaskRunning } from "../task/registry.js";
 import { getLatestExecutions } from "../task-history.js";
 import { embyMemory } from "./state.js";
@@ -42,9 +42,12 @@ const cleanPath = (p: string): string => p.split("/").filter((s) => s.trim()).jo
 /** b 是 a 本身，或者在 a 里面 */
 const within = (a: string, b: string): boolean => a !== "" && (b === a || b.startsWith(`${a}/`));
 
-/** 两个本地目录是同一个、或者一个套着另一个。不分大小写：macOS 和 Windows 的盘上 Movies 和 movies 是同一个 */
+/**
+ * 两个本地目录是同一个、或者一个套着另一个。不分大小写：macOS 和 Windows 的盘上 Movies 和 movies 是同一个；
+ * 也不分 é 的两种 Unicode 写法，macOS 上同样是一个
+ */
 function overlaps(a: string, b: string): boolean {
-  const [x, y] = [a, b].map((d) => `${d.toLowerCase()}${path.sep}`) as [string, string];
+  const [x, y] = [a, b].map((d) => `${nameKey(d)}${path.sep}`) as [string, string];
   return x.startsWith(y) || y.startsWith(x);
 }
 

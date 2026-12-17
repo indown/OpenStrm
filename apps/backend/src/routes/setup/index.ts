@@ -32,7 +32,8 @@ const embySchema = z.union([
   z.object({ url: z.string().min(1, "先填 Emby 的地址").max(500), username: z.string().min(1).max(200), password: z.string().max(500) }),
 ]);
 const pathSchema = z.object({ path: z.string().max(2000).default("") });
-const duration = z.coerce.number().min(0).max(24 * 60 * 60_000);
+/** 毫秒。封顶一天，超过的按一天算、不报错：页面开着等了几天才去放片的，也要认得出来 */
+const duration = z.coerce.number().min(0).transform((ms) => Math.min(ms, 24 * 60 * 60_000));
 const playSchema = z.object({ waited: duration.default(0), within: duration.optional() });
 
 export default async function (fastify: FastifyInstance) {

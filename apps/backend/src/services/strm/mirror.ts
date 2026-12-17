@@ -9,9 +9,10 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { AppSettings, TaskDefinition } from "@openstrm/shared";
-import { pathExists, removeEmptyParents } from "../../lib/fs.js";
+import { listDirents, pathExists, removeEmptyParents } from "../../lib/fs.js";
 import { writeStrm } from "../download/rate-limited.js";
 import { localPathFor, matchTask, rewriteStrmPrefixUnder, strmUrlFor } from "../life/handlers.js";
+import { onDisk } from "./local-names.js";
 
 export interface MirrorDeps {
   tasks: TaskDefinition[];
@@ -29,17 +30,17 @@ export async function mirrorRelocate(op: { oldPath: string; newPath: string; isD
   const ctx = { tasks: deps.tasks, settings: deps.settings };
   let oldMatch = matchTask(ctx, op.oldPath);
   const newMatch = matchTask(ctx, op.newPath);
-  const localOf = (m: NonNullable<typeof oldMatch>) => (op.isDir ? path.join(m.saveDir, m.relPath) : localPathFor(m, ctx, m.relPath));
-  let from = oldMatch ? localOf(oldMatch) : null;
+  const localOf = (m: NonNullable<typeof oldMatch>) => (op.isDir ? onDisk(m.saveDir, m.relPath) : localPathFor(m, ctx, m.relPath));
+  let from = oldMatch ? await localOf(oldMatch) : null;
   if (op.oldPathAlt && !(from && (await pathExists(from)))) {
     const altMatch = matchTask(ctx, op.oldPathAlt);
-    const alt = altMatch ? localOf(altMatch) : null;
+    const alt = altMatch ? await localOf(altMatch) : null;
     if (alt && (await pathExists(alt))) {
       from = alt;
       oldMatch = altMatch;
     }
   }
-  const to = newMatch ? localOf(newMatch) : null;
+  const to = newMatch ? await localOf(newMatch) : null;
 
   if (from && (await pathExists(from))) {
     if (!to || !newMatch) {
@@ -47,17 +48,21 @@ export async function mirrorRelocate(op: { oldPath: string; newPath: string; isD
       if (oldMatch) await removeEmptyParents(path.dirname(from), oldMatch.saveDir);
       return "removed";
     }
-    await fsp.mkdir(path.dirname(to), { recursive: true });
-    await fsp.rename(from, to);
-    if (oldMatch) await removeEmptyParents(path.dirname(from), oldMatch.saveDir);
-    // 从主路径挪的：撤销先挪回再改名的窗口里，监控可能按事件在中间位置另生成了一份（同一个文件，撤销前查过原位置没有同名的），清掉别留两份
+    // 一样的是只改了大小写 / Unicode 写法、而本地的盘不分：名字留着原来的，只改下面的内容
+    if (from !== to) {
+      await fsp.mkdir(path.dirname(to), { recursive: true });
+      await fsp.rename(from, to);
+      if (oldMatch) await removeEmptyParents(path.dirname(from), oldMatch.saveDir);
+    }
+    // 从主路径挪的：撤销先挪回再改名的窗口里，监控可能按事件在中间位置另生成了一份（同一个文件，撤销前查过原位置没有同名的），清掉别留两份。
+    // 比的是本地的名字：目录只改了大小写、本地的盘又不分时，中间位置就是刚挪过去的这一份，按网盘的路径比会把它删了
     if (op.oldPathAlt && !op.isDir) {
       const altMatch = matchTask(ctx, op.oldPathAlt);
-      const alt = altMatch ? localOf(altMatch) : null;
+      const alt = altMatch ? await localOf(altMatch) : null;
       if (alt && alt !== from && alt !== to && (await pathExists(alt))) await fsp.rm(alt, { force: true });
     }
     if (!op.isDir && to.endsWith(".strm")) {
-      await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), path.join(newMatch.saveDir, newMatch.relPath), {
+      await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), to, {
         displayPath: newMatch.relPath,
         strmPrefix: newMatch.task.strmPrefix,
         enablePathEncoding: newMatch.task.enablePathEncoding,
@@ -68,7 +73,7 @@ export async function mirrorRelocate(op: { oldPath: string; newPath: string; isD
     return "moved";
   }
   if (!op.isDir && to && newMatch && to.endsWith(".strm")) {
-    await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), path.join(newMatch.saveDir, newMatch.relPath), {
+    await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), to, {
       displayPath: newMatch.relPath,
       strmPrefix: newMatch.task.strmPrefix,
       enablePathEncoding: newMatch.task.enablePathEncoding,
@@ -86,7 +91,7 @@ export async function mirrorDelete(panPath: string, deps: MirrorDeps): Promise<b
   const ctx = { tasks: deps.tasks, settings: deps.settings };
   const match = matchTask(ctx, panPath);
   if (!match) return false;
-  const local = localPathFor(match, ctx, match.relPath);
+  const local = await localPathFor(match, ctx, match.relPath);
   if (!local || !(await pathExists(local))) return false;
   await fsp.rm(local, { force: true });
   await removeEmptyParents(path.dirname(local), match.saveDir);
@@ -97,9 +102,9 @@ export async function mirrorDelete(panPath: string, deps: MirrorDeps): Promise<b
 export async function mirrorRmdir(dirPath: string, deps: MirrorDeps): Promise<boolean> {
   const match = matchTask({ tasks: deps.tasks }, dirPath);
   if (!match || !match.relPath) return false;
-  const local = path.join(match.saveDir, match.relPath);
+  const local = await onDisk(match.saveDir, match.relPath);
   try {
-    const entries = await fsp.readdir(local);
+    const entries = await listDirents(local);
     if (entries.length > 0) return false;
     await fsp.rmdir(local);
     await removeEmptyParents(path.dirname(local), match.saveDir);

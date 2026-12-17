@@ -38,6 +38,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { removeEmptyParents } from "../../lib/fs.js";
 import { matchTask } from "../life/handlers.js";
+import { onDisk } from "../strm/local-names.js";
 import { mirrorDelete } from "../strm/mirror.js";
 import { accountIssueOf, driveErrorFacts } from "../drive/errors.js";
 import { providerForAccount } from "../drive/registry.js";
@@ -1033,7 +1034,7 @@ async function removeLocalMirrorReal(account: string, panPath: string, isDir: bo
   const match = matchTask({ tasks }, panPath);
   if (!match || !match.relPath) return false;
   if (isDir !== false) {
-    const local = path.join(match.saveDir, match.relPath);
+    const local = await onDisk(match.saveDir, match.relPath);
     const stat = await fsp.stat(local).catch(() => null);
     if (stat?.isDirectory()) {
       await fsp.rm(local, { recursive: true, force: true });

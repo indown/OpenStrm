@@ -39,7 +39,7 @@ import { readAppSettings } from "../../db/repositories/settings.js";
 import { mapLimit } from "../../lib/async.js";
 import { isAbortError } from "../../lib/errors.js";
 import { forEachLimit, unrefTimer } from "../../lib/rx.js";
-import { isDirectoryEntry, pathExists, readTextCapped, removeEmptyParents, walkTree } from "../../lib/fs.js";
+import { isDirectoryEntry, listDirents, pathExists, readTextCapped, removeEmptyParents, walkTree } from "../../lib/fs.js";
 import { HttpError, upstreamError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { resolveInDataDir } from "../../paths.js";
@@ -48,7 +48,8 @@ import { scheduleEmbyRefresh } from "../media-server.js";
 import { isTaskRunning } from "../task/registry.js";
 import { RemoteDirNotFoundError, type DriveProvider } from "../drive/types.js";
 import { episodeKey, inspectStrm, isForeignStrm, showDirOf, type StrmInspection } from "./inspect.js";
-import { decodeSegments, extOf, extSet, stripStrmExt, toStrmPath } from "./naming.js";
+import { matchLocalNames, nameKeyOn } from "./local-names.js";
+import { extOf, extSet, stripStrmExt, toStrmPath } from "./naming.js";
 import { hasReleaseNoise } from "../organize/parse-name.js";
 import { cachedProbesByPath, mediaBrief } from "../media/probe.js";
 import { normalizePath } from "../drive/types.js";
@@ -304,7 +305,7 @@ export async function listDir(task: TaskDefinition, rel: string): Promise<StrmLi
   const mp = await resolveManagedPath(task, rel);
   let entries: Dirent[];
   try {
-    entries = await fsp.readdir(mp.full, { withFileTypes: true });
+    entries = await listDirents(mp.full);
   } catch (err) {
     const code = errno(err);
     if (code === "ENOENT" && !mp.rel) return { path: "", exists: false, entries: [] };
@@ -349,15 +350,14 @@ export async function readStrm(task: TaskDefinition, rel: string): Promise<StrmF
 /**
  * strm 指向的网盘绝对路径，查探测缓存用。和整理页写缓存时的路径（run-state.ts 的 absOf）同一口径：originPath 归一、后面的段原样，
  * 段首尾的空白留着（normalizePath 会削掉，削了就查不到了）。
- *   - 内容和应有的一字不差：按本地路径算；解析得出的按任务的编码开关解码（整理页记的是解码后的路径）；
+ *   - 内容和应有的一字不差、或者解析得出的：就是它（inspectStrm 给的都是解码后的路径，整理页记的也是）；
  *   - 只有前缀对不上（换过前缀 / 挂载路径）才用应有的兜底；文件名对不上的是指向了别的文件，拿应有的那个文件的信息充数会张冠李戴；
  *   - 共用输出目录的兄弟任务的 strm 不是这个账号的文件，不查
  */
 function remoteAbsOf(task: TaskDefinition, i: StrmInspection, content: string, siblings: TaskDefinition[]): string | null {
   if (siblings.length > 0 && isForeignStrm(content, task, siblings)) return null;
-  let r = i.matches || i.reason === "prefix-mismatch" ? i.expectedRemote : i.actualRemote;
+  const r = i.matches || i.reason === "prefix-mismatch" ? i.expectedRemote : i.actualRemote;
   if (!r) return null;
-  if (task.enablePathEncoding && r !== i.expectedRemote) r = decodeSegments(r);
   const rawOrigin = task.originPath.replace(/^\/+|\/+$/g, "");
   const rel = r === rawOrigin ? "" : r.startsWith(`${rawOrigin}/`) ? r.slice(rawOrigin.length + 1) : null;
   if (rel === null) return `/${r.split("/").filter(Boolean).join("/")}`;
@@ -471,7 +471,7 @@ export async function scan(task: TaskDefinition, rel: string): Promise<StrmScanR
     if (truncated) return 0;
     let entries: Dirent[];
     try {
-      entries = await fsp.readdir(dirFull, { withFileTypes: true });
+      entries = await listDirents(dirFull);
     } catch {
       return 0;
     }
@@ -678,6 +678,27 @@ export async function rewrite(task: TaskDefinition, rel: string, opts: { dryRun:
 
 /* ------------------------------- 重新生成 ------------------------------- */
 
+/**
+ * 本地目录在网盘上是另一种写法时，网盘那种写法（相对任务目录）；没有是 null。按本地的名字在网盘上找不到时才问：
+ * macOS、Windows 的盘留着先建的那种写法（见 local-names.ts），网盘上可能是另一种，从任务目录起逐层找。
+ * Linux 上两种写法是两个目录，不能拿别的充数，不用找
+ */
+async function remoteSpelling(task: TaskDefinition, provider: DriveProvider, mp: ManagedPath): Promise<string | null> {
+  const key = await nameKeyOn(mp.root);
+  if (!key) return null;
+  let node = await provider.resolvePath(task.originPath);
+  const names: string[] = [];
+  for (const seg of mp.rel.split("/")) {
+    if (!node?.isDir) return null;
+    const dirs = (await provider.listDir(node.id)).filter((e) => e.isDir);
+    const hit = dirs.find((e) => e.name === seg) ?? dirs.find((e) => key(e.name) === key(seg));
+    if (!hit) return null;
+    names.push(hit.name);
+    node = { id: hit.id, isDir: true };
+  }
+  return names.join("/");
+}
+
 export async function regenerate(
   task: TaskDefinition,
   provider: DriveProvider,
@@ -691,28 +712,39 @@ export async function regenerate(
     const foreign = foreignUnder(nestedForeignRoots(task, tasks), mp.rel);
     const siblings = sameRootSiblings(task, tasks);
     const strmExts = extSet(readAppSettings().strmExtensions);
-    const remoteDir = `${task.originPath}/${mp.rel}`;
+    let remoteDir = `${task.originPath}/${mp.rel}`;
 
     // 先读网盘再动本地：读失败（超时、封控、cookie 失效）时本地一个字节都不该少
     let files: string[];
     try {
-      files = await provider.listSubtree(remoteDir);
+      files = await provider.listSubtree(remoteDir).catch(async (err: unknown) => {
+        const other = err instanceof RemoteDirNotFoundError ? await remoteSpelling(task, provider, mp) : null;
+        if (other === null || other === mp.rel) throw err;
+        remoteDir = `${task.originPath}/${other}`;
+        return provider.listSubtree(remoteDir);
+      });
     } catch (err) {
       if (err instanceof RemoteDirNotFoundError) throw new HttpError(404, err.message);
       if (err instanceof HttpError) throw err;
       throw upstreamError(errMsg(err));
     }
     const wanted = files.filter((f) => strmExts.has(extOf(f)));
-    const keep = new Set(wanted.map((f) => toStrmPath(f)));
     let generated = 0;
     let skipped = 0;
     let removed = 0;
 
     await fsp.mkdir(mp.full, { recursive: true });
+    const names = await matchLocalNames(mp.root, async () => {
+      const local: string[] = [];
+      for await (const e of walkTree(mp.full)) local.push(e.rel);
+      return { remote: wanted.map(toStrmPath), local };
+    });
+    /** 一个网盘文件的 strm 在本地叫什么：已经有只差写法的就用它的名字，不然写进去之后认不出来，会当多余的删掉 */
+    const localOf = (f: string) => names?.locate(toStrmPath(f)) ?? toStrmPath(f);
+    const keep = new Set(wanted.map(localOf));
     for (const f of wanted) {
-      // savePath 是网盘文件名（带原扩展名），writeStrm 自己换成 .strm
-      const savePath = path.join(mp.full, ...f.split("/"));
-      if (opts.mode === "fill" && (await pathExists(toStrmPath(savePath)))) {
+      const savePath = path.join(mp.full, ...localOf(f).split("/"));
+      if (opts.mode === "fill" && (await pathExists(savePath))) {
         skipped++;
         continue;
       }

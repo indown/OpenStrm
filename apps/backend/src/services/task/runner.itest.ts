@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import http from "node:http";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
 import { deleteAccount, insertAccount, listAccounts, replaceAccounts, updateAccount } from "../../db/repositories/accounts.js";
@@ -17,6 +18,7 @@ import { deleteTask, insertTask, updateTask } from "../../db/repositories/tasks.
 import { deleteTaskExecution, getTaskExecution, getTaskHistory } from "../task-history.js";
 import { resetThrottle } from "../throttle.js";
 import { FakeCd2 } from "../../test/fake-cd2.js";
+import { diskFolds, NFC, NFD, onFoldingDisk } from "../../test/spelling.js";
 import { __test_resetCd2Tokens } from "../cd2/client.js";
 import { clearQuarkCaches, QUARK_UA, setQuarkApiBase } from "../quark/client.js";
 import { cancelRunningTask, isTaskRunning, waitForTaskStart } from "./registry.js";
@@ -678,5 +680,228 @@ test("CloudDrive2 账号整条跑通：逐层强制刷新列目录、strm 内容
     deleteAccount("nas-cd2");
     fs.rmSync(dir, { recursive: true, force: true });
     await fake.stop();
+  }
+});
+
+/* ---- 同一个名字的两种写法（issue #14，.claude/plans/unicode-names.md）---- */
+
+const ORIGIN_UNI = "/media/Uni";
+const f = (name: string) => ({ name, is_dir: false });
+const dirOf = (name: string) => ({ name, is_dir: true });
+
+/** 起一个任务，网盘上是 remote（目录 → 文件名），本地先放好 local（相对路径 → 内容） */
+function uniTask(name: string, extraFilesMode: "ignore" | "delete", remote: Record<string, string[]>, local: Record<string, string>) {
+  const id = `${TASK}-uni-${name}`;
+  const origin = `${ORIGIN_UNI}/${name}`;
+  tree[origin] = Object.keys(remote).map(dirOf);
+  for (const [dir, files] of Object.entries(remote)) tree[`${origin}/${dir}`] = files.map(f);
+  const root = path.join(process.env.DATA_DIR!, TASK, `uni-${name}`);
+  for (const [rel, content] of Object.entries(local)) {
+    const full = path.join(root, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  insertTask({ id, account: "ol", accountType: "openlist", originPath: origin, targetPath: `${TASK}/uni-${name}`, strmPrefix: "/pan", extraFilesMode, removeExtraFiles: extraFilesMode !== "ignore" });
+  return {
+    origin,
+    /** 这一轮写了哪些、删了几个；什么都没做是 null */
+    async sync(): Promise<{ wrote: string[]; deleted: number } | null> {
+      const before = getTaskHistory(id).length;
+      const res = await startTask(id);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      await waitFor(() => !isTaskRunning(id), "任务结束");
+      if (getTaskHistory(id).length === before) return null;
+      await waitFor(() => getTaskHistory(id)[0]?.status !== "running", "历史收尾");
+      const h = getTaskExecution(getTaskHistory(id)[0].id)!;
+      const wrote = h.logs.map((l) => JSON.parse(l) as { filePath?: string; percent?: number }).filter((l) => l.filePath && l.percent === 100).map((l) => l.filePath!);
+      return { wrote: wrote.sort(), deleted: h.summary.deletedFiles };
+    },
+    read: (rel: string) => fs.readFileSync(path.join(root, ...rel.split("/")), "utf8"),
+    has: (rel: string) => fs.existsSync(path.join(root, ...rel.split("/"))),
+    names: (rel = "") => fs.readdirSync(path.join(root, ...rel.split("/"))).sort(),
+    write: (rel: string, content: string) => fs.writeFileSync(path.join(root, ...rel.split("/")), content),
+    done() {
+      for (const h of getTaskHistory(id)) deleteTaskExecution(h.id);
+      deleteTask(id);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("本地和网盘只差写法、盘认作同一个（macOS）：不重写、不重新下载盖掉本地改过的 nfo；网盘后来换了写法，只改 strm 内容", async () => {
+  await onFoldingDisk(async () => {
+    const t = uniTask(
+      "ignore",
+      "ignore",
+      { [NFD]: ["film.mkv", `${NFD}.mkv`, `${NFD}.nfo`], "The Matrix": ["The Matrix.mkv"] },
+      {
+        [`${NFC}/film.strm`]: `/pan/${ORIGIN_UNI}/ignore/${NFD}/film.mkv`,
+        [`${NFC}/${NFC}.strm`]: `/pan/${ORIGIN_UNI}/ignore/${NFD}/${NFD}.mkv`,
+        [`${NFC}/${NFC}.nfo`]: "本地改过的",
+        "the matrix/the matrix.strm": `/pan/${ORIGIN_UNI}/ignore/The Matrix/The Matrix.mkv`,
+      },
+    );
+    try {
+      assert.equal(await t.sync(), null, "两边其实一样，没有要做的");
+      assert.equal(t.read(`${NFC}/${NFC}.nfo`), "本地改过的");
+
+      // 新加的一集落进原来那个目录，名字还是本地的写法；再跑一轮就没有要做的了
+      tree[`${t.origin}/${NFD}`].push(f("new.mkv"));
+      assert.deepEqual((await t.sync())?.wrote, [`${NFD}/new.mkv`]);
+      assert.deepEqual(t.names(), [NFC, "the matrix"].sort());
+      assert.equal(await t.sync(), null);
+
+      // 内容里是旧写法（网盘上改过写法 / 大小写）：名字动不了，内容要跟着改，不然播不了
+      t.write(`${NFC}/${NFC}.strm`, `/pan/${t.origin}/${NFC}/${NFC}.mkv`);
+      t.write("the matrix/the matrix.strm", `/pan/${t.origin}/the matrix/the matrix.mkv`);
+      assert.deepEqual((await t.sync())?.wrote, ["The Matrix/The Matrix.mkv", `${NFD}/${NFD}.mkv`].sort());
+      assert.equal(t.read(`${NFC}/${NFC}.strm`), `/pan/${t.origin}/${NFD}/${NFD}.mkv`);
+      assert.equal(t.read("the matrix/the matrix.strm"), `/pan/${t.origin}/The Matrix/The Matrix.mkv`);
+      assert.equal(await t.sync(), null);
+    } finally {
+      t.done();
+    }
+  });
+});
+
+test("名字逐字对得上、内容还是旧写法（网盘后来改成了和本地一样的那种，macOS）：内容跟着改，不然播不了", async () => {
+  await onFoldingDisk(async () => {
+    const t = uniTask("stale", "ignore", { [NFC]: [`${NFC}.mkv`, "film.mkv"], 中文: ["甲.mkv"] }, {
+      [`${NFC}/${NFC}.strm`]: `/pan/${ORIGIN_UNI}/stale/${NFD}/${NFD}.mkv`,
+      [`${NFC}/film.strm`]: `/pan/${ORIGIN_UNI}/stale/${NFD}/film.mkv`,
+      "中文/甲.strm": "手改过的，别动",
+    });
+    try {
+      assert.deepEqual((await t.sync())?.wrote, [`${NFC}/${NFC}.mkv`, `${NFC}/film.mkv`].sort());
+      assert.equal(t.read(`${NFC}/${NFC}.strm`), `/pan/${t.origin}/${NFC}/${NFC}.mkv`);
+      assert.equal(t.read("中文/甲.strm"), "手改过的，别动", "只有一种写法的名字，对得上就是对得上");
+      assert.equal(await t.sync(), null);
+    } finally {
+      t.done();
+    }
+  });
+});
+
+test("开了清理、盘认作同一个（macOS）：只删真多余的，别的不先删再建", async () => {
+  await onFoldingDisk(async () => {
+    const t = uniTask(
+      "delete",
+      "delete",
+      { [NFD]: [`${NFD}.mkv`, `${NFD}.nfo`] },
+      { [`${NFC}/${NFC}.strm`]: `/pan/${ORIGIN_UNI}/delete/${NFD}/${NFD}.mkv`, [`${NFC}/${NFC}.nfo`]: "本地改过的", [`${NFC}/gone.strm`]: "x" },
+    );
+    try {
+      const before = getTaskHistory(`${TASK}-uni-delete`).length;
+      assert.equal(await t.sync(), null);
+      assert.equal(getTaskHistory(`${TASK}-uni-delete`).length, before);
+      assert.deepEqual(t.names(NFC), [`${NFC}.nfo`, `${NFC}.strm`]);
+      assert.equal(t.read(`${NFC}/${NFC}.nfo`), "本地改过的");
+    } finally {
+      t.done();
+    }
+  });
+});
+
+test("网盘上两个看着一样的目录并存、本地只有一个：两边的文件都算有，不来回写也不删；新加的落进同一个目录", async () => {
+  await onFoldingDisk(async () => {
+    const at = (dir: string, name: string) => `/pan/${ORIGIN_UNI}/twins/${dir}/${name}.mkv`;
+    const t = uniTask("twins", "delete", { [NFC]: ["a.mkv", `${NFC}.mkv`], [NFD]: ["b.mkv", `${NFD}.mkv`] }, {
+      [`${NFC}/a.strm`]: at(NFC, "a"),
+      [`${NFC}/b.strm`]: at(NFD, "b"),
+      // 同名的两个只放得下一个：内容是哪个的都行，别每轮换
+      [`${NFC}/${NFC}.strm`]: at(NFD, NFD),
+    });
+    try {
+      assert.equal(await t.sync(), null);
+      assert.equal(t.read(`${NFC}/${NFC}.strm`), at(NFD, NFD));
+      tree[`${t.origin}/${NFD}`].push(f("c.mkv"));
+      assert.deepEqual(await t.sync(), { wrote: [`${NFD}/c.mkv`], deleted: 0 });
+      assert.deepEqual(t.names(), [NFC]);
+      assert.deepEqual(t.names(NFC), ["a.strm", "b.strm", "c.strm", `${NFC}.strm`].sort());
+      assert.equal(await t.sync(), null);
+    } finally {
+      t.done();
+    }
+  });
+});
+
+test("从空的开始同步两个看着一样的目录：都落进一个目录，同名的只写一份，第二轮没有要做的", async () => {
+  await onFoldingDisk(async () => {
+    const t = uniTask("twins-fresh", "delete", { [NFC]: ["a.mkv", `${NFC}.mkv`], [NFD]: ["b.mkv", `${NFD}.mkv`] }, {});
+    try {
+      assert.equal((await t.sync())?.wrote.length, 3);
+      assert.equal(t.names().length, 1);
+      assert.equal(t.names(t.names()[0]).length, 3);
+      assert.equal(await t.sync(), null);
+    } finally {
+      t.done();
+    }
+  });
+});
+
+test("两个任务共用一个本地目录、盘不分写法：别的任务写的 strm 不当成旧的改掉，不然两边每轮互相改（评审）", async () => {
+  await onFoldingDisk(async () => {
+    const a = uniTask("shared", "ignore", { [NFC]: [`${NFC}.mkv`] }, {});
+    const id = `${TASK}-uni-shared-b`;
+    tree[`${ORIGIN_UNI}/other`] = [dirOf(NFC)];
+    tree[`${ORIGIN_UNI}/other/${NFC}`] = [f(`${NFC}.mkv`)];
+    insertTask({ id, account: "ol", accountType: "openlist", originPath: `${ORIGIN_UNI}/other`, targetPath: `${TASK}/uni-shared`, strmPrefix: "/pan2", extraFilesMode: "ignore" });
+    try {
+      assert.equal((await a.sync())?.wrote.length, 1);
+      const mine = a.read(`${NFC}/${NFC}.strm`);
+      assert.equal((await startTask(id)).body.message, "no files to download");
+      assert.equal(a.read(`${NFC}/${NFC}.strm`), mine);
+      assert.equal(await a.sync(), null);
+    } finally {
+      for (const h of getTaskHistory(id)) deleteTaskExecution(h.id);
+      deleteTask(id);
+      a.done();
+    }
+  });
+});
+
+/** 让列某个目录失败 times 次 */
+async function withFailingReaddir(dir: string, times: number, code: string, fn: () => Promise<void>): Promise<void> {
+  const real = fsp.readdir;
+  let left = times;
+  fsp.readdir = (async (p: string, opts: object) => {
+    if (p === dir && left-- > 0) throw Object.assign(new Error(code), { code });
+    return (real as (p: string, opts: object) => Promise<unknown>)(p, opts);
+  }) as unknown as typeof fsp.readdir;
+  try {
+    await fn();
+  } finally {
+    fsp.readdir = real;
+  }
+}
+
+test("本地目录列不出来不等于空的：头一次报不存在的（macOS 的 Docker）再列一次就好；一直列不了的，开了清理也不当多余的删掉", async () => {
+  const t = uniTask("unreadable", "delete", { Show: ["e1.mkv"] }, { "Show/e1.strm": `/pan/${ORIGIN_UNI}/unreadable/Show/e1.mkv` });
+  const dir = path.join(process.env.DATA_DIR!, TASK, "uni-unreadable", "Show");
+  try {
+    await withFailingReaddir(dir, 1, "ENOENT", async () => assert.equal(await t.sync(), null));
+
+    fs.writeFileSync(path.join(dir, "本地加的.txt"), "别删");
+    tree[`${t.origin}`] = [dirOf("Other")];
+    tree[`${t.origin}/Other`] = [f("x.mkv")];
+    await withFailingReaddir(dir, 99, "EIO", async () => assert.equal((await t.sync())?.deleted, 0));
+    assert.deepEqual(t.names("Show"), ["e1.strm", "本地加的.txt"]);
+    assert.equal((await t.sync()) ?? "清理了", "清理了", "列得出来了：网盘上没有的照删");
+    assert.equal(t.has("Show"), false);
+  } finally {
+    t.done();
+  }
+});
+
+test("盘分得清两种写法（Linux）：照旧是两个文件——「忽略」留着旧的、「删除」删掉旧的", { skip: diskFolds ? "这块盘不分两种写法" : false }, async () => {
+  for (const mode of ["ignore", "delete"] as const) {
+    const t = uniTask(`linux-${mode}`, mode, { [NFD]: ["film.mkv"] }, { [`${NFC}/film.strm`]: "旧的" });
+    try {
+      assert.deepEqual(await t.sync(), { wrote: [`${NFD}/film.mkv`], deleted: mode === "delete" ? 1 : 0 });
+      assert.deepEqual(t.names(), mode === "delete" ? [NFD] : [NFC, NFD].sort());
+      assert.equal(await t.sync(), null);
+    } finally {
+      t.done();
+    }
   }
 });

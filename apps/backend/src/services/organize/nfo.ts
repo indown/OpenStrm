@@ -6,8 +6,8 @@
  *   - season 和其它根：没有作品 id。发布组自带的纯文本说明没有根元素，什么都不给。
  * nfo 多半是上传者的刮削器写的，不一定对：识别时拿 TMDB 详情和 nfo 自己写的标题核对（identify.ts）。
  */
-import path from "node:path";
 import { readTextCapped } from "../../lib/fs.js";
+import { onDisk } from "../strm/local-names.js";
 import type { KnownId } from "./identify.js";
 import type { Unit } from "./units.js";
 
@@ -110,7 +110,7 @@ export async function nfoEvidence(saveDir: string | null, unit: Unit): Promise<K
     .filter((f) => f.kind === "nfo" && !f.inExtrasDir && !RE_SEASON_NFO.test(f.name))
     .sort((a, b) => Number(!RE_WORK_NFO.test(a.name)) - Number(!RE_WORK_NFO.test(b.name)) || depthOf(a.path) - depthOf(b.path) || a.path.localeCompare(b.path));
   for (const f of nfos.slice(0, MAX_NFO_READS)) {
-    const text = await readTextCapped(path.join(saveDir, ...f.path.split("/")), 256 * 1024).catch(() => null);
+    const text = await readTextCapped(await onDisk(saveDir, f.path), 256 * 1024).catch(() => null);
     const facts = text ? readNfoFacts(text) : null;
     if (!facts?.tmdbId) continue;
     return {

@@ -41,8 +41,9 @@ import { DATA_DIR } from "../../paths.js";
 import { releaseTaskStart, reserveTaskStart } from "../../services/task/registry.js";
 import { setDriveProviderFactory } from "../../services/drive/registry.js";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { NFC, NFD } from "../../test/spelling.js";
 import { verify, verify$ } from "../../services/strm/manage.js";
-import { resetPostersAcrossTasks, settlePostersAcrossTasks } from "../../services/strm/poster.js";
+import { resetPostersAcrossTasks, scanLocalWorks, settlePostersAcrossTasks } from "../../services/strm/poster.js";
 import type { DriveEntry } from "../../services/drive/types.js";
 
 let app: FastifyInstance;
@@ -422,6 +423,22 @@ test("海报：本地图片 / 目录名 id 标签 / 整理记录三级都能拿�
     assert.equal(res.json<StrmPosterResult>().unreachable, undefined);
   } finally {
     deleteRun("run-poster");
+  }
+});
+
+test("海报和「本地已有」：整理记录和本地目录只差 Unicode 写法也认得出（issue #14）", async () => {
+  const lib = isolatedLibrary("r-spelling");
+  replaceTasks([t115, tOl, tPoster, lib.task]);
+  insertRun({ id: "run-spelling", taskId: lib.task.id, accountName: "acc", scopePath: "", scopePaths: [], mode: "manual", trigger: "manual" });
+  replaceUnits("run-spelling", [organizedUnit("run-spelling", NFC)]);
+  lib.put(`${NFD}/Season 1/S01E01.strm`);
+  try {
+    const { posters } = (await post("/api/strm/posters", { taskId: lib.task.id, paths: [NFD] })).json<StrmPosterResult>();
+    assert.equal(posters[NFD]?.url, "https://image.tmdb.org/t/p/w500/run.jpg");
+    assert.deepEqual((await scanLocalWorks([lib.task])).map((w) => [w.rel, w.tmdbId]), [[NFD, 99]]);
+  } finally {
+    deleteRun("run-spelling");
+    lib.cleanup();
   }
 });
 

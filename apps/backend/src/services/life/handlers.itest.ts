@@ -14,6 +14,7 @@ import { DATA_DIR } from "../../paths.js";
 import type { ChangeEvent } from "../drive/types.js";
 import { strmContent } from "../strm/naming.js";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { NFC, NFD, onFoldingDisk } from "../../test/spelling.js";
 import { handleCreate, handleMove, handleNewFolder, handleRemove, handleRename, type LifeContext } from "./handlers.js";
 
 const account: AccountInfo = { accountType: "quark", name: "q", cookie: "x" };
@@ -187,6 +188,32 @@ test("目录改名：旧版 encodeURI 写的 strm 和新版按段编码的都能
   const expect = (name: string) => `http://h:5244/d/enc/Tom%20%26%20Jerry%20(1940)/${name}`;
   assert.equal(fs.readFileSync(path.join(newDir, "ep1 a.strm"), "utf8"), expect("ep1%20a.mkv"), "旧写法的文件也要改写，且改成新编码");
   assert.equal(fs.readFileSync(path.join(newDir, "ep2 b.strm"), "utf8"), expect("ep2%20b.mkv"));
+});
+
+test("本地已经有只差写法的目录、盘又不分（macOS，issue #14）：新增、改名、删除都落在它头上，用的是它在本地的名字", async () => {
+  const at = (rel: string) => path.join(tvDir, ...rel.split("/"));
+  await onFoldingDisk(async () => {
+    fs.mkdirSync(at(NFC), { recursive: true });
+    const created = await handleCreate(ctx, ev({ kind: "create", path: `/tv/${NFD}/e1.mkv` }));
+    assert.equal(created.status, "done", created.detail);
+    assert.deepEqual(fs.readdirSync(at(NFC)), ["e1.strm"]);
+    assert.equal(fs.readFileSync(at(`${NFC}/e1.strm`), "utf8"), `/mnt/pan/tv/${NFD}/e1.mkv`);
+
+    // 网盘上目录只改了写法：macOS 的 Docker 里改名会报 EINVAL，也没必要改；内容要改成新路径，不然播不了
+    const respelled = await handleRename(ctx, ev({ kind: "rename", path: `/tv/${NFC}`, oldPath: `/tv/${NFD}`, isDir: true }));
+    assert.equal(respelled.status, "done", respelled.detail);
+    assert.equal(fs.readFileSync(at(`${NFC}/e1.strm`), "utf8"), `/mnt/pan/tv/${NFC}/e1.mkv`);
+
+    // 新增整个目录：里面的文件也进本地已有的那个
+    drive.tree.addFile(`/tv/${NFD}/S1/e2.mkv`);
+    await handleCreate(ctx, ev({ kind: "create", path: `/tv/${NFD}`, isDir: true, nodeId: drive.tree.get(`/tv/${NFD}`)!.id }));
+    assert.equal(fs.readFileSync(at(`${NFC}/S1/e2.strm`), "utf8"), `/mnt/pan/tv/${NFD}/S1/e2.mkv`);
+
+    assert.equal((await handleRemove(ctx, ev({ kind: "remove", path: `/tv/${NFD}/e1.mkv` }))).status, "done");
+    assert.equal(fs.existsSync(at(`${NFC}/e1.strm`)), false);
+    assert.equal((await handleRemove(ctx, ev({ kind: "remove", path: `/tv/${NFD}`, isDir: true }))).status, "done");
+    assert.equal(fs.existsSync(at(NFC)), false);
+  });
 });
 
 test("下载类文件（nfo）整个落盘，直链带的请求头一起发出去", async () => {

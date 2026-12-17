@@ -17,7 +17,8 @@ import { scheduleForAccount } from "../throttle.js";
 import { normalizePath, RemoteDirNotFoundError, type ChangeEvent, type DriveEntry, type DriveProvider } from "../drive/types.js";
 import { resolveInDataDir } from "../../paths.js";
 import { decodeSegments, strmContent, toStrmPath } from "../strm/naming.js";
-import { isDirectoryEntry, pathExists, removeEmptyParents } from "../../lib/fs.js";
+import { isDirectoryEntry, listDirents, pathExists, removeEmptyParents } from "../../lib/fs.js";
+import { onDisk, type Listings } from "../strm/local-names.js";
 import { isStagingDir } from "../strm/staging.js";
 import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
 import { addGoneStrm } from "../../db/repositories/meta-sync.js";
@@ -129,23 +130,22 @@ function noteStrmGone(ctx: Pick<LifeContext, "settings" | "provider">, match: Ta
  * 本地有没有这个元数据文件：文件名不分大小写（同双向同步的配对规则）。115 上传会把扩展名改成小写，
  * 本地的 Poster.JPG 传上去回来的事件是 Poster.jpg，按原名找会以为没有、再下一份
  */
-async function localHasMeta(saveDir: string, relFile: string): Promise<boolean> {
-  const full = path.join(saveDir, relFile);
+async function localHasMeta(saveDir: string, relFile: string, listings?: Listings): Promise<boolean> {
+  const full = await onDisk(saveDir, relFile, listings);
   if (await pathExists(full)) return true;
   const want = path.basename(relFile).toLowerCase();
   try {
-    return (await fsp.readdir(path.dirname(full))).some((name) => name.toLowerCase() === want);
+    return (await listDirents(path.dirname(full))).some((e) => e.name.toLowerCase() === want);
   } catch {
     return false;
   }
 }
 
-/** 本地对应文件的最终落盘路径（strm 类换扩展名，下载类保持原名） */
-export function localPathFor(match: TaskMatch, ctx: Pick<LifeContext, "settings">, relFile: string): string | null {
+/** 本地对应文件的最终落盘路径（strm 类换扩展名，下载类保持原名）；本地已经有只差写法的，用它在本地的名字（strm/local-names.ts） */
+export async function localPathFor(match: TaskMatch, ctx: Pick<LifeContext, "settings">, relFile: string, listings?: Listings): Promise<string | null> {
   const ext = extOf(relFile);
-  const full = path.join(match.saveDir, relFile);
-  if (strmExts(ctx).has(ext)) return toStrmPath(full);
-  if (downloadExts(ctx).has(ext)) return full;
+  if (strmExts(ctx).has(ext)) return onDisk(match.saveDir, toStrmPath(relFile), listings);
+  if (downloadExts(ctx).has(ext)) return onDisk(match.saveDir, relFile, listings);
   return null;
 }
 
@@ -170,11 +170,12 @@ async function materializeFile(
   relFile: string,
   panPath: string,
   token: string | undefined,
+  listings?: Listings,
 ): Promise<"strm" | "download" | "skip"> {
-  const ext = extOf(relFile);
-  const savePath = path.join(match.saveDir, relFile);
+  const savePath = await localPathFor(match, ctx, relFile, listings);
+  if (!savePath) return "skip";
 
-  if (strmExts(ctx).has(ext)) {
+  if (strmExts(ctx).has(extOf(relFile))) {
     await writeStrm(strmUrlFor(match.task, relFile), savePath, {
       displayPath: relFile,
       strmPrefix: match.task.strmPrefix,
@@ -183,20 +184,16 @@ async function materializeFile(
     return "strm";
   }
 
-  if (downloadExts(ctx).has(ext)) {
-    const link = await ctx.provider.downloadLink(panPath, { token, signal: ctx.signal });
-    if (!link.url) return "skip";
-    // 和同步任务的下载共用这个账号的「文件下载并发数」：监控自己是一个一个下，同时在跑的同步任务可不是
-    await scheduleForAccount(
-      ctx.provider.account.name,
-      "download",
-      () => downloadFile(link.url, savePath, { displayPath: relFile, headers: link.headers }),
-      ctx.signal,
-    );
-    return "download";
-  }
-
-  return "skip";
+  const link = await ctx.provider.downloadLink(panPath, { token, signal: ctx.signal });
+  if (!link.url) return "skip";
+  // 和同步任务的下载共用这个账号的「文件下载并发数」：监控自己是一个一个下，同时在跑的同步任务可不是
+  await scheduleForAccount(
+    ctx.provider.account.name,
+    "download",
+    () => downloadFile(link.url, savePath, { displayPath: relFile, headers: link.headers }),
+    ctx.signal,
+  );
+  return "download";
 }
 
 const MAX_WALK_ENTRIES = 20_000;
@@ -213,6 +210,7 @@ async function materializeFolder(
 ): Promise<{ strm: number; download: number }> {
   const counters = { strm: 0, download: 0 };
   const queue: Array<{ id: string; panPath: string }> = [{ id: folderId, panPath: folderPanPath }];
+  const listings: Listings = new Map();
   let visited = 0;
 
   while (queue.length > 0) {
@@ -244,9 +242,9 @@ async function materializeFolder(
       const childMatch = matchTask(ctx, childPan);
       if (!childMatch) continue;
       // 双向同步档：同单个文件的新增事件，本地已经有的元数据不下（不然会把 Emby 刚改写的本地盖掉，或者多下一份小写扩展名的）
-      if (isMetaSynced(ctx, childMatch.task, childMatch.relPath) && (await localHasMeta(childMatch.saveDir, childMatch.relPath))) continue;
+      if (isMetaSynced(ctx, childMatch.task, childMatch.relPath) && (await localHasMeta(childMatch.saveDir, childMatch.relPath, listings))) continue;
       try {
-        const kind = await materializeFile(ctx, childMatch, childMatch.relPath, childPan, e.token);
+        const kind = await materializeFile(ctx, childMatch, childMatch.relPath, childPan, e.token, listings);
         if (kind === "strm") counters.strm++;
         else if (kind === "download") counters.download++;
       } catch (err) {
@@ -294,7 +292,7 @@ export async function rewriteStrmPrefixUnder(
   const walk = async (cur: string): Promise<void> => {
     let items: Dirent[];
     try {
-      items = await fsp.readdir(cur, { withFileTypes: true });
+      items = await listDirents(cur);
     } catch {
       return;
     }
@@ -371,7 +369,7 @@ export async function handleRemove(ctx: LifeContext, ev: ChangeEvent): Promise<H
 
   if (!ev.isDir) noteStrmGone(ctx, match);
 
-  const target = ev.isDir ? path.join(match.saveDir, match.relPath) : localPathFor(match, ctx, match.relPath);
+  const target = ev.isDir ? await onDisk(match.saveDir, match.relPath) : await localPathFor(match, ctx, match.relPath);
 
   if (!target) return skipped(`${panPath} 扩展名不在白名单，无需删除`);
   if (!(await pathExists(target))) return skipped(`本地不存在 ${target}`);
@@ -417,7 +415,7 @@ async function relocate(ctx: LifeContext, ev: ChangeEvent, label: string): Promi
   if (oldMatch && !newMatch) {
     const staging = stagingOf(ctx, newPan);
     const where = staging ? `进任务的暂存区（${staging}）` : "出监控范围";
-    const target = isDir ? path.join(oldMatch.saveDir, oldMatch.relPath) : localPathFor(oldMatch, ctx, oldMatch.relPath);
+    const target = isDir ? await onDisk(oldMatch.saveDir, oldMatch.relPath) : await localPathFor(oldMatch, ctx, oldMatch.relPath);
     if (target && (await pathExists(target))) {
       await fsp.rm(target, { recursive: isDir, force: true });
       await removeEmptyParents(path.dirname(target), oldMatch.saveDir);
@@ -432,21 +430,24 @@ async function relocate(ctx: LifeContext, ev: ChangeEvent, label: string): Promi
   if (!oldMatch || !newMatch) return skipped(`${oldPan} → ${newPan} 均不在监控范围`);
 
   // 范围内挪动 → 直接移动本地文件，省掉一次重新生成
-  const from = isDir ? path.join(oldMatch.saveDir, oldMatch.relPath) : localPathFor(oldMatch, ctx, oldMatch.relPath);
-  const to = isDir ? path.join(newMatch.saveDir, newMatch.relPath) : localPathFor(newMatch, ctx, newMatch.relPath);
+  const from = isDir ? await onDisk(oldMatch.saveDir, oldMatch.relPath) : await localPathFor(oldMatch, ctx, oldMatch.relPath);
+  const to = isDir ? await onDisk(newMatch.saveDir, newMatch.relPath) : await localPathFor(newMatch, ctx, newMatch.relPath);
 
   if (!from || !to) return skipped(`${newPan} 扩展名不在白名单`);
 
   // 本地本来就没有，退化成新增（文件本来就在任务里，不算新落进来的，不交给自动整理）
   if (!(await pathExists(from))) return { ...(await handleCreate(asCreate(ctx), ev)), arrived: false };
 
-  await fsp.mkdir(path.dirname(to), { recursive: true });
-  await fsp.rename(from, to);
-  await removeEmptyParents(path.dirname(from), oldMatch.saveDir);
+  // 一样的是网盘上只改了大小写 / Unicode 写法、而本地的盘不分：名字留着原来的，只改下面的内容
+  if (from !== to) {
+    await fsp.mkdir(path.dirname(to), { recursive: true });
+    await fsp.rename(from, to);
+    await removeEmptyParents(path.dirname(from), oldMatch.saveDir);
+  }
 
   // strm 内容里写的是网盘绝对路径，挪了位置就要重写
   if (!isDir && to.endsWith(".strm")) {
-    await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), path.join(newMatch.saveDir, newMatch.relPath), {
+    await writeStrm(strmUrlFor(newMatch.task, newMatch.relPath), to, {
       displayPath: newMatch.relPath,
       strmPrefix: newMatch.task.strmPrefix,
       enablePathEncoding: newMatch.task.enablePathEncoding,

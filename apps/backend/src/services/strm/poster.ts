@@ -23,7 +23,7 @@ import { readAppSettings } from "../../db/repositories/settings.js";
 import { listTasks } from "../../db/repositories/tasks.js";
 import { mapLimit } from "../../lib/async.js";
 import { messageOf } from "../../lib/errors.js";
-import { readTextCapped } from "../../lib/fs.js";
+import { listDirents, readTextCapped } from "../../lib/fs.js";
 import { HttpError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { resolveInDataDir } from "../../paths.js";
@@ -106,8 +106,11 @@ function libraryOf(task: TaskDefinition, tasks: TaskDefinition[]): Library {
   return { task, taskIds: members.map((t) => t.id), libraryType: only === "movie" || only === "tv" ? only : undefined };
 }
 
+/** 作品目录当键用：不分 Unicode 写法，本地可能留着先建的那种（见 local-names.ts） */
+const workKey = (dir: string): string => dir.normalize("NFC");
+
 /**
- * 最近几次整理记录里，按整理后的作品目录索引识别结果；新的记录先占。
+ * 最近几次整理记录里，按整理后的作品目录（workKey）索引识别结果；新的记录先占。
  * unit.dstRoot 是相对任务 originPath 的，本地 strm 目录相对 targetPath 是同一串，可以直接对上。
  */
 function runIndex(lib: Library, needPoster = true): Map<string, OrganizeMatch> {
@@ -119,7 +122,7 @@ function runIndex(lib: Library, needPoster = true): Map<string, OrganizeMatch> {
   for (const run of runs) {
     for (const unit of listUnits(run.id)) {
       if (!unit.dstRoot || !unit.match || (needPoster && !unit.match.posterUrl)) continue;
-      if (!out.has(unit.dstRoot)) out.set(unit.dstRoot, unit.match);
+      if (!out.has(workKey(unit.dstRoot))) out.set(workKey(unit.dstRoot), unit.match);
     }
   }
   if (needPoster) lib.runs = out;
@@ -316,7 +319,7 @@ async function resolveOffline(lib: Library, rels: string[], opts: OfflineOptions
     }
     let entries: Dirent[];
     try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
+      entries = await listDirents(dir);
     } catch {
       return { rel, known: false };
     }
@@ -346,7 +349,7 @@ async function resolveOffline(lib: Library, rels: string[], opts: OfflineOptions
     const pending = clue && unknownKinds.length > 0 ? { clue, kinds: unknownKinds } : undefined;
 
     // ④ 整理记录。和 id 线索说的是同一部才算数；说的是别的作品，就先顶着，联网问到线索的图再换
-    const m = runIndex(lib).get(rel);
+    const m = runIndex(lib).get(workKey(rel));
     if (m) {
       const poster = orBig({ source: "run", url: m.posterUrl, title: m.title, year: m.year, tmdbId: m.tmdbId });
       return !clue || m.tmdbId === clue.tmdbId ? { rel, poster, known: true } : { rel, poster, pending, known: true };
@@ -524,7 +527,7 @@ async function findWorks(owners: Owner[], limits: { READS: number; STATS: number
       }
       let entries: Dirent[];
       try {
-        entries = await fsp.readdir(fullOf(owner.root, rel), { withFileTypes: true });
+        entries = await listDirents(fullOf(owner.root, rel));
       } catch {
         return;
       }
@@ -579,12 +582,12 @@ export async function scanLocalWorks(tasks: TaskDefinition[] = listTasks()): Pro
     const full = fullOf(w.owner.root, w.rel);
     let entries: Dirent[];
     try {
-      entries = await fsp.readdir(full, { withFileTypes: true });
+      entries = await listDirents(full);
     } catch {
       return;
     }
     const clue = await clueOf(w.owner.lib, full, entries);
-    const run = clue ? undefined : runIndex(w.owner.lib, false).get(w.rel);
+    const run = clue ? undefined : runIndex(w.owner.lib, false).get(workKey(w.rel));
     const tmdbId = clue?.tmdbId ?? run?.tmdbId;
     const mediaType = clue?.kinds[0] ?? run?.mediaType;
     if (!tmdbId || !mediaType) return;

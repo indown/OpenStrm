@@ -12,13 +12,13 @@ import { catchError, defer, EMPTY, finalize, from, merge, mergeMap, retry, Subje
 import type { FailedFileBrief, FileFailureKind, MetaSyncSummary, TaskDefinition, TaskStopInfo } from "@openstrm/shared";
 import { listAccounts } from "../../db/repositories/accounts.js";
 import { listRunsByStatus } from "../../db/repositories/organize.js";
-import { getTask } from "../../db/repositories/tasks.js";
+import { getTask, listTasks } from "../../db/repositories/tasks.js";
 import { readAppSettings } from "../../db/repositories/settings.js";
 import { resolveInDataDir } from "../../paths.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { mapLimit } from "../../lib/async.js";
 import { extraFilesModeOf } from "../../lib/extra-files-mode.js";
-import { isDirectoryEntry, removeEmptyParents } from "../../lib/fs.js";
+import { isDirectoryEntry, listDirents, readTextCapped, removeEmptyParents } from "../../lib/fs.js";
 import { KIND_LABEL, providerFor } from "../drive/registry.js";
 import { RemoteDirNotFoundError, splitPath, type AccountIssue, type DriveProvider } from "../drive/types.js";
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
@@ -37,7 +37,7 @@ import {
 import { accountStopInfo, classifyFileFailure, summarizeFailures, type FileFailure } from "../download/failure.js";
 import { throttleSettings } from "../throttle.js";
 import { refreshEmbyNow } from "../media-server.js";
-import { extOf, extSet } from "../strm/naming.js";
+import { extOf, extSet, localNameFor, strmContent, toStrmPath } from "../strm/naming.js";
 import { notify, type TaskTrigger, issueFromDrive } from "../notify.js";
 import {
   getRunningTask,
@@ -50,13 +50,16 @@ import {
   type StartOutcome,
 } from "./registry.js";
 import { LogBatcher } from "./log-batch.js";
+import { isForeignStrm } from "../strm/inspect.js";
+import { hasTwoSpellings, matchLocalNames, nameRules } from "../strm/local-names.js";
+import { sameRootSiblings } from "../strm/manage.js";
 import { isStagingDir } from "../strm/staging.js";
 import { planSync } from "./plan.js";
 import { planMetaSync, recordMetaDownload, supportsMetaSync, type MetaPlan } from "../meta-sync/plan.js";
 import { submitMetaUploads } from "../meta-sync/uploader.js";
 import { goneStillNeeded, MASS_DELETE_CONFIRM_MS } from "../meta-sync/decide.js";
 import { clearMassDeletePending, readGoneStrm, readMassDeletePending, writeGoneStrm, writeMassDeletePending } from "../../db/repositories/meta-sync.js";
-import { collectFilesAndTopEmptyDirs, type TreeNode } from "./tree.js";
+import { allPaths, collectFilesAndTopEmptyDirs, type TreeNode } from "./tree.js";
 
 export interface StartTaskResult {
   /** HTTP 语义的状态码：200 已受理（可能是"无事可做"），其余为失败 */
@@ -82,19 +85,21 @@ const fail = (status: number, message: string, detail?: string, issue?: AccountI
 /**
  * 本地已有的目录树。一个库几万个文件，同步版会把 API 进程的事件循环卡住几秒到几分钟
  * （SSE、健康检查、cron 全停），所以整条链路都走异步 fs。
+ * @param unreadable 上一层刚列出来、自己却列不了的目录（相对路径）记在这里：树里它们是空的，其实不是
  */
-async function getLocalTree(dirPath: string, parentKey = 0, depth = 0, keySeed = { value: 1 }): Promise<TreeNode[]> {
+async function getLocalTree(dirPath: string, unreadable: string[], rel = "", parentKey = 0, depth = 0, keySeed = { value: 1 }): Promise<TreeNode[]> {
   let entries: Dirent[];
   try {
-    entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    entries = await listDirents(dirPath);
   } catch {
-    return []; // 第一次同步，目录还不存在
+    if (rel) unreadable.push(rel);
+    return []; // 最外层的：第一次同步，目录还不存在
   }
   const nodes: TreeNode[] = [];
   for (const entry of entries) {
     const node: TreeNode = { key: keySeed.value++, name: entry.name, parent_key: parentKey, depth, children: [] };
     if (await isDirectoryEntry(dirPath, entry)) {
-      node.children = await getLocalTree(path.join(dirPath, entry.name), node.key, depth + 1, keySeed);
+      node.children = await getLocalTree(path.join(dirPath, entry.name), unreadable, rel ? `${rel}/${entry.name}` : entry.name, node.key, depth + 1, keySeed);
     }
     nodes.push(node);
   }
@@ -110,6 +115,69 @@ async function removeExtraFiles(extraLocally: string[], saveDir: string): Promis
       await removeEmptyParents(path.dirname(fp), saveDir);
     } catch { /* 单个失败不影响其余 */ }
   });
+}
+
+/**
+ * 盘不分写法时（strm/local-names.ts），名字对上了不等于内容对得上：本地的名字留着先建的那种，网盘那边改过写法的，
+ * 内容里的路径不跟着改就播不了。看认成同一个的，还有名字带两种 Unicode 写法的——它现在和网盘一样，内容可能还是改之前的。
+ * 回要重写的那些（网盘相对路径）
+ * 共用这个本地目录的别的任务写的不动，不然两个任务每轮互相改。
+ * @param aliases 认成同一个的：网盘的写法 → 本地的名字
+ * @param listed 本地清单
+ */
+async function outdatedStrm(task: TaskDefinition, remoteEntries: string[], aliases: ReadonlyMap<string, string>, listed: ReadonlySet<string>, saveDir: string, strmExts: Set<string>): Promise<string[]> {
+  const locals = new Set(aliases.values());
+  /** 本地的 strm → 网盘上落到它头上的文件。两个看着一样的并存时不止一个，内容是哪个的都行，别每轮换来换去 */
+  const sources = new Map<string, string[]>();
+  for (const p of remoteEntries) {
+    if (!strmExts.has(extOf(p))) continue;
+    const name = toStrmPath(p);
+    const local = aliases.get(name) ?? (locals.has(name) || (listed.has(name) && hasTwoSpellings(name)) ? name : undefined);
+    if (local !== undefined) sources.set(local, [...(sources.get(local) ?? []), p]);
+  }
+  const siblings = sameRootSiblings(task, listTasks());
+  const checked = await mapLimit([...sources], 16, async ([local, files]) => {
+    const content = await readTextCapped(path.join(saveDir, local), 64 * 1024).catch(() => null);
+    if (files.some((p) => content === strmContent(task.strmPrefix, `${task.originPath}/${p}`, !!task.enablePathEncoding))) return null;
+    return content !== null && isForeignStrm(content, task, siblings) ? null : files[0];
+  });
+  return checked.filter((p): p is string => p !== null);
+}
+
+interface LocalCompare {
+  /** 本地清单（文件 + 顶层空目录，已去掉暂存区） */
+  entries: string[];
+  /** 本地没有、或者内容旧了要重写的（网盘相对路径） */
+  missing: string[];
+  /** 本地多出来的 */
+  extra: string[];
+  /** 本地的名字 → 网盘的写法，和反过来。entries、extra 都是本地的名字，开文件、删文件用它；拿去和网盘比的先 respell */
+  respell: (local: string) => string;
+  locate: (remote: string) => string;
+  /** 这块盘不分 Unicode 写法 */
+  anySpelling: boolean;
+}
+
+/** 对照两边的清单。规则在 plan.ts，有单测钉着；这里负责把清单喂进去，和名字的两种写法（strm/local-names.ts） */
+async function compareLocal(task: TaskDefinition, remoteEntries: string[], saveDir: string, strmExts: Set<string>, dlExts: Set<string>): Promise<LocalCompare> {
+  const unreadable: string[] = [];
+  const tree = await getLocalTree(saveDir, unreadable);
+  // 本地这边同样跳过暂存区：升级前就叫「归档」的目录里可能早有 strm，远端那边不列了，不能因此把它们当多余删掉
+  const entries = collectFilesAndTopEmptyDirs(tree).filter((p) => !isStagingDir(p));
+  const names = await matchLocalNames(saveDir, () => ({ remote: remoteEntries.map((p) => localNameFor(p, strmExts)), local: allPaths(tree) }));
+  const respell = names?.respell ?? ((p: string) => p);
+  const locate = names?.locate ?? ((p: string) => p);
+
+  const { anySpelling } = await nameRules(saveDir);
+  const plan = planSync(remoteEntries, entries.map(respell), strmExts, dlExts);
+  const absent = names ? plan.missing.filter((p) => names.isNew(localNameFor(p, strmExts))) : plan.missing;
+  const outdated = names || anySpelling ? await outdatedStrm(task, remoteEntries, names?.aliases ?? new Map(), new Set(entries), saveDir, strmExts) : [];
+
+  // 列不出来的目录（没权限、盘出错）看着像空的，不能当多余的删掉
+  if (unreadable.length > 0) log.warn({ taskId: task.id, dirs: unreadable.slice(0, 5) }, `本地有 ${unreadable.length} 个目录列不出来，这一轮不清理它们`);
+  const extra = plan.extra.map(locate).filter((p) => !unreadable.some((dir) => dir === p || dir.startsWith(`${p}/`)));
+  // 用 concat 不用 push(...)：十几万个展开成参数会爆栈
+  return { entries, missing: absent.concat(outdated), extra, respell, locate, anySpelling };
 }
 
 /* ------------------------------- 远端目录 ------------------------------- */
@@ -237,13 +305,11 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
   const dlExts = extSet(settings.downloadExtensions);
   const mode = extraFilesModeOf(task);
 
-  // 对照规则在 plan.ts，有单测钉着；这里只负责把两边的清单喂进去
   const remoteEntries = loaded.entries;
-  // 本地这边同样跳过暂存区：升级前就叫「归档」的目录里可能早有 strm，远端那边不列了，不能因此把它们当多余删掉
-  const localEntries = collectFilesAndTopEmptyDirs(await getLocalTree(saveDir)).filter((p) => !isStagingDir(p));
-  const planned = planSync(remoteEntries, localEntries, strmExts, dlExts);
-  let missingLocally = planned.missing;
-  let extraLocally = planned.extra;
+  const local = await compareLocal(task, remoteEntries, saveDir, strmExts, dlExts);
+  const localEntries = local.entries;
+  let missingLocally = local.missing;
+  let extraLocally = local.extra;
 
   // 双向同步档（.claude/plans/meta-sync.md）：白名单内的文件不走 planSync——它按原名逐字对照，115 把上传的 X.JPG 存成 X.jpg 之后
   // 两边会被当成两个文件，一边下载一边上传。白名单内的全由 meta-sync 的判定定；那一步失败了，这一轮白名单文件一个都不动，strm 照常
@@ -257,7 +323,7 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
       metaError = `${KIND_LABEL[provider.kind]}还不支持双向同步，元数据这一轮没动`;
     } else {
       try {
-        meta = await planMetaSync({ task, provider, saveDir, remoteEntries, localEntries, strmExts, dlExts });
+        meta = await planMetaSync({ task, provider, saveDir, remoteEntries, localEntries, respell: local.respell, anySpelling: local.anySpelling, strmExts, dlExts });
       } catch (err) {
         metaError = err instanceof Error ? err.message : String(err);
         log.warn({ err, taskId: id }, "双向同步这一步失败，元数据这一轮没动");
@@ -318,10 +384,11 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
     writeGoneStrm(
       id,
       goneStillNeeded({
-        gone: [...readGoneStrm(id), ...[...removed].filter((p) => extOf(p) === ".strm")],
+        gone: [...readGoneStrm(id), ...[...removed].filter((p) => extOf(p) === ".strm").map(local.respell)],
         remotePaths: remoteEntries,
         strmExts,
-        localMeta: localEntries.filter((p) => dlExts.has(extOf(p)) && !removed.has(p)),
+        localMeta: localEntries.filter((p) => dlExts.has(extOf(p)) && !removed.has(p)).map(local.respell),
+        anySpelling: local.anySpelling,
       }),
     );
   }
@@ -329,10 +396,18 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
 
   const strmFiles = missingLocally.filter((fp) => strmExts.has(extOf(fp)));
   // 要下载的：网盘上的相对路径 + 落到本地的相对路径。双向同步覆盖本地时两边大小写可能不同（本地 X.JPG、网盘 X.jpg），用本地的名字写
-  const metaDownloads = new Map((meta?.downloads ?? []).map((d) => [d.local, d]));
+  // 本地本来没有的，落到的地方却已经有了、或者已经有一份要下到那里：网盘上两个看着一样的目录里各有一份，本地只放得下一份，不拿另一份盖掉它
+  const taken = new Set(localEntries);
+  const metaItems = (meta?.downloads ?? []).flatMap((d) => {
+    const at = local.locate(d.local);
+    if (!meta?.local.has(d.local) && taken.has(at)) return [];
+    taken.add(at);
+    return [{ ...d, local: at }];
+  });
+  const metaDownloads = new Map(metaItems.map((d) => [d.local, d]));
   const downloadItems = [
-    ...missingLocally.filter((fp) => dlExts.has(extOf(fp))).map((fp) => ({ remote: fp, local: fp })),
-    ...(meta?.downloads ?? []).map((d) => ({ remote: d.remote, local: d.local })),
+    ...missingLocally.filter((fp) => dlExts.has(extOf(fp))).map((fp) => ({ remote: fp, local: local.locate(fp) })),
+    ...metaItems.map((d) => ({ remote: d.remote, local: d.local })),
   ];
   const uploads = meta?.uploads ?? [];
   const metaDeleted = meta && !massHeld && remoteEntries.length > 0 ? metaDeleteLocal.length : 0;
@@ -513,7 +588,7 @@ async function launch(task: TaskDefinition, trigger?: TaskTrigger): Promise<Star
   const strm$ = from(strmFiles).pipe(
     mergeMap(
       (filePath) =>
-        downloadOrCreateStrm(`${originPath}/${filePath}`, path.join(saveDir, filePath), {
+        downloadOrCreateStrm(`${originPath}/${filePath}`, path.join(saveDir, local.locate(toStrmPath(filePath))), {
           asStrm: true,
           displayPath: filePath,
           strmPrefix,

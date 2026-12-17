@@ -15,7 +15,9 @@ import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
 import { RemoteDirNotFoundError } from "../drive/types.js";
 import { releaseTaskStart, reserveTaskStart } from "../task/registry.js";
+import { strmContent } from "./naming.js";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { diskFolds, NFC, NFD, onFoldingDisk } from "../../test/spelling.js";
 import {
   deletePaths,
   listDir,
@@ -288,6 +290,72 @@ test("regenerate：fill 只补缺；rebuild 覆盖 + 删多余 strm + 清空目�
   await assert.rejects(regenerate(main, gone, "Show", { mode: "rebuild" }), (e: unknown) => status(500)(e) && /导出超时/.test((e as Error).message));
   assert.equal(exists("Show/Season 1/ep9.strm"), true, "失败时本地不动");
   await assert.rejects(regenerate(main, d, "", { mode: "fill" }), status(400));
+});
+
+test("regenerate：本地和网盘只差 Unicode 写法（issue #14），重建不把刚写下去的当多余的删掉；目录写法不同也找得到网盘上那个", async () => {
+  await onFoldingDisk(async () => {
+    seed();
+    const d = drive();
+    write(`Film/${NFC}.strm`, "旧内容");
+    d.tree.addFile(`/tv/Film/${NFD}.mkv`);
+    assert.deepEqual(await regenerate(main, d, "Film", { mode: "rebuild" }), { mode: "rebuild", remoteFiles: 1, generated: 1, skipped: 0, removed: 0 });
+    assert.equal(read(`Film/${NFC}.strm`), `/mnt/pan/tv/Film/${NFD}.mkv`);
+
+    write(`${NFC}/film.strm`, "旧内容");
+    write(`${NFC}/gone.strm`, `/mnt/pan/tv/${NFD}/gone.mkv`);
+    d.tree.addFile(`/tv/${NFD}/film.mkv`);
+    d.tree.addFile(`/tv/${NFD}/new.mkv`);
+    assert.deepEqual(await regenerate(main, d, NFC, { mode: "fill" }), { mode: "fill", remoteFiles: 2, generated: 1, skipped: 1, removed: 0 });
+    assert.deepEqual(await regenerate(main, d, NFC, { mode: "rebuild" }), { mode: "rebuild", remoteFiles: 2, generated: 2, skipped: 0, removed: 1 });
+    assert.deepEqual(fs.readdirSync(at(NFC)).sort(), ["film.strm", "new.strm"], "真多余的照删");
+    assert.equal(read(`${NFC}/film.strm`), `/mnt/pan/tv/${NFD}/film.mkv`, "内容是网盘上的写法");
+  });
+});
+
+test("regenerate：盘分得清两种写法时（Linux）旧写法的照旧是另一个文件：重建删掉它；目录照旧 404", { skip: diskFolds ? "这块盘不分两种写法" : false }, async () => {
+  seed();
+  const d = drive();
+  write(`Film/${NFC}.strm`, "旧内容");
+  d.tree.addFile(`/tv/Film/${NFD}.mkv`);
+  assert.deepEqual(await regenerate(main, d, "Film", { mode: "rebuild" }), { mode: "rebuild", remoteFiles: 1, generated: 1, skipped: 0, removed: 1 });
+  assert.deepEqual(fs.readdirSync(at("Film")), [`${NFD}.strm`]);
+  write(`${NFC}/film.strm`, "旧内容");
+  d.tree.addFile(`/tv/${NFD}/film.mkv`);
+  d.log.length = 0;
+  await assert.rejects(regenerate(main, d, NFC, { mode: "fill" }), status(404));
+  assert.deepEqual(d.log, [`listSubtree tv/${NFC}`], "不用再逐层去网盘上找");
+});
+
+test("regenerate：只差大小写的同一个目录（macOS、Windows 的盘）也一样；网盘上真没有的照旧 404", async () => {
+  await onFoldingDisk(async () => {
+    seed();
+    const d = drive();
+    write("the matrix/the matrix.strm", "旧内容");
+    d.tree.addFile("/tv/The Matrix/The Matrix.mkv");
+    assert.deepEqual(await regenerate(main, d, "the matrix", { mode: "rebuild" }), { mode: "rebuild", remoteFiles: 1, generated: 1, skipped: 0, removed: 0 });
+    assert.equal(read("the matrix/the matrix.strm"), "/mnt/pan/tv/The Matrix/The Matrix.mkv");
+    await assert.rejects(regenerate(main, d, "Other", { mode: "fill" }), (e: unknown) => status(404)(e) && /不存在目录/.test((e as Error).message));
+  });
+});
+
+test("scan / verify / rewrite：本地和网盘只差 Unicode 写法的不报问题、不改内容", async () => {
+  seed();
+  const d = drive();
+  d.tree.addFile(`/tv/U/${NFD}/${NFD}.mkv`);
+  write(`U/${NFC}/${NFC}.strm`, `/mnt/pan/tv/U/${NFD}/${NFD}.mkv`);
+  assert.deepEqual((await scan(main, "U")).issues, []);
+  assert.equal((await rewrite(main, "U", { dryRun: true })).changed, 0);
+  const v = await verify(main, d, "U");
+  assert.deepEqual([v.checked, v.missing, v.unparsable], [1, [], []]);
+});
+
+test("verify：开了路径编码、目录是中文而文件名是英文的，拿解码后的目录去问网盘", async () => {
+  const encoded: TaskDefinition = { ...main, enablePathEncoding: true };
+  const d = drive();
+  d.tree.addFile("/tv/某剧/S01E01.mkv");
+  write("某剧/S01E01.strm", strmContent("/mnt/pan", "tv/某剧/S01E01.mkv", true));
+  const v = await verify(encoded, d, "某剧");
+  assert.deepEqual([v.checked, v.missing], [1, []]);
 });
 
 test("verify：按网盘父目录分组只问一次；文件缺失 / 目录没了 / 解析不出分开报；单文件；封控整体中止，普通错误只记 errors", async () => {

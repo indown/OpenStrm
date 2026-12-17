@@ -4,6 +4,8 @@
  *
  * 几条规则（为什么这么定见方案）：
  *   - 两边按「目录原样 + 文件名不分大小写」配对：115 上传会把扩展名改成小写，本地 X.JPG 传上去是 X.jpg。
+ *     本地的盘不分 Unicode 写法时，先用 LocalMetaFile.at 换成网盘的写法再比；这里不能自己放宽：网盘上允许两个看着一样的并存，
+ *     归到一起的话，传这个会把那个当旧版删掉。
  *   - 内容一样就不动：大小相同算一样，网盘给哈希（115）再比 sha1。
  *   - 方向先看哪边变了（本地大小 / 修改时间变了、网盘出现了记录以外的 id），两边都变了或者没有记录才比时间，较新的赢。
  *   - 本地有网盘没有：跟着网盘上已经没了的视频走的附属文件、父目录在网盘上没了的（附属目录名单除外）删本地，别的上传。
@@ -15,8 +17,10 @@ import path from "node:path";
 import type { MetaSkipReason } from "@openstrm/shared";
 
 export interface LocalMetaFile {
-  /** 相对任务目录 */
+  /** 相对任务目录。开文件、记「上次一致」都用它 */
   rel: string;
+  /** 它在网盘那边的写法，和网盘对照、算往哪个目录传都用它；不给就是 rel。只有不分大小写 / Unicode 写法的盘上会不一样（strm/local-names.ts） */
+  at?: string;
   size: number;
   mtimeMs: number;
 }
@@ -50,7 +54,7 @@ export interface DecideInput {
   remoteMeta: readonly RemoteMetaFile[];
   /** 本地的白名单文件 */
   local: readonly LocalMetaFile[];
-  /** 本地的 strm 文件（相对路径） */
+  /** 本地的 strm 文件（相对路径，网盘的写法） */
   localStrm: readonly string[];
   /** 视频没了、strm 已经先被清掉的（相对路径，见 repositories/meta-sync.ts 的 readGoneStrm）：认孤儿时当它还在 */
   gone?: readonly string[];
@@ -62,6 +66,8 @@ export interface DecideInput {
   remoteHasHash: boolean;
   /** 第二遍：该算的 sha1 已经算过了，还没有的是读不了 */
   hashPass?: boolean;
+  /** 本地的盘不分 Unicode 写法：认附属文件跟着哪个视频时也不分（Emby 照本地的名字写 nfo，视频的名字是网盘的写法） */
+  anySpelling?: boolean;
   /** 现在（毫秒） */
   now: number;
 }
@@ -143,9 +149,12 @@ const stemOf = (name: string): string => {
   const ext = path.extname(name);
   return ext ? name.slice(0, -ext.length) : name;
 };
+/** 认附属文件跟着哪个视频时比的名字主体 */
+const stemKey = (name: string, anySpelling = false): string => (anySpelling ? stemOf(name).normalize("NFC") : stemOf(name));
 const extOf = (rel: string): string => path.extname(rel).toLowerCase();
 /** 配对用的键：目录原样，文件名不分大小写 */
 export const metaKeyOf = (rel: string): string => `${dirOf(rel)}/${baseOf(rel).toLowerCase()}`;
+const atOf = (f: LocalMetaFile): string => f.at ?? f.rel;
 /** collectFilesAndTopEmptyDirs 认文件的规则：最后一段带扩展名 */
 const looksLikeFile = (rel: string): boolean => /\.[a-z0-9]+$/i.test(baseOf(rel));
 
@@ -165,21 +174,21 @@ function remoteDirsOf(remotePaths: readonly string[]): Set<string> {
 }
 
 /** 视频的名字主体，按目录分 */
-function stemsByDir(paths: readonly string[], keep: (p: string) => boolean): Map<string, Set<string>> {
+function stemsByDir(paths: readonly string[], keep: (p: string) => boolean, anySpelling?: boolean): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const p of paths) {
     if (!keep(p)) continue;
     const d = dirOf(p);
     let set = out.get(d);
     if (!set) out.set(d, (set = new Set()));
-    set.add(stemOf(baseOf(p)));
+    set.add(stemKey(baseOf(p), anySpelling));
   }
   return out;
 }
 
 /** 附属文件跟着哪个视频：同目录，名字主体等于视频名，或者以「视频名.」「视频名-」开头，取最长的（同 organize/local-naming.ts） */
-function followedStem(fileName: string, stems: Iterable<string>): string | null {
-  const stem = stemOf(fileName);
+function followedStem(fileName: string, stems: Iterable<string>, anySpelling?: boolean): string | null {
+  const stem = stemKey(fileName, anySpelling);
   let best: string | null = null;
   for (const s of stems) {
     if (!(stem === s || stem.startsWith(`${s}.`) || stem.startsWith(`${s}-`))) continue;
@@ -197,8 +206,8 @@ export function decideMetaSync(input: DecideInput): DecideResult {
 
   const remoteDirs = remoteDirsOf(input.remotePaths);
   const exportFiles = new Set(input.remotePaths.filter(looksLikeFile));
-  const cloudVideoStems = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)));
-  const localStrmStems = stemsByDir([...input.localStrm, ...(input.gone ?? [])], (p) => extOf(p) === ".strm");
+  const cloudVideoStems = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)), input.anySpelling);
+  const localStrmStems = stemsByDir([...input.localStrm, ...(input.gone ?? [])], (p) => extOf(p) === ".strm", input.anySpelling);
 
   // 网盘这边：元数据按键分组；路径对不上导出的不用（缓存旧了，这一轮跳过）
   const remote = new Map<string, RemoteMetaFile[]>();
@@ -224,7 +233,7 @@ export function decideMetaSync(input: DecideInput): DecideResult {
   const conflicted = new Set<string>();
   for (const f of input.local) {
     if (!input.whitelist.has(extOf(f.rel))) continue;
-    const k = metaKeyOf(f.rel);
+    const k = metaKeyOf(atOf(f));
     if (local.has(k) || conflicted.has(k)) {
       if (local.has(k)) bump(result.skipped, "case-conflict");
       local.delete(k);
@@ -273,8 +282,8 @@ export function decideMetaSync(input: DecideInput): DecideResult {
         continue;
       }
       // 本地有、网盘没有
-      const dir = dirOf(L.rel);
-      if (isOrphanSidecar(L.rel, cloudVideoStems.get(dir), localStrmStems.get(dir))) {
+      const dir = dirOf(atOf(L));
+      if (isOrphanSidecar(L.rel, cloudVideoStems.get(dir), localStrmStems.get(dir), input.anySpelling)) {
         deleteCandidates.push(L.rel);
         continue;
       }
@@ -283,7 +292,7 @@ export function decideMetaSync(input: DecideInput): DecideResult {
         deleteCandidates.push(L.rel);
         continue;
       }
-      result.uploads.push({ local: L.rel, dir, name: baseOf(L.rel), replace: [], mkdirs });
+      result.uploads.push({ local: L.rel, dir, name: baseOf(atOf(L)), replace: [], mkdirs });
       continue;
     }
 
@@ -314,7 +323,7 @@ export function decideMetaSync(input: DecideInput): DecideResult {
     const localNewer = L.mtimeMs >= (newest.contentAt ?? 0);
     const localWins = !rec ? localNewer : localChanged && !cloudChanged ? true : !localChanged && cloudChanged ? false : localNewer;
     if (localWins) {
-      result.uploads.push({ local: L.rel, dir: dirOf(L.rel), name: baseOf(L.rel), replace: C.map((c) => ({ id: c.id, rel: c.rel })), mkdirs: [] });
+      result.uploads.push({ local: L.rel, dir: dirOf(atOf(L)), name: baseOf(atOf(L)), replace: C.map((c) => ({ id: c.id, rel: c.rel })), mkdirs: [] });
     } else {
       result.downloads.push({ remote: newest.rel, local: L.rel, remoteId: newest.id, ...(newest.hash ? { remoteHash: newest.hash } : {}) });
     }
@@ -346,24 +355,24 @@ function newestOf(list: readonly RemoteMetaFile[]): RemoteMetaFile {
  * 「视频没了」（gone）哪些还要接着记：网盘上没再出现同名的视频、本地又还有跟着它走的附属文件。
  * 这一轮没轮到处理的（那一步失败了、刚改过的先不动）要留到下一轮；都处理完的、视频又回来了的不用再记
  */
-export function goneStillNeeded(input: { gone: readonly string[]; remotePaths: readonly string[]; strmExts: ReadonlySet<string>; localMeta: Iterable<string> }): string[] {
-  const cloud = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)));
-  const gone = stemsByDir(input.gone, () => true);
+export function goneStillNeeded(input: { gone: readonly string[]; remotePaths: readonly string[]; strmExts: ReadonlySet<string>; localMeta: Iterable<string>; anySpelling?: boolean }): string[] {
+  const cloud = stemsByDir(input.remotePaths, (p) => input.strmExts.has(extOf(p)), input.anySpelling);
+  const gone = stemsByDir(input.gone, () => true, input.anySpelling);
   const needed = new Set<string>();
   for (const rel of input.localMeta) {
     const dir = dirOf(rel);
     const goneStems = gone.get(dir);
     if (!goneStems) continue;
-    const best = followedStem(baseOf(rel), new Set([...(cloud.get(dir) ?? []), ...goneStems]));
+    const best = followedStem(baseOf(rel), new Set([...(cloud.get(dir) ?? []), ...goneStems]), input.anySpelling);
     if (best !== null && !cloud.get(dir)?.has(best)) needed.add(`${dir}/${best}`);
   }
-  return input.gone.filter((p) => needed.has(`${dirOf(p)}/${stemOf(baseOf(p))}`));
+  return input.gone.filter((p) => needed.has(`${dirOf(p)}/${stemKey(baseOf(p), input.anySpelling)}`));
 }
 
 /** 跟着一个网盘上已经没了的视频走（本地还剩它的 strm）：这一集换版本或者删了，它的 nfo、缩略图不该传上去 */
-function isOrphanSidecar(rel: string, cloudStems: Set<string> | undefined, localStems: Set<string> | undefined): boolean {
+function isOrphanSidecar(rel: string, cloudStems: Set<string> | undefined, localStems: Set<string> | undefined, anySpelling?: boolean): boolean {
   const stems = new Set([...(cloudStems ?? []), ...(localStems ?? [])]);
-  const best = followedStem(baseOf(rel), stems);
+  const best = followedStem(baseOf(rel), stems, anySpelling);
   if (best === null) return false;
   return !(cloudStems?.has(best) ?? false);
 }

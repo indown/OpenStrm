@@ -4,6 +4,8 @@
  * 期望内容从本地路径推算：三个写入方（全量任务、生活事件、分享转存）落盘时本地文件名都是网盘文件名换成 .strm，
  * 唯一丢掉的信息是原扩展名，从现有内容的最后一段取回来。内容本身只用来取扩展名和做校验，
  * 所以重写永远不会把已经编码过的尾巴再编码一次（`%20` → `%2520`）。
+ * 一个例外：名字只差 Unicode 写法（é 的两种编码）时以内容里的为准。macOS 的盘留着先建的那种写法（见 local-names.ts），
+ * 取得到文件的是内容里那种；按本地的改会指向一个不存在的网盘路径。
  */
 import path from "node:path";
 import type { StrmParseReason, TaskDefinition } from "@openstrm/shared";
@@ -42,10 +44,18 @@ function stripPrefix(content: string, prefix: string): string | null {
   return null;
 }
 
+const nfc = (s: string): string => s.normalize("NFC");
+
+/** text 末尾和 rel 对应的那几段；只差 Unicode 写法的也算对得上，对不上是 null */
+function tailLike(text: string, rel: string): string | null {
+  const tail = text.split("/").slice(-rel.split("/").length).join("/");
+  return nfc(tail) === nfc(rel) ? tail : null;
+}
+
 export function inspectStrm(task: TaskDefinition, localRel: string, content: string): StrmInspection {
   const prefix = task.strmPrefix ?? "";
   const encode = !!task.enablePathEncoding;
-  const localStem = stripStrmExt(lastSegment(localRel));
+  const localStem = nfc(stripStrmExt(lastSegment(localRel)));
   const bad = (reason: StrmParseReason, ext: string | null = null): StrmInspection => ({
     ext,
     expectedRemote: "",
@@ -64,13 +74,16 @@ export function inspectStrm(task: TaskDefinition, localRel: string, content: str
   const ext = path.posix.extname(lastDecoded);
   if (!EXT_RE.test(ext) || ext.toLowerCase() === ".strm") return bad("no-ext");
 
-  const expectedRemote = `${task.originPath}/${stripStrmExt(localRel)}${ext}`;
+  const rel = `${stripStrmExt(localRel)}${ext}`;
+  const rawTail = tailLike(trimmed, rel);
+  const tail = rawTail ?? tailLike(decodeSegments(trimmed), rel);
+  const expectedRemote = `${task.originPath}/${tail ?? rel}`;
   const expectedContent = strmContent(prefix, expectedRemote, encode);
   const matches = content === expectedContent;
 
   // 内容里的文件名（原样或解码后）必须就是本地文件名：对不上说明是手改过或指错了文件，不能替用户做主
-  const rawMatch = stemOf(last) === localStem;
-  if (!rawMatch && stemOf(lastDecoded) !== localStem) {
+  const rawMatch = nfc(stemOf(last)) === localStem;
+  if (!rawMatch && nfc(stemOf(lastDecoded)) !== localStem) {
     return { ext, expectedRemote, expectedContent, actualRemote: null, matches, reason: "name-mismatch", rewritable: false };
   }
 
@@ -78,8 +91,10 @@ export function inspectStrm(task: TaskDefinition, localRel: string, content: str
   if (rest === null) {
     return { ext, expectedRemote, expectedContent, actualRemote: null, matches, reason: "prefix-mismatch", rewritable: true };
   }
-  // 原样就对得上文件名的（没开编码，或文件名里本来就带 `%`）不解码，免得把字面的 `%25` 还原掉
-  const actualRemote = rawMatch ? rest : decodeSegments(rest);
+  // 原样就对得上的（没开编码，或名字里本来就带 `%`）不解码，免得把字面的 `%25` 还原掉。要看整段路径，光看文件名不行：
+  // 文件名是英文的，编没编码都一样，目录却是编码过的。整段怎么都对不上（目录改过名）时才退回去看开关和文件名
+  const plain = rawTail !== null || (tail === null && !encode && rawMatch);
+  const actualRemote = plain ? rest : decodeSegments(rest);
   return { ext, expectedRemote, expectedContent, actualRemote, matches, rewritable: true };
 }
 

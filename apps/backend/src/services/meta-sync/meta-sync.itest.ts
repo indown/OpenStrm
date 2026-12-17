@@ -20,6 +20,7 @@ import { readAppSettings, replaceAppSettings } from "../../db/repositories/setti
 import { listTasks, replaceTasks, updateTask } from "../../db/repositories/tasks.js";
 import { DATA_DIR } from "../../paths.js";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { NFC, NFD, onFoldingDisk } from "../../test/spelling.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import { RemoteDirNotFoundError, type ChangeEvent } from "../drive/types.js";
@@ -663,4 +664,74 @@ test("同步算完、还没轮到传，目录在网盘上被删了：按路径�
   assert.deepEqual([u?.uploaded, u?.skipped, u?.failed], [0, 1, 0], JSON.stringify(u));
   await sync();
   assert.equal(cloudAt("Late/a.nfo").length, 1, "目录其实还在的话，下一轮照常传上去");
+});
+
+test("本地目录和网盘只差 Unicode 写法、盘认作同一个（macOS，issue #14）：本地改过的 nfo 传上去，不被网盘旧版盖掉；只有本地有的传进网盘那个目录", async () => {
+  await onFoldingDisk(async () => {
+    cloudFile(`${NFD}/${NFD}.mkv`, "video");
+    cloudFile(`${NFD}/${NFD}.nfo`, "cloud old");
+    writeLocal(`${NFC}/${NFC}.strm`, `/lib/Show/${NFD}/${NFD}.mkv`);
+    writeLocal(`${NFC}/${NFC}.nfo`, "local new");
+    writeLocal(`${NFC}/poster.jpg`, "only local");
+    const uploads = drive.calls.upload;
+    await sync();
+    assert.equal(readLocal(`${NFC}/${NFC}.nfo`), "local new");
+    assert.deepEqual(cloudAt(`${NFD}/${NFD}.nfo`).map((n) => n.hash), [sha1("local new")]);
+    assert.equal(cloudAt(`${NFD}/poster.jpg`).length, 1);
+    assert.equal(drive.calls.upload - uploads, 2);
+    assert.equal(drive.tree.get(`${ORIGIN}/${NFC}`), undefined, "不另建一个看着一样的目录");
+    const after = drive.calls.upload;
+    await sync();
+    assert.equal(drive.calls.upload, after, "再跑一轮没有要传的");
+    assert.equal(drive.tree.get(`${ORIGIN}/${NFC}`), undefined);
+  });
+});
+
+test("监控：本地已经有只差 Unicode 写法的元数据，新增事件不再下一份", async () => {
+  await onFoldingDisk(async () => {
+    drive.tree.addDir(`${ORIGIN}/M14`);
+    writeLocal(`M14/${NFC}.nfo`, "local");
+    const r = await handleCreate(monitorCtx(), ev({ kind: "create", path: `${ORIGIN}/M14/${NFD}.nfo` }));
+    assert.equal(r.status, "skipped", r.detail);
+    assert.equal(readLocal(`M14/${NFC}.nfo`), "local");
+  });
+});
+
+test("双向同步：网盘上两个看着一样的目录里各有一份同名 nfo、本地只放得下一份——不拿另一份盖掉它，也不来回传（评审）", async () => {
+  const [one, two] = [`TW ${NFC}`, `TW ${NFD}`];
+  /** 这两个目录里的下载、上传、删除；别的用例留在网盘上的不算 */
+  const moved = (prefix: string) => drive.log.filter((l) => /^(downloadLink|upload|remove) /.test(l) && l.includes(prefix)).length;
+  await onFoldingDisk(async () => {
+    cloudFile(`${one}/a.mkv`, "a");
+    cloudFile(`${one}/movie.nfo`, "one old");
+    cloudFile(`${two}/b.mkv`, "b");
+    cloudFile(`${two}/movie.nfo`, "two old");
+    writeLocal(`${one}/movie.nfo`, "edited by emby");
+    await sync();
+    assert.equal(readLocal(`${one}/movie.nfo`), "edited by emby");
+    assert.deepEqual(cloudAt(`${one}/movie.nfo`).map((n) => n.hash), [sha1("edited by emby")]);
+    assert.deepEqual(cloudAt(`${two}/movie.nfo`).map((n) => n.hash), [sha1("two old")], "另一个目录里的那份不动");
+    const before = moved("TW ");
+    await sync();
+    assert.equal(readLocal(`${one}/movie.nfo`), "edited by emby");
+    assert.equal(moved("TW "), before);
+
+    // 本地一份都还没有：只下一份，不会两个一起往一个文件里写
+    cloudFile(`TX ${NFC}/a.mkv`, "a");
+    cloudFile(`TX ${NFC}/movie.nfo`, "first");
+    cloudFile(`TX ${NFD}/b.mkv`, "b");
+    cloudFile(`TX ${NFD}/movie.nfo`, "second");
+    await sync();
+    assert.deepEqual((latestExec().summary.recentFailures ?? []).filter((x) => x.file.startsWith("TX ")), []);
+    const dirs = fs.readdirSync(LOCAL).filter((n) => n.startsWith("TX "));
+    assert.equal(dirs.length, 1);
+    const kept = readLocal(`${dirs[0]}/movie.nfo`);
+    assert.ok(["first", "second"].includes(kept), kept);
+    assert.deepEqual(fs.readdirSync(path.join(LOCAL, dirs[0])).sort(), ["a.strm", "b.strm", "movie.nfo"]);
+    const once = moved("TX ");
+    assert.equal(once, 1);
+    await sync();
+    assert.equal(moved("TX "), once);
+    assert.equal(readLocal(`${dirs[0]}/movie.nfo`), kept);
+  });
 });
