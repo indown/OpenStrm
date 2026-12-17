@@ -174,6 +174,16 @@
 - Emby 服务端自己取 http strm 时**不带 User-Agent**，ffprobe 带的是 `Lavf/59…`（同上）。115 直链和 UA 绑定，不带 UA 的换出来能不能用还没在真 115 上验。
 - 只凭 API Key 能做的（同上）：`/Environment/DirectoryContents` 列 Emby 那边的目录，`/Environment/ValidatePath` 看目录在不在（204 / 404），`POST /Library/VirtualFolders` 建媒体库。建库要自己把 `/Libraries/AvailableOptions` 里默认启用的刮削器填进 `TypeOptions`，不填就一个都不启用。
 
+- Emby 的目录和媒体库接口（2026-12-16，官方镜像 4.9.3，API Key）：
+  - `/Environment/Drives` 列出它那边所有挂载点（容器里就是 compose 里挂的那几个），要在 Emby 那边找目录先看它，别从 `/` 一层层列：里面挂着网盘的话，每列一层就是一次网盘请求。
+  - `DirectoryContents` 对不存在的目录、对文件都回 404；名字带点开头的文件也列得出来。
+  - 建库：目录不存在回 400「The specified path does not exist」；**重名不拦**，列表里会有两个一样的；混合类型是不带 `collectionType`。`AvailableOptions` 里有 `DefaultLibraryOptions`，`TypeOptions` 已经按默认勾好，直接拿来用；里面默认开着「Image Capture」，会为了截图去读片子。
+  - 往已有的库里加目录（`/Library/VirtualFolders/Paths`）要传库的 Guid，只传名字回 500。
+  - `POST /Users/AuthenticateByName` 密码错、没这个人都是 401，一个说法；登录换 `/Auth/Keys` 之后退掉会话，密钥照样能用。
+  - `/Sessions` 里拿 API Key 发的请求也算一个会话，`DeviceId` 就是服务器自己的 Id。
+  - 没起过名字的 Docker 版，`ServerName` 就是容器 id（12 位十六进制），别原样念给人听（2026-12-17）。
+- 本机常驻着别的 Emby（8096）时，OpenStrm 的自动查找和代理默认回源都会碰到它。实验前在进程里把 8096 转走：预加载里改 `net.Socket.prototype.connect`，比改 fetch 管用，代理回源用的不是 fetch。
+
 ## 实验环境的通用做法
 
 - 环境用 `scripts/lab.mjs` 起（`help` 有全部用法）：隔离库、后端、前端、无头 Chrome、OpenList / PanSou / CD2 / Emby 的容器都在里面。下面是它没管、或者值得知道原因的。
