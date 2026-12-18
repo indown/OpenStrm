@@ -115,6 +115,12 @@ jobs:
           [ "$code" = "401" ] || { echo "::error::API :3000/api/settings 期望 401，实际 $code"; exit 1; }
           echo "  API :3000/api/settings -> 401"
 
+          # 帮助文档不登录也能看，而且正文就在 HTML 里：curl、读网页的 AI 助手不跑脚本。
+          # 只认真的标题标签，脚本里那份数据的写法是转义过的，不会误中
+          curl -fsS --max-time 10 http://127.0.0.1:3000/docs/install | grep -q '<h2[^>]*id="升级"' \
+            || { echo "::error::/docs/install 的 HTML 里没有正文"; exit 1; }
+          echo "  帮助文档 :3000/docs/install -> 有正文"
+
           # 镜像自带的 HEALTHCHECK 走的是 /api/health，等它把容器判成 healthy
           for i in $(seq 1 12); do
             [ "$(docker inspect --format '{{.State.Health.Status}}' smoke)" = "healthy" ] && { healthy=1; break; }

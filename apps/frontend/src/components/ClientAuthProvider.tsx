@@ -10,6 +10,8 @@ interface ClientAuthProviderProps {
   children: React.ReactNode;
 }
 
+const isDocs = (pathname: string): boolean => pathname === '/docs' || pathname.startsWith('/docs/');
+
 /** 解出 JWT 的 payload。段是 base64url：-/_ 和缺的补位 atob 认不了，先换回标准 base64 */
 function decodeJwtPayload(token: string): { exp?: number } | null {
   const parts = token.split('.');
@@ -32,8 +34,8 @@ export default function ClientAuthProvider({ children }: ClientAuthProviderProps
   useEffect(() => {
     // 检查是否是登录页面或公共页面。/welcome 自己管：新装的要在那里设第一个密码，那时还没有登录这回事。
     // 帮助文档谁都能看：忘了密码、还没装好的时候也要看得到
-    const publicPaths = ['/login', '/welcome', '/docs'];
-    const isPublicPath = publicPaths.some(path => pathname.startsWith(path));
+    const publicPaths = ['/login', '/welcome'];
+    const isPublicPath = isDocs(pathname) || publicPaths.some(path => pathname.startsWith(path));
 
     if (isPublicPath) {
       setIsAuthenticated(true);
@@ -58,8 +60,9 @@ export default function ClientAuthProvider({ children }: ClientAuthProviderProps
     setIsAuthenticated(true);
   }, [pathname, router]);
 
-  // 检查是同步的一帧，画转圈反而会闪一下；这一帧留白
-  if (isAuthenticated === null) {
+  // 检查是同步的一帧，画转圈反而会闪一下；这一帧留白。
+  // 帮助文档本来就不用登录，不留白：构建时正文就写进 HTML，curl 和读网页的 AI 助手不跑脚本也看得到
+  if (isAuthenticated === null && !isDocs(pathname)) {
     return null;
   }
 
