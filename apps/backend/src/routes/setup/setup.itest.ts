@@ -27,7 +27,7 @@ import { ACTIVITY_PATH, resetProxyActivity } from "../../services/emby/proxy-act
 import { resetSettingsMemo } from "../../services/settings-safe.js";
 import { patchSetupState, readSetupState } from "../../services/setup/state.js";
 import { resumeRewrites } from "../../services/setup/sync-queue.js";
-import { setStrmManageDeps } from "../../services/strm/manage.js";
+import { rewrite, setStrmManageDeps, STRM_LIMITS } from "../../services/strm/manage.js";
 import { isTaskRunning } from "../../services/task/registry.js";
 import { deleteAllHistory } from "../../services/task-history.js";
 import { FakeDrive } from "../../test/fake-drive.js";
@@ -296,6 +296,25 @@ test("strm 没改成的：点「再试一次」、进程重启，都会接着改
   await until("不再记着", () => Object.keys(readSetupState().rewrites ?? {}).length === 0);
 });
 
+test("任务大到超过 strm 管理一次看的上限：换前缀照样全改过来，不会一直停在「没同步成」", async (t) => {
+  await addLibrary("主号", ["电影"], { mode: "path", prefix: "/volume1/115", enable302: true });
+  await settled();
+  const id = listTasks()[0]!.id;
+  const limits = STRM_LIMITS as { WALK_ENTRIES: number };
+  const usual = limits.WALK_ENTRIES;
+  t.after(() => {
+    limits.WALK_ENTRIES = usual;
+  });
+  limits.WALK_ENTRIES = 1;
+  const changed = await call("POST", "/api/setup/source", { taskIds: [id], source: { mode: "path", prefix: "/mnt/115", enable302: true } });
+  assert.equal(changed.status, 200, changed.body.message);
+  assert.equal(strm("主号/电影/沙丘 (2021)/沙丘.strm"), "/mnt/115/电影/沙丘 (2021)/沙丘.mkv");
+  assert.deepEqual(readSetupState().rewrites, {});
+  assert.equal((await overview()).tasks[0]!.state, "ok");
+  // 人在 strm 管理里点的照旧有上限
+  await assert.rejects(rewrite(getTask(id)!, "", { dryRun: true }), /范围太大/);
+});
+
 test("本地目录被别的任务占着：换一个，不会互相把对方的 strm 当多余的删掉", async () => {
   const tree = drives.get("主号")!.tree;
   tree.addFile("影视/电影/老片.mkv");
@@ -425,7 +444,11 @@ test("端口在宿主机上映射成了几号：compose 说了就按它；没说
   process.env.PLAYER_PORT = "18091";
   process.env.EMBY_PORT = "18096";
   assert.deepEqual(await ports(), [18091, 18096]);
-  for (const bad of ["", "abc", "0", "70000"]) {
+  // compose 的端口映射前面可以带地址，只绑那一个
+  process.env.PLAYER_PORT = "192.168.1.10:18091";
+  process.env.EMBY_PORT = "127.0.0.1:18096";
+  assert.deepEqual(await ports(), [18091, 18096]);
+  for (const bad of ["", "abc", "0", "70000", "127.0.0.1", "127.0.0.1:"]) {
     process.env.PLAYER_PORT = process.env.EMBY_PORT = bad;
     assert.deepEqual(await ports(), [8091, null], bad);
   }

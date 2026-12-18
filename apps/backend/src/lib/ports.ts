@@ -4,9 +4,9 @@
  * 在容器里只看得见自己听的端口，映射到宿主机上是几号看不见，靠 compose 用环境变量告诉我们。
  */
 
-/** 没写、写错了是 null */
+/** 没写、写错了是 null。compose 的端口映射只绑某个地址时写成 127.0.0.1:8096，同一个变量也会这样传进来，取后面的端口 */
 function envPort(name: string): number | null {
-  const port = Number(process.env[name]);
+  const port = Number(process.env[name]?.split(":").pop());
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
 }
 

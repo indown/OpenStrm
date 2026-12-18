@@ -597,6 +597,7 @@ async function collectStrm(
   foreign: string[],
   max: number,
   signal?: AbortSignal,
+  walkMax: number = STRM_LIMITS.WALK_ENTRIES,
 ): Promise<{ rels: string[]; truncated: boolean }> {
   let st;
   try {
@@ -614,7 +615,7 @@ async function collectStrm(
   for await (const e of walkTree(mp.full, { skipDir: skipDirOf(foreignUnder(foreign, mp.rel)) })) {
     // 冷盘 / 网络盘上这一趟能走几分钟，取消了就别走完
     signal?.throwIfAborted();
-    if (++seen > STRM_LIMITS.WALK_ENTRIES) return { rels, truncated: true };
+    if (++seen > walkMax) return { rels, truncated: true };
     if (e.isDir || extOf(e.name) !== ".strm") continue;
     rels.push(joinRel(mp.rel, e.rel));
     if (rels.length > max) return { rels, truncated: true };
@@ -622,13 +623,15 @@ async function collectStrm(
   return { rels, truncated: false };
 }
 
-export async function rewrite(task: TaskDefinition, rel: string, opts: { dryRun: boolean }): Promise<StrmRewriteResult> {
+/** whole：不管多大都改完。人点的有上限，免得一次请求跑太久；换了前缀之后在后台改的必须全改到，半途停下那个任务就永远对不上 */
+export async function rewrite(task: TaskDefinition, rel: string, opts: { dryRun: boolean; whole?: boolean }): Promise<StrmRewriteResult> {
   const run = async (): Promise<StrmRewriteResult> => {
     const mp = await resolveManagedPath(task, rel);
     const tasks = listTasks();
     const foreign = nestedForeignRoots(task, tasks);
     const siblings = sameRootSiblings(task, tasks);
-    const { rels, truncated } = await collectStrm(mp, foreign, STRM_LIMITS.WALK_ENTRIES);
+    const limit = opts.whole ? Infinity : STRM_LIMITS.WALK_ENTRIES;
+    const { rels, truncated } = await collectStrm(mp, foreign, limit, undefined, limit);
     if (truncated) throw new HttpError(400, "范围太大，请选一个更小的目录分批处理");
 
     const result: StrmRewriteResult = {

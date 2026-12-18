@@ -111,7 +111,7 @@ function rewriteNow(taskId: string): Promise<void> {
 async function catchUp(taskId: string): Promise<void> {
   try {
     for (let task = getTask(taskId); task; ) {
-      const { changed } = await rewrite(task, "", { dryRun: false });
+      const { changed } = await rewrite(task, "", { dryRun: false, whole: true });
       // strm 的内容变了，Emby 要重新扫一遍才认
       if (changed > 0) refreshEmbyNow("改了 strm 前缀");
       const now = getTask(taskId);
