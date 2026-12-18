@@ -39,6 +39,14 @@ curl -fsSLO https://raw.githubusercontent.com/indown/OpenStrm/main/docker-compos
 docker compose up -d
 ```
 
+**让 AI 助手来装**：用着 Claude Code、Codex 这类能跑命令的助手的，把这句话发给它
+
+```
+帮我装 OpenStrm，照这份说明做：https://raw.githubusercontent.com/indown/OpenStrm/main/skills/openstrm/SKILL.md
+```
+
+它看机器、挑上面的一份、起容器，动手之前先说给你听；设密码、扫码还是你自己在网页上做。装好以后要升级、播不了，也可以找它，见[让 AI 助手来装](docs/install.md#让-ai-助手来装)。
+
 改端口、时区，用自己的用户身份跑（NAS 上常要），连资源搜索一起装，连不上 GitHub 时怎么拿到文件，升级和回滚，都在[安装和升级](docs/install.md)。镜像是 `indown/openstrm:latest`，支持 linux/amd64 和 linux/arm64。
 
 ### 第一次用

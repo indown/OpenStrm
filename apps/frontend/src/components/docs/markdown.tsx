@@ -159,8 +159,11 @@ function Block({ token: t, slugs }: { token: Token; slugs: Map<Token, string> })
           <pre className="overflow-x-auto rounded-lg border bg-muted/40 py-3 pr-12 pl-4 font-mono text-[13px] leading-6">
             <code>{code.text}</code>
           </pre>
-          <div className="absolute top-1.5 right-1.5">
-            <CopyButton text={code.text} label="复制这一段" />
+          {/* 垫一层和代码块一样的底：长的那行会从按钮底下滑过去 */}
+          <div className="absolute top-px right-px rounded-lg bg-background">
+            <div className="rounded-lg bg-muted/40 p-1">
+              <CopyButton text={code.text} label="复制这一段" />
+            </div>
           </div>
         </div>
       );

@@ -73,6 +73,7 @@ pnpm dev        # backend(4000) + Emby 代理(8091) + next dev(3000)
 - 任何凭据（cookie、令牌、口令、api key）不进代码、测试夹具、方案文件、截图、提交信息。`scripts/check-hygiene.sh` 会扫常见形状：根目录 `pnpm install` 会把 `.githooks/` 装成本地 git 钩子，提交时先扫暂存区，有命中就拒绝提交（没跑过 pnpm install 就手动 `git config core.hooksPath .githooks`）；CI 再对整个仓库扫一遍。扫不到不等于可以写。
 - 新建文件前先 `git ls-files <path>` 或 `ls` 确认不存在，再决定是新建还是追加。已有文件被整个覆盖掉时测试不一定会报错，只会少几条用例。
 - 用户文档在 `docs/`，README 只放介绍和安装。改了用户看得见的行为，同一个提交里改对应的那一篇。界面里链到文档某一节的，登记在 `apps/frontend/src/lib/docs.ts` 的 `DOC_LINKS`；`docs.test.ts` 会核对锚点和站内链接都还在。文档里别写 HTML，界面按 Markdown 渲染，不认它。
+- `skills/openstrm/SKILL.md` 是写给替用户安装、升级、查播放问题的 AI 助手看的，只写顺序和分寸，细节指到 `docs/`。动了 compose、端口、升级办法、播放体检和播放代理日志的，看看它要不要跟着改；它指到的文件、小节、环境变量和日志原文 `docs.test.ts` 会核对。
 - 源码里不放不可见字符（零宽空格、方向控制符、BOM 之类）。要在代码里表示它们用 `String.fromCharCode` 或反斜杠加 u 的字面转义；提交前用脚本扫一遍改过的文件。
 
 ### 后端（`apps/backend`，Fastify + drizzle + SQLite）

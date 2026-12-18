@@ -7,6 +7,17 @@ import { DOC_LINKS, DOCS, docHref, docTarget, headingSlugs, repoFileUrl, slugOf 
 const ROOT = new URL("../../../../", import.meta.url);
 const read = (rel: string): string => fs.readFileSync(new URL(rel, ROOT), "utf8");
 const docFiles = fs.readdirSync(new URL("docs/", ROOT)).filter((f) => f.endsWith(".md"));
+/** 写给替用户安装、排查的 AI 助手看的 */
+const SKILL = "skills/openstrm/SKILL.md";
+/** 仓库里有没有这个文件，大小写也要一样：GitHub 上分大小写，macOS 上不分，光看 existsSync 在本机发现不了 */
+const inRepo = (rel: string): boolean => {
+  let dir = ROOT;
+  return rel.split("/").every((part) => {
+    const there = fs.existsSync(dir) && fs.readdirSync(dir).includes(part);
+    dir = new URL(`${encodeURIComponent(part)}/`, dir);
+    return there;
+  });
+};
 
 /** 一篇里所有的 token，连列表、表格、引用里面的 */
 function walk(tokens: Token[], visit: (t: Token) => void): void {
@@ -40,7 +51,7 @@ test("界面里指到的每一节都还在", () => {
 });
 
 test("README 和每一篇里的站内链接都打得开：文件在，锚点也在", () => {
-  for (const [file, base] of [["Readme.md", ""], ...docFiles.map((f) => [`docs/${f}`, "docs/"])] as const) {
+  for (const [file, base] of [["Readme.md", ""], [SKILL, "skills/openstrm/"], ...docFiles.map((f) => [`docs/${f}`, "docs/"])] as const) {
     const markdown = read(file);
     walk(marked.lexer(markdown), (t) => {
       if (t.type !== "link") return;
@@ -54,6 +65,46 @@ test("README 和每一篇里的站内链接都打得开：文件在，锚点也�
       }
     });
   }
+});
+
+test("叫人下载的文件都在：raw 地址指的是 main 上的，大小写也要对", () => {
+  for (const file of ["Readme.md", SKILL, ...docFiles.map((f) => `docs/${f}`)]) {
+    for (const [url, rel = ""] of read(file).matchAll(/https:\/\/raw\.githubusercontent\.com\/indown\/OpenStrm\/main\/([\w./-]+)/g)) {
+      assert.ok(inRepo(rel), `${file}：${url} 指的文件不在`);
+    }
+  }
+});
+
+test("给 AI 助手的 skill：各家都认得出来，里面指到的文件、小节、环境变量、日志都还在", () => {
+  const text = read(SKILL);
+  const [, head = "", body = ""] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text) ?? [];
+  const field = (name: string): string => new RegExp(`^${name}: (.+)$`, "m").exec(head)?.[1] ?? "";
+  // agentskills.io 的规矩：名字和目录同名，描述最多 1024 个字符，兼容说明最多 500
+  assert.equal(field("name"), SKILL.split("/").at(-2));
+  assert.ok(field("description").length > 0 && field("description").length <= 1024);
+  assert.ok(field("compatibility").length <= 500);
+  // 冒号加空格会被 YAML 当成又一个键，整段就读不出来了
+  for (const name of ["description", "compatibility"]) assert.doesNotMatch(field(name), /: | #/);
+
+  for (const [, rel = ""] of body.matchAll(/`((?:docs\/|deploy\/)?[\w-]+\.(?:md|yml))`/g)) assert.ok(inRepo(rel), `没有 ${rel} 这个文件`);
+  const sections = [...body.matchAll(/`([\w/-]+\.md)` ?的?「([^」]+)」/g)];
+  assert.ok(sections.length > 0);
+  for (const [, rel = "", heading = ""] of sections) assert.ok(anchorsOf(read(rel)).has(slugOf(heading)), `${rel} 里没有「${heading}」`);
+
+  const compose = read("deploy/docker-compose.yml");
+  for (const [, name = ""] of body.matchAll(/`([A-Z][A-Z_]+)(?:=[^`]*)?`/g)) {
+    // ECONNREFUSED 这类是错误码，不是环境变量
+    if (!/^E[A-Z]+$/.test(name)) assert.match(compose, new RegExp(`\\b${name}\\b`), `compose 里没有 ${name}`);
+  }
+
+  // 排查那一节照着日志原文找原因，代理里的话改了这里要跟着改
+  const proxyDir = new URL("apps/backend/src/routes/proxy/", ROOT);
+  const proxy = fs.readdirSync(proxyDir).map((f) => fs.readFileSync(new URL(f, proxyDir), "utf8")).join("\n");
+  const logs = [...body.matchAll(/`([^`\n]*\p{Script=Han}[^`\n]*)`/gu)].map(([, said = ""]) => said).filter((said) => /直链|直连|回源/.test(said) && !/[|&]/.test(said));
+  assert.ok(logs.length >= 4);
+  for (const said of logs) assert.ok(proxy.includes(`"${said}"`), `播放代理的日志里没有「${said}」`);
+  const reasons = fs.readFileSync(new URL("packages/shared/src/types/emby.ts", ROOT), "utf8");
+  for (const [, reason = ""] of body.matchAll(/`(no-[a-z]+|not-[a-z]+)`/g)) assert.ok(reasons.includes(`"${reason}"`), `没有 ${reason} 这个原因`);
 });
 
 test("文档里不写 HTML：界面上按 Markdown 渲染，不认它", () => {

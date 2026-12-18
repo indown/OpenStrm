@@ -37,7 +37,28 @@ docker compose up -d
 | `COMPOSE_PROFILES` | 不装 | 写 `search`，连资源搜索（PanSou）一起装 |
 | `PANSOU_PROXY` | 不走 | PanSou 用的代理，比如 `socks5://192.168.1.10:7890`。国内搜 TG 频道要用 |
 
+端口前面可以带地址：写成 `127.0.0.1:3000`，就只有这台机器自己打得开。
+
 网盘挂载在这台机器上的，把挂载目录也给 Emby：文件里 `emby` 那一段有一行写好的注释，去掉 `#`、改成自己的目录。末尾的 `rslave` 别漏，不然网盘重新挂载以后 Emby 那边跟不上。
+
+### 机器有公网 IP 的
+
+云服务器这类机器，装好的那一刻外面就打得开。管理界面的第一屏、刚装好的 Emby，都是谁先打开谁设密码，而 Docker 映射出来的端口常常不受 ufw 管。起之前先在 `.env` 里把这两个端口只绑在本机：
+
+```
+OPENSTRM_PORT=127.0.0.1:3000
+EMBY_PORT=127.0.0.1:8096
+```
+
+在自己电脑上开一条 SSH 隧道，再打开 `http://localhost:3000` 跟着页面走：
+
+```bash
+ssh -L 3000:127.0.0.1:3000 -L 8096:127.0.0.1:8096 <服务器>
+```
+
+播放器连 `http://<公网 IP>:8091` 就够了，另外两个端口不用对外开。管理界面想从外面打开的，放到反代后面套上 https，见[放在反向代理后面](config.md#放在反向代理后面)。
+
+只装 OpenStrm 的那份不读 `.env`，直接把文件里的 `3000:3000` 改成 `127.0.0.1:3000:3000`。
 
 ## 只装 OpenStrm
 
@@ -70,6 +91,32 @@ docker run -d \
   --add-host host.docker.internal:host-gateway \
   indown/openstrm:latest
 ```
+
+## 让 AI 助手来装
+
+Claude Code、Codex 这类能在你机器上跑命令的 AI 助手，可以替你装、替你升级，播不了的时候帮着查。把这句话发给它：
+
+```
+帮我装 OpenStrm，照这份说明做：https://raw.githubusercontent.com/indown/OpenStrm/main/skills/openstrm/SKILL.md
+```
+
+要升级、要查播不了，把前半句换掉就行。那份说明[打开就能看](../skills/openstrm/SKILL.md)，想先知道它会做什么的可以看一遍。装在 NAS、服务器上的，助手要能 SSH 过去，或者就在那台机器上跑。
+
+- **它做的**：看机器上有什么、挑用哪一份 compose、起容器、给 Emby 加挂载、看日志。动手之前先说给你听，已经在跑的东西你答应了它才动。
+- **你做的**：设管理密码、扫码、选目录、填 Emby 账号，都在网页上。Cookie、密码、令牌别发给它，它用不着。
+
+装成 skill 的话，以后说一声「升级 OpenStrm」「这部片播不了」，它自己就知道去看哪份说明：
+
+```bash
+# 有 Node.js 的：它认得出你装了哪些助手，问过你再放
+npx skills add indown/OpenStrm -g
+
+# 没有的自己放。Claude Code 放在 ~/.claude/skills，Codex 放在 ~/.agents/skills
+mkdir -p ~/.claude/skills/openstrm
+curl -fsSL -o ~/.claude/skills/openstrm/SKILL.md https://raw.githubusercontent.com/indown/OpenStrm/main/skills/openstrm/SKILL.md
+```
+
+让它替你找片、转存、整理，走的是另一条路，见[智能体接入](agent.md)。
 
 ## 端口和目录
 

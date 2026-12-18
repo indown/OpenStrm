@@ -7,7 +7,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-SCOPE=(apps packages .claude/plans ./*.md)
+SCOPE=(apps packages deploy docs skills .claude/plans ./*.md)
 EXCLUDES=(--exclude-dir=node_modules --exclude-dir=.next --exclude-dir=dist --exclude-dir=out)
 
 # JWT、115 cookie（UID / SEID）、夸克 cookie（__pus / __puus）、Telegram bot token、api_key=<32 位 hex>
@@ -20,7 +20,7 @@ if [ "${1:-}" = "--staged" ]; then
     case "$f" in */node_modules/*|*/.next/*|*/dist/*|*/out/*) continue ;; esac
     h=$(git show ":$f" | grep -nE "$SECRETS" | sed "s|^|$f:|")
     [ -n "$h" ] && hits="${hits}${h}"$'\n'
-  done < <(git diff --cached --name-only -z --diff-filter=ACMR -- apps packages .claude/plans '*.md')
+  done < <(git diff --cached --name-only -z --diff-filter=ACMR -- apps packages deploy .claude/plans '*.md')
   hits="${hits%$'\n'}"
 else
   hits=$(grep -rnE "${EXCLUDES[@]}" "$SECRETS" "${SCOPE[@]}") || true

@@ -2,6 +2,7 @@
 
 让 AI 客户端通过 [MCP](https://modelcontextprotocol.io) 调用 OpenStrm：说一句「把这个分享转存到电视剧任务，整理好」「电影任务跑一下同步，跑完告诉我失败了哪些」「整理一下动漫任务，认不准的列给我看」，由它去调工具。
 
+- 要它替你安装、升级、查播不了的，不用接这个，见[让 AI 助手来装](install.md#让-ai-助手来装)。
 - 装在自己电脑、服务器上的客户端（Claude Code、Codex、Open WebUI 这些）：建一个令牌，照[连接本地客户端](#连接本地客户端)填。
 - claude.ai、ChatGPT：要有公网 https 地址，见[网页客户端](#网页客户端claudeaichatgpt与公网部署)。
 

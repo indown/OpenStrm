@@ -7,6 +7,7 @@
 #   OPENSTRM_PORT=3000         管理界面的端口
 #   PLAYER_PORT=8091           播放器连的端口
 #   EMBY_PORT=8096             Emby 自己的网页
+#                              端口前面可以带地址：127.0.0.1:3000 就只有这台机器自己打得开
 #   TZ=Asia/Shanghai           时区，定时任务按它算
 #   PUID=1000                  用哪个用户跑，NAS 上填自己的（运行 id 能看到）。不写是 root
 #   PGID=1000
