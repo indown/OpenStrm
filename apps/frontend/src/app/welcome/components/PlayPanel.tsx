@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { SetupEmby, SetupOverview, SetupPlayState } from "@openstrm/shared";
-import { ReadmeLink } from "@/components/readme-link";
+import { DocLink } from "@/components/doc-link";
 import { embyPortGuessed, itemPage, loopbackHost, playerAddress, playerName, unshelvedTasks, wrongDevices } from "@/lib/setup";
 import { CopyLine, Note, Say, Watching, Working } from "./bits";
 
@@ -92,7 +92,7 @@ export function PlayPanel({ overview, emby, play, checkup }: { overview: SetupOv
             <li>播放器连的是 Emby 自己的端口，不是 {port}</li>
             <li>防火墙没放行这台机器的 {port}</li>
             <li>
-              片子点开就报错：看看<ReadmeLink section="emby302">302 直链的几种情况</ReadmeLink>
+              片子点开就报错：看看<DocLink section="playback">播不了怎么查</DocLink>
             </li>
           </ul>
         </div>

@@ -29,6 +29,7 @@ import {
   Stethoscope,
   Sun,
   Telescope,
+  BookOpen,
 } from "lucide-react";
 import type { LibraryHit } from "@openstrm/shared";
 import type { DriveKind, TaskRow } from "@/lib/api";
@@ -41,6 +42,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
+import { DOCS } from "@/lib/docs";
 import { DRIVE_FULL_LABEL } from "@/lib/drive";
 import { NAV_GROUPS } from "@/lib/nav";
 import { inputKindOf } from "@/lib/share";
@@ -329,6 +331,15 @@ export function CommandPalette({ open, onOpenChange, onOpenShare, onInput, onOpe
                 <Download />
                 下载备份
               </CommandItem>
+            </CommandGroup>
+
+            <CommandGroup heading="帮助">
+              {DOCS.map((d) => (
+                <CommandItem key={d.slug} value={`帮助 文档 说明 help ${d.title} ${d.summary}`} onSelect={() => run(() => router.push(`/docs/${d.slug}`))}>
+                  <BookOpen />
+                  {d.title}
+                </CommandItem>
+              ))}
             </CommandGroup>
 
             <CommandGroup heading="主题">

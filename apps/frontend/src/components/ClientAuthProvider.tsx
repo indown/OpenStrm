@@ -30,8 +30,9 @@ export default function ClientAuthProvider({ children }: ClientAuthProviderProps
   const pathname = usePathname();
 
   useEffect(() => {
-    // 检查是否是登录页面或公共页面。/welcome 自己管：新装的要在那里设第一个密码，那时还没有登录这回事
-    const publicPaths = ['/login', '/welcome'];
+    // 检查是否是登录页面或公共页面。/welcome 自己管：新装的要在那里设第一个密码，那时还没有登录这回事。
+    // 帮助文档谁都能看：忘了密码、还没装好的时候也要看得到
+    const publicPaths = ['/login', '/welcome', '/docs'];
     const isPublicPath = publicPaths.some(path => pathname.startsWith(path));
 
     if (isPublicPath) {

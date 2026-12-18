@@ -51,7 +51,7 @@ function recordFailure(key: string, now: number): void {
     [
       `🚨 <b>OpenStrm 管理员密码最近一小时输错了 ${count} 次</b>`,
       `来自 ${sources} 个来源（经过反代或从公网来的）。之后这类尝试每次都会慢一点；从局域网直接打开的不受影响。`,
-      "不是你自己输错的：换一个更长的密码，或者给管理界面套一层身份代理（见 README）。",
+      "不是你自己输错的：换一个更长的密码，或者给管理界面套一层身份代理（见帮助文档「智能体接入」里的「套了 Cloudflare 的」）。",
     ].join("\n"),
   ).catch((err: unknown) => log.warn({ err }, "密码告警没发出去"));
 }

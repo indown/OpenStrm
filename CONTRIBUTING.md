@@ -57,9 +57,10 @@ pnpm dev        # backend(4000) + Emby 代理(8091) + next dev(3000)
 
 - 生产镜像里没有 Next 进程：前端静态导出，由 backend 在 3000 上一并托管。要看和容器一样的拓扑：`pnpm build:frontend` 后用 `FRONTEND_DIR=apps/frontend/out` 起 backend。
 - `next dev` 的 `/api` 反代会把事件流整条缓冲住，而且 30 秒就断：在 dev 上看 strm 校验进度、实时任务日志会一直停在「准备中」，这不是 bug。要看流式效果走上面的生产拓扑。
-- 环境变量见 README「配置说明 / 环境变量」。开发时常用的：`CONFIG_DIR` / `DATA_DIR`（库和 strm 输出的位置）、`BACKEND_PORT` / `BACKEND_HOST`、`PROXY_PORT`、`LOG_LEVEL`、`FRONTEND_DIR`；前端 dev 用 `BACKEND_URL` 指向另一个端口的后端。
+- 环境变量见 [docs/config.md](docs/config.md#环境变量)。开发时常用的：`CONFIG_DIR` / `DATA_DIR`（库和 strm 输出的位置）、`BACKEND_PORT` / `BACKEND_HOST`、`PROXY_PORT`、`LOG_LEVEL`、`FRONTEND_DIR`；前端 dev 用 `BACKEND_URL` 指向另一个端口的后端。
 - **不要对着自己真实的 `config/openstrm.db` 做实验。** 后端一起来就会按库里的账号开始网盘轮询、Telegram 长轮询和 Emby 刷新。联调一律用拷贝或全新的库、另开端口，做法见第 8.2 节。
 - `config/`、`data/`、`.env` 已在 `.gitignore` 里，不要想办法提交进来。
+- 跑自己改过的版本的镜像：在仓库根目录 `docker compose -f docker-compose.build.yml up -d --build`。
 
 ## 4. 代码约定
 
@@ -71,6 +72,7 @@ pnpm dev        # backend(4000) + Emby 代理(8091) + next dev(3000)
 - 注释和界面文案用中文。注释解释「为什么这么做」和「不这么做会怎样」，不复述代码在做什么（`.github/workflows/ci.yml` 里的注释是范本）。
 - 任何凭据（cookie、令牌、口令、api key）不进代码、测试夹具、方案文件、截图、提交信息。`scripts/check-hygiene.sh` 会扫常见形状：根目录 `pnpm install` 会把 `.githooks/` 装成本地 git 钩子，提交时先扫暂存区，有命中就拒绝提交（没跑过 pnpm install 就手动 `git config core.hooksPath .githooks`）；CI 再对整个仓库扫一遍。扫不到不等于可以写。
 - 新建文件前先 `git ls-files <path>` 或 `ls` 确认不存在，再决定是新建还是追加。已有文件被整个覆盖掉时测试不一定会报错，只会少几条用例。
+- 用户文档在 `docs/`，README 只放介绍和安装。改了用户看得见的行为，同一个提交里改对应的那一篇。界面里链到文档某一节的，登记在 `apps/frontend/src/lib/docs.ts` 的 `DOC_LINKS`；`docs.test.ts` 会核对锚点和站内链接都还在。文档里别写 HTML，界面按 Markdown 渲染，不认它。
 - 源码里不放不可见字符（零宽空格、方向控制符、BOM 之类）。要在代码里表示它们用 `String.fromCharCode` 或反斜杠加 u 的字面转义；提交前用脚本扫一遍改过的文件。
 
 ### 后端（`apps/backend`，Fastify + drizzle + SQLite）
@@ -227,7 +229,7 @@ scripts/lab.mjs down               # 全停；rm 连目录一起删
 7. Release 的说明里工作流只自动生成对比链接，升级说明（行为变化、要不要改配置、带了哪些迁移）手动贴。
 8. 方案文件「发布」一节记下：发布提交、tag、带的提交范围、迁移编号、镜像 digest、`main` 动没动。
 
-回滚见 README「升级与回滚」。
+回滚见 [docs/install.md](docs/install.md#回滚)。
 
 ## 10. PR 清单
 

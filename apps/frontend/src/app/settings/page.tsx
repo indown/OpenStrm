@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { Loader2, PlugZap, Search, Settings as SettingsIcon } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
-import { ReadmeLink } from "@/components/readme-link";
+import { DocLink } from "@/components/doc-link";
 import { FormSkeleton } from "@/components/loading";
 import { api } from "@/lib/api";
 import { downloadBackupWithToast } from "@/lib/backup";
@@ -1202,7 +1202,7 @@ export default function SettingsPage() {
                         <FormDescription className="text-xs">
                           claude.ai、ChatGPT 这类网页客户端从它们的服务器连过来，要一个公网 https 地址并走 OAuth 授权。多数人就填平时从外网打开这个界面的地址
                           {pageOrigin ? "（点「用当前地址」）" : "，并打开下面的「这个域名也用来打开管理界面」"}；给智能体单独开子域名的，看
-                          <ReadmeLink section="agentSubdomain">这里的配法</ReadmeLink>
+                          <DocLink section="agentSubdomain">这里的配法</DocLink>
                         </FormDescription>
                         {sharedNote === "auto" && (
                           <p className="text-xs text-muted-foreground">
@@ -1217,7 +1217,7 @@ export default function SettingsPage() {
                         {portOf(values.agent.publicBaseUrl) && (
                           <p className="text-xs text-warning">
                             带端口（:{portOf(values.agent.publicBaseUrl)}）的地址 claude.ai 连不上：它的服务器只往 443 端口连。443 被封的可以用 Cloudflare Tunnel，
-                            <ReadmeLink section="webClients">看怎么配</ReadmeLink>
+                            <DocLink section="webClients">看怎么配</DocLink>
                           </p>
                         )}
                         <FormMessage />
@@ -1236,7 +1236,7 @@ export default function SettingsPage() {
                             field.value ? (
                               <>
                                 一个域名共用：{host ?? "这个域名"} 照常打开管理界面，智能体也从这里连。管理界面在公网上：密码要够长，放在反代 / Tunnel 后面要设 TRUST_PROXY；想再加一层可以套 Cloudflare
-                                Access，智能体的几个路径要放行，<ReadmeLink section="webClients">看怎么配</ReadmeLink>
+                                Access，智能体的几个路径要放行，<DocLink section="webClients">看怎么配</DocLink>
                               </>
                             ) : host && host === pageHost ? (
                               <span className="text-destructive">

@@ -6,7 +6,7 @@ import { Loader2, PlugZap, Search, Stethoscope } from "lucide-react";
 import { toast } from "sonner";
 import type { EmbyDetectResult, EmbyFound } from "@openstrm/shared";
 import { Button } from "@/components/ui/button";
-import { ReadmeLink } from "@/components/readme-link";
+import { DocLink } from "@/components/doc-link";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
 import { proxyAddress } from "@/lib/setup";
@@ -129,7 +129,7 @@ export function EmbyConnection({ url, apiKey, onPick }: { url: string; apiKey: s
           )}
           <p>
             Infuse、Emby 客户端、浏览器都一样。填 Emby 自己的端口就绕过了 OpenStrm，不走 302 直链；没给 Emby 挂网盘的还会播不了。{player.port === 8091 && "容器的 8091 映射成别的端口的，按映射后的填。"}
-            <ReadmeLink section="emby302">302 直链怎么配</ReadmeLink>
+            <DocLink section="emby302">302 直链怎么配</DocLink>
           </p>
         </div>
       )}

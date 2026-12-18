@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Github } from "lucide-react";
+import { BookOpen, Github } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -98,17 +98,17 @@ export function AppSidebar() {
         ))}
       </SidebarContent>
       <SidebarFooter>
-        <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 hover:text-foreground"
-            title="GitHub"
-          >
-            <Github className="size-4" />
-            <span className="group-data-[collapsible=icon]:hidden">GitHub</span>
-          </a>
+        <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+          <span className="flex items-center gap-3 group-data-[collapsible=icon]:flex-col">
+            <Link href="/docs" onClick={closeOnMobile} className="inline-flex items-center gap-1.5 hover:text-foreground" title="帮助">
+              <BookOpen className="size-4" />
+              <span className="group-data-[collapsible=icon]:hidden">帮助</span>
+            </Link>
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-foreground" title="GitHub">
+              <Github className="size-4" />
+              <span className="group-data-[collapsible=icon]:hidden">GitHub</span>
+            </a>
+          </span>
           {appVersion &&
             (update.outdated ? (
               // 有新版本：版本号变成能点的，进设置页的「更新」一节看说明

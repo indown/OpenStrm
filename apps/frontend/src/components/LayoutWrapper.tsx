@@ -43,8 +43,9 @@ const CommandPalette = dynamic(() => import("@/components/command-palette").then
   ssr: false,
 });
 
-/** 不套侧栏和顶栏的页面：登录、改密码、首次使用引导 */
+/** 不套侧栏和顶栏的页面：登录、改密码、首次使用引导、帮助文档（它自己有一套） */
 const BARE_PAGES = new Set(["/login", "/change-password", "/welcome"]);
+const isBare = (pathname: string): boolean => BARE_PAGES.has(pathname) || pathname === "/docs" || pathname.startsWith("/docs/");
 
 function UserMenu({ onLogout }: { onLogout: () => void }) {
   return (
@@ -91,8 +92,14 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const modKey = useModKey();
 
-  // ⌘K / Ctrl+K 开命令面板。这个 effect 必须待在下面那个提前 return 前面，不然 hooks 顺序会变
+  // ⌘K / Ctrl+K 开命令面板。这个 effect 必须待在下面那个提前 return 前面，不然 hooks 顺序会变。
+  // 不套壳的页面（登录、引导、帮助文档）不渲染面板：在那里不挂监听，浏览器自己的 ⌘K 照常用；
+  // 开着面板时按后退回到这类页面，也把「开着」清掉，不然回到管理界面时面板会自己弹出来
   useEffect(() => {
+    if (isBare(pathname)) {
+      setPaletteOpen(false);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "k" || !(e.metaKey || e.ctrlKey)) return;
       // 面板自己开着时再按一次是关掉
@@ -108,13 +115,13 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen]);
+  }, [paletteOpen, pathname]);
 
   // 智能体给的「在 OpenStrm 里打开」链接：任意页面带 ?share=<分享链接> 就弹出转存框。
   // 加载完才把参数从地址栏摘掉（摘了刷新就不会再弹）：加载时撞上登录失效会跳登录页，记下的回跳地址里
   // 得还带着它，重新登录回来照样弹。和 ⌘K 那个一样必须待在下面那个提前 return 前面
   useEffect(() => {
-    if (BARE_PAGES.has(pathname)) return;
+    if (isBare(pathname)) return;
     const link = new URLSearchParams(window.location.search).get("share")?.trim();
     if (!link) return;
     void share.load(link, { openImmediately: true }).finally(() => {
@@ -128,7 +135,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
-  if (BARE_PAGES.has(pathname)) {
+  if (isBare(pathname)) {
     return <>{children}</>;
   }
 

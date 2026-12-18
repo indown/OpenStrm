@@ -130,7 +130,7 @@ export function judgeSource(seen: ProbeSeen, trustRaw: string | undefined): Sour
   const origin = cf ?? appended[0];
   // 内网 DNS、NAT 回环：请求没真的出去，第一层代理看到的是内网地址，TRUST_PROXY=true 会把它也当成代理跳过去
   const hairpin = cf === null && isInternalAddress(origin);
-  const hairpinDetail = `自检的请求是在内网里绕回来的（第一层代理看到的来源是内网地址 ${origin}：NAT 回环，或者内网 DNS 把域名解析到了内网），从这里看不出外面来的请求认得对不对，照 README 核对一下 TRUST_PROXY`;
+  const hairpinDetail = `自检的请求是在内网里绕回来的（第一层代理看到的来源是内网地址 ${origin}：NAT 回环，或者内网 DNS 把域名解析到了内网），从这里看不出外面来的请求认得对不对，照帮助文档「配置和维护」里的「来源地址」核对一下 TRUST_PROXY`;
 
   if (ip === PROBE_CANARY) {
     if (hairpin) return { ok: true, warn: true, detail: hairpinDetail };
@@ -212,7 +212,7 @@ const unreachable = (url: string, err: unknown) =>
 function blockedBy(r: Probe): string | null {
   const location = r.headers.get("location") ?? "";
   if (r.status >= 300 && r.status < 400 && /cloudflareaccess\.com|\/cdn-cgi\/access\//i.test(location)) {
-    return "被 Cloudflare Access 挡住了（跳去了它的登录页）：给智能体用的几个路径建 Bypass 应用，见 README";
+    return "被 Cloudflare Access 挡住了（跳去了它的登录页）：给智能体用的几个路径建 Bypass 应用，见帮助文档「智能体接入」里的「套了 Cloudflare 的」";
   }
   if (r.headers.get("cf-mitigated") === "challenge") {
     return "被 Cloudflare 的质询挡住了（Bot Fight Mode / WAF）：给智能体用的几个路径加跳过规则";
