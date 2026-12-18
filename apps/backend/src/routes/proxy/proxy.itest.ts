@@ -457,6 +457,43 @@ test("stream 比预解析先到：等它跑完直接用，不重复解析", asyn
     }
   });
 
+test("默认日志级别下正常播一次，看得到「302 到 115 直链」：预解析好的头一次被取走也记，拖进度条的不重复记", async () => {
+    await reset();
+    const lines: string[] = [];
+    const logged = Fastify({ logger: { level: "info", stream: { write: (line: string) => void lines.push(line) } } });
+    await logged.register(proxyPlugin);
+    const headers = { "user-agent": "VLC/3.0" };
+    const seen = () => lines.filter((l) => l.includes('"302 到 115 直链"')).map((l) => JSON.parse(l) as { itemId: string; account: string; ua: string });
+    const info = () => logged.inject({ method: "POST", url: "/emby/Items/item-1/PlaybackInfo?api_key=k", payload: {}, headers });
+    const play = () => logged.inject({ method: "GET", url: "/emby/Videos/item-1/stream.mkv?api_key=k&MediaSourceId=ms-pan", headers });
+    try {
+      await info();
+      await __test_prewarmSettled();
+      assert.equal(seen().length, 0, "只问了 PlaybackInfo，还没有人来取流");
+      assert.equal((await play()).statusCode, 302);
+      assert.deepEqual(seen().map(({ itemId, account, ua }) => ({ itemId, account, ua })), [{ itemId: "item-1", account: "主号", ua: "VLC/3.0" }]);
+      await play();
+      assert.equal(seen().length, 1, "拖一次进度条要一次流，不重复记");
+
+      // 预解析还没跑完就来要流的，同样记一次
+      await reset();
+      resolveDelayMs = 60;
+      await info();
+      assert.match(String((await play()).headers["server-timing"]), /prewarm/);
+      assert.equal(seen().length, 2);
+
+      // 没有预解析、自己现解析的：一次，不多记
+      await reset();
+      resolveDelayMs = 0;
+      await play();
+      await play();
+      assert.equal(seen().length, 3);
+    } finally {
+      resolveDelayMs = 0;
+      await logged.close();
+    }
+  });
+
 test("Infuse 问的 PlaybackInfo 不预解析直链（第二跳换 UA，链是白换的），只预热找路径", async () => {
     await reset();
     const warmed: string[] = [];

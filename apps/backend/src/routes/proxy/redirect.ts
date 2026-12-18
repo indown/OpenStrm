@@ -22,7 +22,17 @@ import { toEmby } from "./upstream.js";
  * 没有它的话，客户端每拖一次进度条都要重新走「查 Emby → 查 115 目录 → 换直链」，
  * 起播和 seek 都会明显卡顿。115 的直链和 UA 绑定，所以 UA 必须进 key。
  */
-const linkCache = new LRUCache<string, string>({ max: 2000, ttl: 15 * 60 * 1000 });
+const linkCache = new LRUCache<string, CachedLink>({ max: 2000, ttl: 15 * 60 * 1000 });
+
+interface CachedLink {
+  url: string;
+  account: string;
+  /**
+   * 有人来取走过了。预解析好、头一次被取走的照样记一条「302 到 115 直链」：
+   * 不然正常播一部，默认日志里只有 PlaybackInfo，看不出到底 302 了没有
+   */
+  taken: boolean;
+}
 
 /**
  * 条目查询结果也缓存一份：路由规则要看路径时，裁决在换链之前，
@@ -175,7 +185,7 @@ export function prewarmLink(opts: {
       opts.log.debug({ itemId: opts.itemId, path: opts.item.path, reason: resolved.reason }, "预解析没换到直链，交给 302 自己再试");
       return;
     }
-    linkCache.set(cacheKey, safeLocation(resolved.url));
+    linkCache.set(cacheKey, { url: safeLocation(resolved.url), account: resolved.accountName, taken: false });
     opts.log.info(
       { itemId: opts.itemId, account: resolved.accountName, ua: opts.userAgent, pathMs: resolved.timings.pathMs, pathVia: resolved.timings.pathVia, linkMs: resolved.timings.linkMs },
       "PlaybackInfo 后已预解析直链",
@@ -332,24 +342,25 @@ async function redirectWithLookup(
     return reply.redirect(url, 302);
   };
 
+  const fromCache = (link: CachedLink, cache: "hit" | "prewarm") => {
+    const detail = { itemId, account: link.account, ua: userAgent, cache, totalMs: ms(started) };
+    // 每次拖进度条都命中一次，info 太吵，只记头一次
+    if (link.taken) request.log.debug(detail, "302 缓存命中");
+    else request.log.info(detail, "302 到 115 直链");
+    link.taken = true;
+    reply.header("server-timing", serverTiming({ cache, total: ms(started) }));
+    return toLink(link.url);
+  };
+
   const cached = linkCache.get(cacheKey);
-  if (cached) {
-    // 每次拖进度条都命中一次，info 太吵；首次解析那条仍是 info
-    request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 缓存命中");
-    reply.header("server-timing", serverTiming({ cache: "hit", total: ms(started) }));
-    return toLink(cached);
-  }
+  if (cached) return fromCache(cached, "hit");
 
   // PlaybackInfo 之后的预解析可能还在跑（客户端紧接着就来要流）：等它，别再解析一遍
   const warming = inflight.get(cacheKey);
   if (warming) {
     await warming;
     const warmed = linkCache.get(cacheKey);
-    if (warmed) {
-      request.log.debug({ itemId, ua: userAgent, totalMs: ms(started) }, "302 等到了预解析的直链");
-      reply.header("server-timing", serverTiming({ cache: "prewarm", total: ms(started) }));
-      return toLink(warmed);
-    }
+    if (warmed) return fromCache(warmed, "prewarm");
   }
 
   // 解析和响应分开：redirect 一旦写了 location 头再抛错，
@@ -390,7 +401,7 @@ async function redirectWithLookup(
     }
 
     target = safeLocation(resolved.url);
-    linkCache.set(cacheKey, target);
+    linkCache.set(cacheKey, { url: target, account: resolved.accountName, taken: true });
     timing = { ...timing, path: resolved.timings.pathMs, link: resolved.timings.linkMs, total: ms(started) };
     // 带上 UA：直链和它绑定，排查"能起播不能拖动"之类的问题时要看两跳的 UA 是否一致；
     // 分段耗时（查 Emby / 找路径 / 取链 / 总计，毫秒）：起播慢时先看这一行
