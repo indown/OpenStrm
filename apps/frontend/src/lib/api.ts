@@ -1209,6 +1209,10 @@ export const api = {
     playbackDiagnose: (itemId?: string) =>
       data(axiosInstance.post<PlaybackDiagnosis>("/api/emby/playback-diagnose", { itemId }, { timeout: 240_000 })),
   },
+  docs: {
+    /** 一篇帮助文档的原文（Markdown）。要登录：正文不在静态页里，只从这里来 */
+    get: (slug: string) => data(axiosInstance.get<{ slug: string; markdown: string }>(`/api/docs/${encodeURIComponent(slug)}`)),
+  },
   system: {
     clearDirectory: (targetPath: string) =>
       data(axiosInstance.post<{ message: string; clearedPath: string }>("/api/clearDirectory", { targetPath })),

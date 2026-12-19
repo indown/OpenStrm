@@ -4,6 +4,8 @@
  *     把 OpenStrm 嵌进导航页、仪表盘的，用环境变量 FRAME_ANCESTORS 放开：写允许嵌入它的地址（空格或逗号分隔），
  *     写 * 不限制，只写 'none' 就谁都不许嵌。写错的项启动时记一条警告、跳过，不会把整个管理界面弄挂。
  *   - X-Content-Type-Options: nosniff、Referrer-Policy：所有响应。
+ *   - X-Robots-Tag: noindex, nofollow：所有响应。登录页、静态资源谁都拿得到，放在公网域名上的不该被搜索引擎收录，
+ *     让人一搜就找到哪些地址装着 OpenStrm。
  * 路由自己设过的不覆盖（授权页有更严的 frame-ancestors 'none'、no-referrer）。HSTS 交给反代 / Cloudflare：
  * 局域网里走 http 的访问不能带它。
  */
@@ -69,6 +71,7 @@ export const securityHeadersPlugin = fp(
     fastify.addHook("onSend", async (_request, reply, payload) => {
       if (!reply.hasHeader("x-content-type-options")) void reply.header("x-content-type-options", "nosniff");
       if (!reply.hasHeader("referrer-policy")) void reply.header("referrer-policy", "strict-origin-when-cross-origin");
+      if (!reply.hasHeader("x-robots-tag")) void reply.header("x-robots-tag", "noindex, nofollow");
       if (String(reply.getHeader("content-type") ?? "").startsWith("text/html")) {
         if (frame.xFrameOptions && !reply.hasHeader("x-frame-options")) void reply.header("x-frame-options", frame.xFrameOptions);
         if (frame.csp && !reply.hasHeader("content-security-policy")) void reply.header("content-security-policy", frame.csp);

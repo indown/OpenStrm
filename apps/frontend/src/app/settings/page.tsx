@@ -27,6 +27,7 @@ import { CopySection } from "./components/CopySection";
 import { tidyMounts } from "@/lib/mount-layer";
 import { gbLimitOk } from "@/lib/subscribe";
 import { embyKeyDropped } from "@/lib/emby";
+import { hashId } from "@/lib/site-path";
 import { OrganizeSection } from "./components/OrganizeSection";
 import { UpdateSection } from "./components/UpdateSection";
 import { TmdbCacheButton } from "./components/TmdbCacheButton";
@@ -552,7 +553,7 @@ export default function SettingsPage() {
   // 加载期间这里是骨架屏，浏览器自己那次跳转找不到目标，于是停在顶部
   useEffect(() => {
     if (loading) return;
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    const id = hashId(window.location.hash);
     if (id) document.getElementById(id)?.scrollIntoView();
   }, [loading]);
 

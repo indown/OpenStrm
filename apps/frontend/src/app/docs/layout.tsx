@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { DocsNav } from "@/components/docs/docs-nav";
 
-/** 帮助文档不套侧栏、不用登录：忘了密码、还没装好的时候也要看得到 */
+/** 帮助文档不套侧栏，自己有一套页眉和篇目。和别的页面一样要登录才看得到 */
 export default function DocsLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-svh">

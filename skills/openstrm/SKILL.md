@@ -176,4 +176,4 @@ docker exec openstrm netstat -tn | grep ':8091 '      # 请用户点开片子的
 | 接到 AI 客户端、放到公网 | `docs/agent.md` |
 | 找片转存和追更、整理、Telegram | `docs/find.md`、`docs/organize.md`、`docs/telegram.md` |
 
-地址是 `https://raw.githubusercontent.com/indown/OpenStrm/<版本>/<文件>`。还没装的，`<版本>` 写 `main`；装好的写它自己的版本，`/api/health` 里看到 `2.31.0` 就写 `v2.31.0`，说法才对得上。v2.31.0 以前没有 `docs/`，内容都在 `Readme.md` 里。连不上 GitHub 就看 `http://<机器 IP>:3000/docs`，是同样的几篇。
+地址是 `https://raw.githubusercontent.com/indown/OpenStrm/<版本>/<文件>`。还没装的，`<版本>` 写 `main`；装好的写它自己的版本，`/api/health` 里看到 `2.31.0` 就写 `v2.31.0`，说法才对得上。v2.31.0 以前没有 `docs/`，内容都在 `Readme.md` 里。连不上 GitHub 就从容器里读，是同样的几篇：`docker exec openstrm cat /app/docs/install.md`（v2.31.1 和更早的镜像里没有这个目录）。管理界面的「帮助」也是它们，要登录才看得到，那是给用户看的。

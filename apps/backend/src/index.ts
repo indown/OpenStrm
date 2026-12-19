@@ -121,6 +121,7 @@ import embyCheckRoute from "./routes/emby/check.js";
 import embyDiagnoseRoute from "./routes/emby/diagnose.js";
 import updateRoute from "./routes/update/index.js";
 import backupRoute from "./routes/system/backup.js";
+import docsRoute from "./routes/docs/index.js";
 
 const app = Fastify({
   loggerInstance: logger,
@@ -227,6 +228,7 @@ await app.register(embyDiagnoseRoute);
 await app.register(cd2CheckRoute);
 await app.register(updateRoute);
 await app.register(backupRoute);
+await app.register(docsRoute);
 
 // Telegram routes
 import telegramBotRoute from "./routes/telegram/bot.js";

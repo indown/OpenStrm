@@ -84,6 +84,8 @@ docker compose up -d
 
 管理界面（3000）按普通站点反代即可。播放代理（8091）多一条要求：Emby 的实时通知走 WebSocket，反代要放行升级请求。
 
+管理界面的每个响应都带 `X-Robots-Tag: noindex, nofollow`，放在公网域名上时叫搜索引擎别收录它，反代别把这个头去掉。界面里的「帮助」和别的页面一样，要登录才看得到。
+
 Caddy 只需一行：
 
 ```caddyfile

@@ -1,6 +1,7 @@
 /**
  * 通用安全头：页面（HTML）才加防嵌入（默认只许同源，FRAME_ANCESTORS 放开或收紧、写错的项跳过）；
- * 所有响应都有 nosniff、Referrer-Policy；路由自己设过的不覆盖（授权页那种更严的）；静态托管出的页面和 404 页也带上。
+ * 所有响应都有 nosniff、Referrer-Policy，都叫搜索引擎别收录（X-Robots-Tag）；路由自己设过的不覆盖（授权页那种更严的）；
+ * 静态托管出的页面和 404 页也带上。
  *
  *   CONFIG_DIR=... DATA_DIR=... pnpm test:file src/plugins/security-headers.test.ts
  */
@@ -42,6 +43,7 @@ async function build(frameAncestors?: string): Promise<FastifyInstance> {
       .header("x-frame-options", "DENY")
       .header("referrer-policy", "no-referrer")
       .header("content-security-policy", "frame-ancestors 'none'")
+      .header("x-robots-tag", "none")
       .send("<p>strict</p>"),
   );
   await app.register(staticSitePlugin, { root });
@@ -97,7 +99,16 @@ test("路由自己设过的不覆盖：授权页那种更严的头原样保留",
   assert.equal(res.headers["x-frame-options"], "DENY");
   assert.equal(res.headers["content-security-policy"], "frame-ancestors 'none'");
   assert.equal(res.headers["referrer-policy"], "no-referrer");
+  assert.equal(res.headers["x-robots-tag"], "none");
   assert.equal(res.headers["x-content-type-options"], "nosniff");
+});
+
+test("不让搜索引擎收录：页面、404 页、接口（连报错的）、图片都带 X-Robots-Tag", async () => {
+  const app = await build();
+  for (const url of ["/", "/does-not-exist", "/api/ping", "/api/nope", "/logo.png"]) {
+    const res = await app.inject({ method: "GET", url });
+    assert.equal(res.headers["x-robots-tag"], "noindex, nofollow", url);
+  }
 });
 
 test("FRAME_ANCESTORS 写中文域名：页面照常 200（以前每个 HTML 响应都抛 ERR_INVALID_CHAR 回 500）", async () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 export type Section = { id: string; title: string };
@@ -43,6 +44,9 @@ function useActiveSection(sections: Section[]): string {
  * 这页有八节、近千行，加了保存条之后"存不了"的问题没了，"找不到"还在。
  * 只在 xl 以上出现。断点不是 lg：媒体查询看的是视口，视口 1024 时内容区只剩 768，
  * 再让出 176 的导航，两列表单就被压到 560 了 —— 要等视口 1280 才真的有富余。
+ *
+ * 链接用 Link 不用普通的 <a>：浏览器自己跳锚点新开的那条历史不带路由的状态，之后去了别的页面
+ * 再按后退回到这一条，路由不认，地址变回设置页了、屏幕上还是后来那一页。
  */
 export function SectionNav({ sections }: { sections: Section[] }) {
   const active = useActiveSection(sections);
@@ -52,7 +56,7 @@ export function SectionNav({ sections }: { sections: Section[] }) {
       <ul className="border-l">
         {sections.map((s) => (
           <li key={s.id}>
-            <a
+            <Link
               href={`#${s.id}`}
               aria-current={active === s.id ? "true" : undefined}
               className={cn(
@@ -63,7 +67,7 @@ export function SectionNav({ sections }: { sections: Section[] }) {
               )}
             >
               {s.title}
-            </a>
+            </Link>
           </li>
         ))}
       </ul>

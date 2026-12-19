@@ -19,6 +19,30 @@ export function clearToken(): void {
   localStorage.removeItem('auth-token');
 }
 
+/** 解出 JWT 的 payload。段是 base64url：-/_ 和缺的补位 atob 认不了，先换回标准 base64 */
+function decodeJwtPayload(token: string): { exp?: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { exp?: number }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 本机存的登录看着还能用：有、是 JWT 的样子、没过期。后端认不认要发了请求才知道，这里只挡明摆着不行的。
+ * 「要登录才给看的东西画不画」都问它，别只看 getToken() 有没有值：过期的、乱写的一串字也是有值
+ */
+export function tokenLive(token: string | null, now: number = Date.now()): boolean {
+  const payload = token ? decodeJwtPayload(token) : null;
+  return payload !== null && !(payload.exp != null && payload.exp < Math.floor(now / 1000));
+}
+
 // API base URL: in dev, next.config.ts rewrites /api/* to backend
 // In production, same origin or set NEXT_PUBLIC_API_URL
 const baseURL = process.env.NEXT_PUBLIC_API_URL || '';

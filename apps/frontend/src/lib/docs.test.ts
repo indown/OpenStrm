@@ -43,6 +43,33 @@ test("目录和 docs/ 下的文件一一对得上", () => {
   assert.deepEqual(DOCS.map((d) => `${d.slug}.md`).sort(), [...docFiles].sort());
 });
 
+test("篇名后端认得：只有小写字母、数字、连字符（接口按这个形状收，别的一概 400）", () => {
+  for (const { slug } of DOCS) assert.match(slug, /^[a-z0-9][a-z0-9-]{0,63}$/, slug);
+});
+
+test("正文要登录才看得到：前端的源码不读文件，文档只走接口，不会被打进谁都拿得到的静态页", () => {
+  const src = new URL("apps/frontend/src/", ROOT);
+  const files = (fs.readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f));
+  assert.ok(files.length > 100, `只找到 ${files.length} 个源文件`);
+  for (const f of files) {
+    assert.doesNotMatch(fs.readFileSync(new URL(f.split(/[\\/]/).map(encodeURIComponent).join("/"), src), "utf8"), /["']node:fs|["']fs["']|readFileSync/, `${f} 在读文件`);
+  }
+  // 镜像里文档放在给后端读的地方，不进前端的构建
+  const dockerfile = read("Dockerfile");
+  assert.equal(dockerfile.match(/^COPY docs\b.*$/gm)?.join(), "COPY docs ./docs");
+  assert.ok(dockerfile.indexOf("COPY docs ./docs") > dockerfile.indexOf(" AS runner"), "docs/ 要拷进最终镜像，不是前端那一步");
+  assert.match(read("docker-entrypoint.sh"), /^export DOCS_DIR="\$\{DOCS_DIR:-\/app\/docs\}"$/m);
+});
+
+test("skill 叫助手从容器里读文档：路径和镜像里放的地方对得上，篇也在", () => {
+  const cat = /`docker exec openstrm cat (\/[\w/]+)\/([\w-]+\.md)`/.exec(read(SKILL));
+  assert.ok(cat, "skill 里没有从容器里读文档的命令");
+  assert.equal(cat[1], "/app/docs");
+  assert.ok(docFiles.includes(cat[2]!), `docs/ 下没有 ${cat[2]}`);
+  // 管理界面的帮助要登录，助手登不进去：别再叫它去 curl
+  assert.doesNotMatch(read(SKILL), /:3000\/docs/);
+});
+
 test("界面里指到的每一节都还在", () => {
   for (const [name, [slug, heading]] of Object.entries(DOC_LINKS)) {
     assert.ok(anchorsOf(read(`docs/${slug}.md`)).has(slugOf(heading)), `${name}：docs/${slug}.md 里没有「${heading}」`);

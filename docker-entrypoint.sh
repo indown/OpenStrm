@@ -6,6 +6,8 @@ export CONFIG_DIR="${CONFIG_DIR:-/app/config}"
 export DATA_DIR="${DATA_DIR:-/app/data}"
 # 前端是静态导出，由 API 进程托管；界面和 API 同一个端口
 export FRONTEND_DIR="${FRONTEND_DIR:-/app/frontend}"
+# 帮助文档的原文，界面的「帮助」登录以后经接口读它
+export DOCS_DIR="${DOCS_DIR:-/app/docs}"
 export BACKEND_PORT="${BACKEND_PORT:-3000}"
 mkdir -p "$CONFIG_DIR" "$DATA_DIR"
 

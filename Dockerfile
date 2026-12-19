@@ -44,8 +44,6 @@ RUN rm -rf node_modules/.pnpm/@types+* node_modules/@types && \
 FROM deps AS frontend-builder
 COPY packages/shared packages/shared
 COPY apps/frontend apps/frontend
-# 帮助文档构建时打进前端（/docs），和装的版本对得上
-COPY docs docs
 # 版本号编进前端包（侧栏显示）；release 工作流传去掉 v 前缀的 git tag，本地构建就是 dev
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
@@ -62,6 +60,10 @@ COPY --from=backend-builder /deploy/backend ./backend
 
 # 前端：静态文件，entrypoint 用 FRONTEND_DIR 指给后端
 COPY --from=frontend-builder /app/apps/frontend/out ./frontend
+
+# 帮助文档的原文，和装的版本对得上；entrypoint 用 DOCS_DIR 指给后端。界面的「帮助」登录以后经接口读它：
+# 不能打进上面的静态文件，那些谁都拿得到
+COPY docs ./docs
 
 # Entrypoint
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
