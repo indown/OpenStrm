@@ -642,7 +642,7 @@ test("当面确认：新协议、声明了 elicitation 的客户端先弹确认�
   }
 });
 
-/** 说自己能弹确认框、其实没弹给人看的客户端：框一到就替人回「不同意」（ChatGPT 对一部分工具就是这样） */
+/** 说自己能弹确认框、其实没弹给人看的客户端：框一到就替人回「不同意」（ChatGPT 有时会这样） */
 const neverShown = (asked: string[]): ConnectOpts => ({ modern: true, elicit: (m) => (asked.push(m), { action: "decline" }) });
 
 test("当面确认：客户端没把框弹给人看就回了不同意：说清楚、改在对话里问；马上重试的不算，用户点头后同样的参数再调才做", async (t) => {
