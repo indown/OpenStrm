@@ -37,7 +37,8 @@ import { checkCopyDstDir, copyBlockerFor, copyOptionsFor, joinPath, normTargetDi
 import { isSafeItemName } from "../../strm/share-strm.js";
 import { normalizeSubPath } from "../../strm/naming.js";
 import { hasScope, hasToolset } from "../access.js";
-import { REMOTE_READ, ToolError, confirmFirst, defineTool } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { REMOTE_READ, ToolError, defineTool } from "../define.js";
 import { fmtTime, openInUi, page } from "../format.js";
 import { JOB_RETENTION_MS, latestJob, startJob, viewJob, waitForJob, type Job, type JobView } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -320,6 +321,8 @@ export const driveArchiveCleanTool = defineTool({
     // 确认框里只说几条、进回收站，不放网盘里的名字（常常来自别人的分享）；paths 先归一，重复的、父目录带着的不多算
     let paths: string[] | undefined;
     let count: number;
+    // 清空整个归档的，确认完之前又归档进来别的，就不是用户点头的那一批了
+    let seen = "";
     try {
       if (args.paths) {
         paths = uniqueArchivePaths(args.paths);
@@ -329,11 +332,15 @@ export const driveArchiveCleanTool = defineTool({
         // 空的不用问、也不用开作业：和删完的结果一个形状
         if (listing.items.length === 0) return { state: "done", ...cleanView({ done: 0, archiveDir: listing.archiveDir, items: [] }, task) };
         count = listing.items.length;
+        seen = listing.items.map((i) => i.name).join("\n");
       }
     } catch (err) {
       throw cleanError(err);
     }
-    confirmFirst(ctx, `从网盘上删掉「${taskBrief(task).label}」归档目录里的 ${count} 项${args.all ? "（清空整个归档）" : ""}：115 / 夸克进回收站，不可逆。`);
+    confirmFirst(ctx, `从网盘上删掉「${taskBrief(task).label}」归档目录里的 ${count} 项${args.all ? "（清空整个归档）" : ""}：115 / 夸克进回收站，不可逆。`, {
+      page: "「strm 管理」页点「工具」里的「清理归档」",
+      path: strmUiPath(task),
+    }, seen);
     const job = startJob("drive_archive_clean", `清理 ${task.account} · ${task.originPath} 的归档，${count} 条`, async (report) => {
       try {
         // 不传请求的 signal：客户端断开只是不等了，删到哪算哪，再调一次会说哪些已经不在
@@ -1229,7 +1236,7 @@ export const offlineCancelTool = defineTool({
       );
     }
     // 确认框里只说个数：任务名来自种子 / 链接，是第三方内容
-    if (deleteFiles) confirmFirst(ctx, `取消 ${hashes.length} 个 115 云下载任务，并删掉它们下载到网盘里的文件。`);
+    if (deleteFiles) confirmFirst(ctx, `取消 ${hashes.length} 个 115 云下载任务，并删掉它们下载到网盘里的文件。`, { page: "「云下载」页", path: "/offline" });
     const res = await removeOfflineTasks(args.account?.trim() || undefined, hashes, deleteFiles);
     const dropped = res.followupsDropped;
     return {

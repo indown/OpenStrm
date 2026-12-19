@@ -11,15 +11,15 @@
  * 当面确认（工具抛 NeedsConfirmation）：回 inputRequired，里面一个 elicitation 表单；客户端弹给人看，
  * 带着结果把同一个 tools/call 原样再发一次（2026-07-28 版的多轮往返）。只对声明了 elicitation 的新协议请求这么做：
  * 老协议按请求无状态服务，拿不到客户端能力，SDK 的 legacy shim 发不出确认框、会直接回错，所以 canConfirm 是 false，
- * 工具退回对话里确认。
+ * 工具退回对话里确认。声明了能弹、其实没弹给人看的，见 confirm.ts。
  */
 import type { z } from "zod";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   McpServer,
-  acceptedContent,
   createMcpHandler,
   inputRequired,
+  inputResponse,
   type McpHttpHandler,
   type ServerContext,
   type StandardSchemaWithJSON,
@@ -28,7 +28,7 @@ import { moduleLogger } from "../../lib/logger.js";
 import { APP_VERSION } from "../../lib/version.js";
 import { AGENT_CALLER_KEY } from "./access.js";
 import { callTool, type AgentCaller } from "./calls.js";
-import type { ToolDef } from "./define.js";
+import type { Confirmation, ToolDef } from "./define.js";
 import { AGENT_INSTRUCTIONS } from "./instructions.js";
 import { promptsFor } from "./prompts.js";
 import { toolsFor } from "./tools/index.js";
@@ -60,8 +60,8 @@ function sdkSchemaFor(tool: ToolDef): SdkSchema {
   return schema;
 }
 
-/** 确认表单在 inputRequests / inputResponses 里的键 */
-const CONFIRM_KEY = "confirm";
+/** 确认表单在 inputRequests / inputResponses 里的键：后面接这个框的编号，客户端会原样带回来 */
+const CONFIRM_PREFIX = "confirm_";
 
 /**
  * 客户端能不能弹确认框：只有 2026-07-28 版协议的请求在 _meta 信封里带着客户端能力。
@@ -75,12 +75,16 @@ function canElicitForm(ctx: ServerContext): boolean {
   return Object.keys(e).length === 0 || "form" in e;
 }
 
-/** 这次请求带回来的确认结果：点了确认（没把勾去掉）是 accepted；拒绝、关掉、去掉勾都是 declined；没带是还没问 */
-function confirmationOf(ctx: ServerContext): "accepted" | "declined" | undefined {
+/** 这次请求带回来的确认结果，没带是还没问。有的客户端点了同意只回一个动作、不带表单内容 */
+function confirmationOf(ctx: ServerContext): Confirmation | undefined {
   const responses = ctx.mcpReq.inputResponses;
-  if (!responses || !(CONFIRM_KEY in responses)) return undefined;
-  const content = acceptedContent<{ confirm?: unknown }>(responses, CONFIRM_KEY);
-  return content && content.confirm !== false ? "accepted" : "declined";
+  const key = Object.keys(responses ?? {}).find((k) => k.startsWith(CONFIRM_PREFIX));
+  if (key === undefined) return undefined;
+  const id = key.slice(CONFIRM_PREFIX.length);
+  const reply = inputResponse(responses, key);
+  if (reply.kind !== "elicit" || reply.action !== "accept") return { id, answer: "declined" };
+  const ticked = (reply.content as { confirm?: unknown } | undefined)?.confirm;
+  return { id, answer: ticked === true ? "accepted" : ticked === false ? "unticked" : "bare" };
 }
 
 async function runTool(tool: ToolDef, caller: AgentCaller, args: unknown, ctx: ServerContext) {
@@ -105,8 +109,8 @@ async function runTool(tool: ToolDef, caller: AgentCaller, args: unknown, ctx: S
   if (outcome.confirm !== undefined) {
     return inputRequired({
       inputRequests: {
-        [CONFIRM_KEY]: inputRequired.elicit({
-          message: outcome.confirm,
+        [CONFIRM_PREFIX + outcome.confirm.id]: inputRequired.elicit({
+          message: outcome.confirm.message,
           requestedSchema: {
             type: "object",
             properties: { confirm: { type: "boolean", title: "确认执行", description: "去掉勾或者点拒绝就不执行", default: true } },

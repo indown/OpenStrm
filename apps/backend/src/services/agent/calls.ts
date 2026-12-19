@@ -20,10 +20,10 @@ export interface AgentCaller {
 }
 
 /**
- * 一次调用的结果。confirm 是工具要先请人当面确认（给人看的那段话）：server.ts 换成确认框，
+ * 一次调用的结果。confirm 是工具要先请人当面确认（给人看的那段话，和这个框的编号）：server.ts 换成确认框，
  * 调用记录里记成 CONFIRM_REQUESTED——客户端带着确认结果再调一次时再记真正的结果
  */
-export type ToolOutcome = { ok: true; data: unknown } | { ok: false; failure: ToolFailure; confirm?: string };
+export type ToolOutcome = { ok: true; data: unknown } | { ok: false; failure: ToolFailure; confirm?: { id: string; message: string } };
 
 /** 调用记录里「弹了确认框、等人点」的那一笔 */
 export const CONFIRM_REQUESTED = "CONFIRM_REQUESTED";
@@ -47,7 +47,7 @@ function validationFailure(error: z.ZodError): ToolFailure {
   };
 }
 
-export async function callTool(tool: ToolDef, args: unknown, caller: AgentCaller, ctx: Omit<ToolContext, "token">): Promise<ToolOutcome> {
+export async function callTool(tool: ToolDef, args: unknown, caller: AgentCaller, ctx: Omit<ToolContext, "token" | "call" | "at">): Promise<ToolOutcome> {
   const started = Date.now();
   let outcome: ToolOutcome;
   const parsed = tool.input.safeParse(dropNulls(args ?? {}));
@@ -55,10 +55,10 @@ export async function callTool(tool: ToolDef, args: unknown, caller: AgentCaller
     outcome = { ok: false, failure: validationFailure(parsed.error) };
   } else {
     try {
-      outcome = { ok: true, data: await tool.run(parsed.data, { ...ctx, token: caller.token }) };
+      outcome = { ok: true, data: await tool.run(parsed.data, { ...ctx, token: caller.token, call: `${tool.name} ${JSON.stringify(parsed.data)}`, at: started }) };
     } catch (err) {
       if (err instanceof NeedsConfirmation) {
-        outcome = { ok: false, failure: { error: "等用户在客户端里确认", code: CONFIRM_REQUESTED }, confirm: err.message };
+        outcome = { ok: false, failure: { error: "等用户在客户端里确认", code: CONFIRM_REQUESTED }, confirm: { id: err.id, message: err.message } };
       } else {
         const failure = toFailure(err);
         if (/^HTTP_5/.test(failure.code)) log.warn({ err, tool: tool.name }, "智能体工具出错");

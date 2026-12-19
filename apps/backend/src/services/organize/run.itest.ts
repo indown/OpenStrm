@@ -1940,6 +1940,42 @@ test("启动时收拢堆着的待执行预览：同任务同范围只留最新�
   assert.equal(collapseStaleReadyRuns(), 0, "再来一次没有可收的");
 });
 
+test("预览跑着的时候有人改过旧清单：做完时留着它，不悄悄作废；启动时收拢也不动它；没人改的照旧作废", async () => {
+  const runOf = (id: string) => getRunDetail(id).run;
+  const old = await createRun({ taskId: "t1" });
+  await untilStatus(old.id, ["ready"]);
+  assert.equal(runOf(old.id).editedAt, null, "自动做出来的，没人改过");
+
+  // 第二次预览卡在列网盘上：这几分钟里人在界面上改了第一份
+  let release = () => {};
+  const stuck = new Promise<void>((r) => (release = r));
+  const listDir = drive.listDir.bind(drive);
+  drive.listDir = async (...args) => {
+    await stuck;
+    return listDir(...args);
+  };
+  try {
+    const next = await createRun({ taskId: "t1" });
+    const unit = getRunDetail(old.id).units.find((u) => u.match)!;
+    await patchUnit(old.id, unit.key, { remember: true });
+    assert.notEqual(runOf(old.id).editedAt, null);
+    release();
+    const done = await untilStatus(next.id, ["ready"]);
+    assert.equal(runOf(old.id).status, "ready");
+    assert.ok(done.log.some((l) => l.includes("有 1 份旧清单在这次预览期间改过，留着没作废")), done.log.join("\n"));
+    assert.equal(collapseStaleReadyRuns(), 0);
+    assert.equal(runOf(old.id).status, "ready");
+
+    // 再预览一次，这回没人动：两份都作废，改过的那份也一样（发起之前就改好的，发起的人看得到）
+    const last = await createRun({ taskId: "t1" });
+    await untilStatus(last.id, ["ready"]);
+    assert.deepEqual([old.id, next.id].map((id) => runOf(id).status), ["cancelled", "cancelled"]);
+  } finally {
+    release();
+    drive.listDir = listDir;
+  }
+});
+
 test("预览完成时作废范围被它覆盖的旧待执行预览（不覆盖的留着，整个任务覆盖一切）；作废 / 取消的预览不能当失败项执行", async () => {
   const beef = await createRun({ taskId: "t1", subPath: "inbox/BEEF.S01.1080p" });
   await untilStatus(beef.id, ["ready"]);

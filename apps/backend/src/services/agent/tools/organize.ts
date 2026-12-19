@@ -43,7 +43,8 @@ import {
   skipItems,
   type PlanPatch,
 } from "../../organize/run.js";
-import { LOCAL_READ, REMOTE_READ, ToolError, confirmFirst, defineTool, type ToolContext } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { LOCAL_READ, REMOTE_READ, ToolError, defineTool, type ToolContext } from "../define.js";
 import { fmtTime, openInUi } from "../format.js";
 import { waitWithProgress } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -509,20 +510,24 @@ export const organizePreviewTool = defineTool({
       return { busy: true, message: "这个任务上已经有一次整理在进行，等它结束再预览。", ...statusView(busy.id, capsOf(ctx)) };
     }
     const existing = readyRunsWithin(task.id, { subPath, paths });
+    const edited = existing.filter((r) => r.editedAt !== null);
     if (existing.length > 0) {
       if (!args.fresh) {
         return {
           existing: true,
-          message: "这个范围里已经有待确认的清单（可能是用户在界面上改了一半的），这次没有重新预览。",
-          runs: existing.map((r) => ({ ...runBrief(r, task), ...openInUi(uiPath(r.id)) })),
-          next: "用 organize_detail(run) 看它；要按现在的网盘重新预览就传 fresh: true（会作废上面这些清单，先征得用户同意）。",
+          message: `这个范围里已经有待确认的清单${edited.length > 0 ? "，用户改过" : ""}，这次没有重新预览。`,
+          runs: existing.map((r) => ({ ...runBrief(r, task), ...(r.editedAt !== null ? { edited: true } : {}), ...openInUi(uiPath(r.id)) })),
+          next: `用 organize_detail(run) 看它；要按现在的网盘重新预览就传 fresh: true（会作废上面这些清单${edited.length > 0 ? "，改过的也一起丢掉" : ""}，先征得用户同意）。`,
         };
       }
-      // 重新预览做完会把它们作废：和 organize_cancel 作废清单一样，要改网盘档、要人点头
+      // 重新预览做完会把它们作废：和 organize_cancel 作废清单一样，要改网盘档；有人改过的要人点头，没人改过的作废了不丢东西
       if (!ctx.token.scopes.includes("write")) {
         throw new ToolError("INSUFFICIENT_SCOPE", `重新预览会作废这个范围里 ${existing.length} 份待确认的清单，要「改网盘」档，这个令牌没有`, "先用 organize_detail 看现有的清单；要重新预览请用户在 OpenStrm 的整理页里做。");
       }
-      confirmFirst(ctx, `在「${taskText(task)}」上重新预览，会作废 ${existing.length} 份待确认的整理清单；在界面上对它们做过的修改也一起丢掉。`);
+      if (edited.length > 0) {
+        const which = edited.length === existing.length ? `${existing.length} 份改过的整理清单` : `${existing.length} 份待确认的整理清单，其中 ${edited.length} 份改过`;
+        confirmFirst(ctx, `在「${taskText(task)}」上重新预览，会作废 ${which}，改的也一起丢掉。`, "chat", edited.map((r) => planFingerprint(r.id)).join());
+      }
     }
 
     if ((naming ?? "tmdb") === "tmdb") requireTmdb();
@@ -539,7 +544,16 @@ export const organizePreviewTool = defineTool({
         ...openInUi(uiPath(run.id)),
       };
     }
-    if (now.status === "ready") return { state: "ready", runId: run.id, ...detailView(run.id, "attention", 0, capsOf(ctx)) };
+    if (now.status === "ready") {
+      // 预览跑着的时候又有人改过的旧清单没作废：说一声，免得当成已经换成新的了
+      const left = readyRunsWithin(task.id, { subPath, paths }).filter((r) => r.id !== run.id);
+      return {
+        state: "ready",
+        runId: run.id,
+        ...(left.length > 0 ? { keptOld: { runs: left.map((r) => ({ ...runBrief(r, task), ...openInUi(uiPath(r.id)) })), why: "这几份旧清单在预览期间有人改过，留着没作废：问用户要哪一份" } } : {}),
+        ...detailView(run.id, "attention", 0, capsOf(ctx)),
+      };
+    }
     return { state: now.status, runId: run.id, ...statusView(run.id, capsOf(ctx)) };
   },
 });
@@ -853,7 +867,9 @@ export const organizeCancelTool = defineTool({
       if (!ctx.token.scopes.includes("write")) {
         throw new ToolError("INSUFFICIENT_SCOPE", "作废待确认的清单要「改网盘」档，这个令牌没有", "请用户在 OpenStrm 的整理页里处理。", openInUi(uiPath(run.id)));
       }
-      confirmFirst(ctx, `作废「${taskText(taskOf(run))}」上 ${fmtTime(run.createdAt * 1000)} 做的一份待确认的整理清单（${run.stats.units} 部作品）；在界面上对它做过的修改也一起丢掉。`);
+      if (run.editedAt !== null) {
+        confirmFirst(ctx, `作废「${taskText(taskOf(run))}」上 ${fmtTime(run.createdAt * 1000)} 做的一份待确认的整理清单（${run.stats.units} 部作品）；它改过，改的也一起丢掉。`, "chat", planFingerprint(run.id));
+      }
     }
     cancelRun(run.id);
     await waitRun(run.id, 10_000, ctx);
@@ -930,7 +946,7 @@ export const organizeApplyTool = defineTool({
           );
         }
       }
-      confirmFirst(ctx, confirmTextOf(run, listUnits(run.id), task, summary.outdated));
+      confirmFirst(ctx, confirmTextOf(run, listUnits(run.id), task, summary.outdated), { page: "「整理」页", path: uiPath(run.id) });
     } else {
       // 执行过、被取消了的：只在明说要重试时才动。拿着 planVersion 来的是以为清单还待确认——它已经被执行或作废了，不能悄悄变成重试
       if (args.retry !== true && !args.retryFiles?.length) {
@@ -946,6 +962,7 @@ export const organizeApplyTool = defineTool({
       confirmFirst(
         ctx,
         `在「${taskText(task)}」上重试这次整理没做成的项（${ids ? ids.length : summary.applicable.count} 项）。${deletes > 0 ? `其中 ${deletes} 个是删除，进网盘回收站，撤销退不回来。` : ""}`,
+        { page: "「整理」页", path: uiPath(run.id) },
       );
     }
     await applyRun(run.id, ids);
@@ -982,6 +999,7 @@ export const organizeRevertTool = defineTool({
       again
         ? `继续撤销「${taskText(task)}」上 ${fmtTime(run.createdAt * 1000)} 的那次整理：还有 ${run.stats.notReverted} 项没退回。`
         : `撤销「${taskText(task)}」上 ${fmtTime(run.createdAt * 1000)} 的那次整理：把改过名、挪过的文件退回原处${run.stats.plannedDelete ? "（删掉的退不回来）" : ""}。`,
+      { page: "「整理」页", path: uiPath(run.id) },
     );
     await revertRun(run.id);
     await waitRun(run.id, INLINE_WAIT_MS, ctx);

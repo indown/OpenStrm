@@ -355,6 +355,8 @@ export interface OrganizeRun {
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
+  /** 待确认的清单最近一次被改是什么时候（界面上改的、让智能体改的都算）；没人改过是 null，作废了不丢东西 */
+  editedAt: number | null;
   /** 只有进行中的 run 才有：从内存里带出来 */
   progress?: OrganizeProgress;
 }

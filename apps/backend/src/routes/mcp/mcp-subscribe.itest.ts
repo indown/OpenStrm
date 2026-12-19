@@ -34,6 +34,7 @@ import type { TmdbApi } from "../../services/organize/identify.js";
 import { setOrganizeDeps } from "../../services/organize/run.js";
 import { __test_resetSubscribe, createSubscription, setSubscribeServiceDeps, stopSubscribeWatcher } from "../../services/subscribe/service.js";
 import type { TmdbAirInfo, TmdbDetails, TmdbSearchResult } from "../../services/tmdb.js";
+import { personAnswers } from "../../test/confirm-timing.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import mcpRoute from "./index.js";
 
@@ -484,7 +485,8 @@ test("暂停的不找；改：继续、换日子、换任务、换成自动；�
   await fails("SUBSCRIPTION_NOT_FOUND", tokens.daily, "subscribe_update", { subscription: "没有这条", enabled: true });
 });
 
-test("删：日常档看不到这个工具；新协议客户端先弹确认框（不放片名），拒绝就不删；老协议照常", async () => {
+test("删：日常档看不到这个工具；新协议客户端先弹确认框（不放片名），拒绝就不删；老协议照常", async (t) => {
+  personAnswers(t);
   const { subscription } = await addDune2({ airFrom: day(40) });
   const asked: string[] = [];
   await fails("DECLINED", tokens.full, "subscribe_delete", { subscription: subscription.id }, (m) => (asked.push(m), { action: "decline" }));

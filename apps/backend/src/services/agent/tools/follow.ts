@@ -13,7 +13,8 @@ import { getShareFollow } from "../../../db/repositories/share-follows.js";
 import { getTask } from "../../../db/repositories/tasks.js";
 import { FOLLOW, applyRelink, checkFollow, deleteFollow, listFollows, previewRelink, updateFollow } from "../../follow/service.js";
 import { effectiveAutoMode } from "../../organize/auto.js";
-import { LOCAL_READ, ToolError, confirmFirst, defineTool } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { LOCAL_READ, ToolError, defineTool } from "../define.js";
 import { fmtTime, openInUi, shareLinkWithoutPassword } from "../format.js";
 import { JOB_RETENTION_MS, jobSnapshot, startJob, viewJob, waitWithProgress } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -334,6 +335,7 @@ export const followDeleteTool = defineTool({
     confirmFirst(
       ctx,
       `删除一条追更订阅（${fmtTime(f.createdAt * 1000)} 建的，转存到「${task ? taskBrief(task).label : f.taskId}」${f.subPath ? "下的一个子目录" : ""}，已经追到 ${f.knownCount} 个条目）：之后分享里的新增不会再自动转存；已经转存的文件和 strm 不受影响。`,
+      { page: "「追更」页", path: "/follow" },
     );
     // 等确认的这段时间里可能已经被删了
     if (!getShareFollow(f.id)) return { deleted: false, message: "这条订阅已经不在了。" };

@@ -462,6 +462,8 @@ export const organizeRuns = sqliteTable(
     createdAt: integer("created_at").notNull().default(sql`(unixepoch())`),
     startedAt: integer("started_at"),
     finishedAt: integer("finished_at"),
+    /** 清单最近一次被改（秒）；没人改过是空 */
+    editedAt: integer("edited_at"),
   },
   (t) => ({
     taskIdx: index("organize_runs_task_idx").on(t.taskId, t.createdAt),

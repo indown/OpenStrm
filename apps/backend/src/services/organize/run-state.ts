@@ -97,6 +97,9 @@ export function beginOp(runId: string): () => void {
   };
 }
 
+/** 这一刻有没有修改还在落库 */
+export const hasOps = (runId: string): boolean => runOps.has(runId);
+
 export function assertNoOps(runId: string): void {
   if (runOps.has(runId)) throw new HttpError(409, "这次整理还有修改在保存，稍等再试");
 }
@@ -207,6 +210,9 @@ export function computeStats(units: OrganizeUnit[], items: OrganizeItem[], stage
  * 进程重启就没了，那时退回按秒比
  */
 export const runStartedAt = new LRUCache<string, number>({ max: 1000 });
+
+/** 一次预览开跑时，同任务里还在等确认的清单各是什么时候改过的。跑的这几分钟里又有人改了的，做完时不作废（见 preview.ts 的 supersedeCovered） */
+export const editedBefore = new LRUCache<string, Map<string, number | null>>({ max: 1000 });
 
 /**
  * onAbort：执行 / 撤销被取消时的收尾。取消多半发生在网盘请求中途、异常从 work 里抛出来，

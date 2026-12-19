@@ -39,6 +39,7 @@ import { __test_resetAgentQuota, takeAgentQuota } from "../../services/agent/rat
 import { __test_resetJobs } from "../../services/agent/jobs.js";
 import { __test_resetTransferCaches } from "../../services/agent/tools/transfer.js";
 import { cancelAllRunningTasks } from "../../services/task/registry.js";
+import { personAnswers } from "../../test/confirm-timing.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 
 const a115: AccountInfo = { accountType: "115", name: "a", cookie: "c" };
@@ -634,7 +635,8 @@ test("云下载：重复和认不出的链接不占名额；每条结果带着�
   }
 });
 
-test("云下载：取消 → 115 收到 task_del、回执一并撤掉；列表带 infoHash；连文件一起删要删除档、新协议客户端先确认", async () => {
+test("云下载：取消 → 115 收到 task_del、回执一并撤掉；列表带 infoHash；连文件一起删要删除档、新协议客户端先确认", async (t) => {
+  personAnswers(t);
   const fullToken = createApiToken({ name: "完全", scopes: ["read", "run", "write", "danger"], toolsets: ["sync", "transfer"], expiresAt: null }).token;
   const asked: string[] = [];
   const daily = await connect(dailyToken);

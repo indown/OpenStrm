@@ -9,7 +9,8 @@ import { z } from "zod";
 import type { StrmIssueType, StrmParseReason, TaskDefinition } from "@openstrm/shared";
 import { providerForTask } from "../../drive/registry.js";
 import { STRM_LIMITS, countUnder, deletePaths, normalizeRel, readStrm, regenerate, rewrite, scan, search, verify } from "../../strm/manage.js";
-import { LOCAL_READ, REMOTE_READ, ToolError, confirmFirst, defineTool, type ToolContext } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { LOCAL_READ, REMOTE_READ, ToolError, defineTool, type ToolContext } from "../define.js";
 import { openInUi } from "../format.js";
 import { JOB_RETENTION_MS, jobSnapshot, startJob, viewJob, waitWithProgress, type Job } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -254,6 +255,7 @@ export const strmRebuildTool = defineTool({
     confirmFirst(
       ctx,
       `按网盘重建「${taskBrief(task).label}」下的一个子目录（本地现在有 ${local.strm}${local.truncated ? "+" : ""} 个 strm）：网盘上有的补齐，本地多出来的 strm 会删掉。`,
+      { page: "「strm 管理」页", path: uiPath(task, rel) },
     );
     return runAsJob(ctx, "strm_rebuild", `重建 ${taskBrief(task).label}/${rel}`, async (report) => {
       report({ message: "读网盘目录" });
@@ -289,6 +291,7 @@ export const strmDeleteTool = defineTool({
     confirmFirst(
       ctx,
       `删除「${taskBrief(task).label}」本地 strm 目录里的 ${paths.length} 项（只删本地，不动网盘）：${what}；一共会删掉 ${c.strm}${more} 个 strm${others > 0 ? `和 ${others}${more} 个别的文件` : ""}。`,
+      { page: "「strm 管理」页", path: uiPath(task) },
     );
     const r = await deletePaths(task, paths);
     return {

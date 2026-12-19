@@ -66,6 +66,7 @@ function toRun(row: RunRow): OrganizeRun {
     createdAt: row.createdAt,
     startedAt: row.startedAt ?? null,
     finishedAt: row.finishedAt ?? null,
+    editedAt: row.editedAt ?? null,
   };
 }
 
@@ -191,6 +192,7 @@ export interface RunPatch {
   log?: string[];
   startedAt?: number | null;
   finishedAt?: number | null;
+  editedAt?: number;
 }
 
 export function updateRun(id: string, patch: RunPatch): void {
@@ -202,6 +204,7 @@ export function updateRun(id: string, patch: RunPatch): void {
   if (patch.log !== undefined) set.log = JSON.stringify(patch.log.slice(-300));
   if (patch.startedAt !== undefined) set.startedAt = patch.startedAt;
   if (patch.finishedAt !== undefined) set.finishedAt = patch.finishedAt;
+  if (patch.editedAt !== undefined) set.editedAt = patch.editedAt;
   if (Object.keys(set).length === 0) return;
   db.update(organizeRuns).set(set).where(eq(organizeRuns.id, id)).run();
 }

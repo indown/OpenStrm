@@ -20,7 +20,8 @@ import { ShareApiError } from "../cloud-115/share.js";
 import { driveErrorToHttp } from "../drive/errors.js";
 import { ShareGoneError } from "../drive/types.js";
 import { callTool } from "./calls.js";
-import { NeedsConfirmation, ToolError, confirmFirst, defineTool } from "./define.js";
+import { confirmFirst } from "./confirm.js";
+import { NeedsConfirmation, ToolError, defineTool, type Confirmation } from "./define.js";
 import { shareLinkWithoutPassword, summarizeArgs, toFailure, uiLink } from "./format.js";
 import { __test_resetJobs, latestJob, startJob, waitWithProgress } from "./jobs.js";
 import { __test_resetAgentQuota, takeAgentQuota } from "./rate-limit.js";
@@ -193,13 +194,139 @@ test("等的时候推进度：数字涨了才推（规范要求只增不减）�
   assert.equal(quiet.length, 0);
 });
 
-test("当面确认：拒绝先判（重试时客户端没再声明 elicitation 也算数）；弹不了框就放行；弹得了、还没问过就要确认", () => {
-  const base = { token: undefined as never, signal: new AbortController().signal, progress() {} };
-  assert.throws(() => confirmFirst({ ...base, canConfirm: false, confirmation: "declined" }, "x"), (e) => e instanceof ToolError && e.code === "DECLINED");
-  assert.throws(() => confirmFirst({ ...base, canConfirm: true, confirmation: "declined" }, "x"), (e) => e instanceof ToolError && e.code === "DECLINED");
-  assert.doesNotThrow(() => confirmFirst({ ...base, canConfirm: false }, "x"));
-  assert.doesNotThrow(() => confirmFirst({ ...base, canConfirm: true, confirmation: "accepted" }, "x"));
-  assert.throws(() => confirmFirst({ ...base, canConfirm: true }, "要删 3 个"), (e) => e instanceof NeedsConfirmation && e.message === "要删 3 个");
+type When = Parameters<typeof confirmFirst>[2];
+
+/** 扮一个客户端：调一次，弹了框就记下编号，answer() 拿着它回话。回错误码；弹框是 ASK，放行是 OK */
+function confirmClient(call: string, when: When = "chat", tokenId = "t1") {
+  const base = { token: { id: tokenId } as never, call, signal: new AbortController().signal, progress() {}, canConfirm: true };
+  let failure: ToolError | undefined;
+  const run = (message: string, extra: Partial<Parameters<typeof confirmFirst>[0]> = {}, state?: string): { code: string; id: string } => {
+    try {
+      confirmFirst({ ...base, at: Date.now(), ...extra }, message, when, state);
+      return { code: "OK", id: "" };
+    } catch (e) {
+      if (e instanceof NeedsConfirmation) {
+        assert.equal(e.message, message);
+        return { code: "ASK", id: e.id };
+      }
+      assert.ok(e instanceof ToolError);
+      failure = e;
+      return { code: e.code, id: "" };
+    }
+  };
+  let box = "";
+  return {
+    call(message: string, state?: string): string {
+      const r = run(message, {}, state);
+      if (r.id) box = r.id;
+      return r.code;
+    },
+    /** 回最近那个框；at 是请求到的时刻，不给就是现在 */
+    answer(answer: Confirmation["answer"], message: string, { id = box, at = Date.now(), state, canConfirm = true }: { id?: string; at?: number; state?: string; canConfirm?: boolean } = {}): string {
+      const r = run(message, { at, canConfirm, confirmation: { id, answer } }, state);
+      if (r.id) box = r.id;
+      return r.code;
+    },
+    box: () => box,
+    failure: () => failure!,
+  };
+}
+
+const FOLLOW_UI = { page: "「追更」页", path: "/follow" };
+
+test("当面确认：弹不了框就放行；弹得了就要问；看清楚了点的才算数，点的是哪件事就只管哪件事", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const c = confirmClient("basic", FOLLOW_UI);
+  assert.doesNotThrow(() => confirmFirst({ token: { id: "t1" } as never, call: "basic", at: Date.now(), signal: new AbortController().signal, progress() {}, canConfirm: false }, "x", FOLLOW_UI));
+  assert.equal(c.call("要删 3 个"), "ASK");
+  t.mock.timers.tick(20_000);
+  assert.equal(c.answer("accepted", "要删 3 个"), "OK");
+  assert.equal(c.answer("accepted", "要删 3 个"), "ASK", "同一个同意不能用第二次");
+
+  // 弹框之后要删的变多了：点的同意是对着 3 个说的，重新问
+  t.mock.timers.tick(20_000);
+  assert.equal(c.answer("accepted", "要删 43 个"), "ASK");
+  t.mock.timers.tick(20_000);
+  assert.equal(c.answer("accepted", "要删 43 个"), "OK");
+
+  // 服务重启过，不认识这个编号：同意的重新问，拒绝的当人拒绝
+  assert.equal(c.answer("accepted", "要删 3 个", { id: "没有这个框" }), "ASK");
+  assert.equal(c.answer("declined", "要删 3 个", { id: "没有这个框" }), "DECLINED");
+  // 重试时客户端没再声明 elicitation，人点过的拒绝也算数
+  assert.equal(c.call("要删 3 个"), "ASK");
+  t.mock.timers.tick(20_000);
+  assert.equal(c.answer("declined", "要删 3 个", { canConfirm: false }), "DECLINED");
+  assert.equal(c.call("要删 3 个"), "ASK", "人改主意再来一次，照样弹框");
+});
+
+test("当面确认：框弹出去马上就回话的不是人点的。动网盘的不放宽，给出界面上的地方，再调多少次都还是要弹框", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 2_000_000 });
+  const c = confirmClient("delete", FOLLOW_UI);
+  for (let n = 0; n < 2; n++) {
+    assert.equal(c.call("删掉"), "ASK");
+    t.mock.timers.tick(600);
+    assert.equal(c.answer("declined", "删掉"), "CONFIRM_NOT_SHOWN");
+    assert.match(c.failure().message, /0\.6 秒/);
+    assert.match(c.failure().hint ?? "", /到 OpenStrm 的「追更」页做/);
+    assert.equal(c.failure().extra.confirmText, "删掉");
+    t.mock.timers.tick(60_000);
+  }
+  // 工具自己查东西花的几秒不算在人头上：按请求到的时刻算
+  assert.equal(c.call("删掉"), "ASK");
+  t.mock.timers.tick(600);
+  const arrived = Date.now();
+  t.mock.timers.tick(5_000);
+  assert.equal(c.answer("declined", "删掉", { at: arrived }), "CONFIRM_NOT_SHOWN");
+  // 同意了、但没带表单内容：慢的是人点的，快的没有人看过
+  assert.equal(c.call("删掉"), "ASK");
+  t.mock.timers.tick(300);
+  assert.equal(c.answer("bare", "删掉"), "CONFIRM_NOT_SHOWN");
+  assert.equal(c.call("删掉"), "ASK");
+  t.mock.timers.tick(5_000);
+  assert.equal(c.answer("bare", "删掉"), "OK");
+  // 去掉勾再提交的一定是人，回得再快也是拒绝
+  assert.equal(c.call("删掉"), "ASK");
+  assert.equal(c.answer("unticked", "删掉"), "DECLINED");
+  // 同时弹了两个一样的：回第一个的，按第一个的时间算
+  assert.equal(c.call("删掉"), "ASK");
+  const first = c.box();
+  t.mock.timers.tick(19_000);
+  assert.equal(c.call("删掉"), "ASK");
+  t.mock.timers.tick(1_000);
+  assert.equal(c.answer("declined", "删掉", { id: first }), "DECLINED", "看了二十秒才点的");
+});
+
+test("当面确认：只作废清单的，框没弹给人看就改在对话里问；没等用户回话、东西又变了的都不算，点一次头只管一次", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 3_000_000 });
+  const c = confirmClient("discard");
+  assert.equal(c.call("m", "v1"), "ASK");
+  t.mock.timers.tick(600);
+  assert.equal(c.answer("declined", "m", { state: "v1" }), "CONFIRM_NOT_SHOWN");
+  assert.match(c.failure().hint ?? "", /问.*同样的参数/);
+
+  // 没等用户回话就又来调的不算，每催一次重新等
+  t.mock.timers.tick(5_000);
+  assert.equal(c.call("m", "v1"), "CONFIRM_NOT_SHOWN");
+  t.mock.timers.tick(5_000);
+  assert.equal(c.call("m", "v1"), "CONFIRM_NOT_SHOWN");
+
+  t.mock.timers.tick(30_000);
+  assert.equal(confirmClient("other").call("m", "v1"), "ASK", "换了参数");
+  assert.equal(confirmClient("discard", "chat", "t2").call("m", "v1"), "ASK", "换了令牌");
+  assert.equal(c.call("m2", "v1"), "ASK", "要问的话变了");
+  assert.equal(c.call("m", "v2"), "ASK", "清单在用户点头之前又改过");
+  assert.equal(c.call("m", "v1"), "OK", "问过用户之后用同样的参数再调");
+  assert.equal(c.call("m", "v1"), "ASK", "点一次头只管一次");
+
+  // 先在对话里问过、后来人又在框里点了拒绝的：之前那次不作数
+  const d = confirmClient("discard-2");
+  assert.equal(d.call("m"), "ASK");
+  assert.equal(d.answer("declined", "m"), "CONFIRM_NOT_SHOWN");
+  const other = confirmClient("discard-2");
+  t.mock.timers.tick(1_000);
+  assert.equal(other.answer("unticked", "m", { id: "x" }), "DECLINED");
+  t.mock.timers.tick(60_000);
+  assert.equal(d.call("m"), "ASK");
 });
 
 const nestedTool = defineTool({

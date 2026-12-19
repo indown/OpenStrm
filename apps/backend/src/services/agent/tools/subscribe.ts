@@ -38,7 +38,8 @@ import {
   updateSubscriptionSettings,
 } from "../../subscribe/service.js";
 import { suggestAir } from "../../subscribe/suggest.js";
-import { LOCAL_READ, ToolError, confirmFirst, defineTool, type ToolContext } from "../define.js";
+import { confirmFirst } from "../confirm.js";
+import { LOCAL_READ, ToolError, defineTool, type ToolContext } from "../define.js";
 import { fmtTime, openInUi, shareLinkWithoutPassword } from "../format.js";
 import { JOB_RETENTION_MS, jobSnapshot, startJob, viewJob, waitWithProgress, type Job } from "../jobs.js";
 import { resolveTask, taskBrief } from "../resolve.js";
@@ -483,6 +484,7 @@ export const subscribeDeleteTool = defineTool({
     confirmFirst(
       ctx,
       `删除一条订阅（TMDB ${s.mediaType === "tv" ? `剧集 ${s.tmdbId} 第 ${s.season} 季` : `电影 ${s.tmdbId}`}，${fmtTime(s.createdAt * 1000)} 建的，存到「${task ? taskBrief(task).label : s.taskId}」${s.pending.length ? `，有 ${s.pending.length} 条候选等确认` : ""}）：之后不再找这一部；已经转存的文件、strm 和追更不受影响。`,
+      { page: "「追更」页", path: "/follow" },
     );
     // 等确认的这段时间里可能已经被删了
     if (!getSubscription(s.id)) return { deleted: false, message: "这条订阅已经不在了。" };

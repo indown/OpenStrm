@@ -62,13 +62,15 @@ function snippets(mcpUrl: string, token: string) {
 
 /** MCP 地址：接口在哪儿它就在哪儿（前后端分开部署时是 NEXT_PUBLIC_API_URL 那边，不是页面自己的地址） */
 /**
- * 一次调用的结果怎么显示：弹了确认框在等人点（CONFIRM_REQUESTED）、人在确认框里拒绝了（DECLINED）都不算失败——
+ * 一次调用的结果怎么显示：弹了确认框在等人点（CONFIRM_REQUESTED）、人在确认框里拒绝了（DECLINED）、
+ * 客户端没把框弹给人看、改在对话里问（CONFIRM_NOT_SHOWN）都不算失败——
  * 前一种客户端会带着结果再调一次，那一次另记一笔
  */
 function callOutcome(c: AgentCall): { tone: StatusTone; label: string } {
   if (c.ok) return { tone: "success", label: "成功" };
   if (c.error.startsWith("CONFIRM_REQUESTED")) return { tone: "neutral", label: "等确认" };
   if (c.error.startsWith("DECLINED")) return { tone: "neutral", label: "已拒绝" };
+  if (c.error.startsWith("CONFIRM_NOT_SHOWN")) return { tone: "neutral", label: "没弹出框" };
   return { tone: "danger", label: "失败" };
 }
 

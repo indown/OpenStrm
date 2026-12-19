@@ -9,17 +9,31 @@ import type { AgentScope, AgentToken, AgentToolset } from "@openstrm/shared";
 
 export interface ToolContext {
   token: AgentToken;
+  /** 这次调用是哪一件事：工具名加校验过的参数。当面确认按它认前后两次是不是同一个调用 */
+  call: string;
+  /** 请求是什么时候到的（毫秒） */
+  at: number;
   /** 客户端断开（新版协议里就是取消这次请求）时触发：只取消这次等待，后台的同步和作业照跑 */
   signal: AbortSignal;
   /** 推一条进度通知；客户端没要进度（没给 progressToken）时是空操作 */
   progress(progress: number, total?: number, message?: string): void;
   /**
    * 客户端能不能弹确认框：2026-07-28 版协议的请求在 _meta 里带着客户端能力，声明了 elicitation 才是 true。
-   * 老协议按请求无状态服务，拿不到客户端能力，SDK 也发不出确认框，这时是 false（见 confirmFirst）
+   * 老协议按请求无状态服务，拿不到客户端能力，SDK 也发不出确认框，这时是 false（见 confirm.ts）
    */
   canConfirm?: boolean;
-  /** 这次调用带回来的确认结果：点了确认是 accepted，拒绝或关掉是 declined；还没问过是 undefined */
-  confirmation?: "accepted" | "declined";
+  /** 这次调用带回来的确认结果；还没问过是 undefined */
+  confirmation?: Confirmation;
+}
+
+/** 确认框的回话：id 是哪一个框 */
+export interface Confirmation {
+  id: string;
+  /**
+   * accepted 点了确认；bare 同意了、但没带表单内容；declined 拒绝或者关掉，也可能是客户端没弹给人看、替人回的（见 confirm.ts）；
+   * unticked 把勾去掉再提交，一定是人做的
+   */
+  answer: "accepted" | "bare" | "declined" | "unticked";
 }
 
 /**
@@ -82,24 +96,14 @@ export class ToolError extends Error {
  * 带着结果把同一个调用原样再发一次，工具从头再跑一遍（校验照做），这回 ctx.confirmation 有值
  */
 export class NeedsConfirmation extends Error {
-  constructor(message: string) {
+  /** 这个确认框的编号，回话里要带回来 */
+  readonly id: string;
+
+  constructor(message: string, id: string) {
     super(message);
     this.name = "NeedsConfirmation";
+    this.id = id;
   }
-}
-
-/**
- * 动手前请人当面确认。客户端弹不了确认框（老协议、没声明 elicitation）就直接放行，退回对话里确认：
- * 工具描述要求先征得同意，客户端自己也会审批工具调用，执行整理还有 planVersion 钉着版本。
- * message 是给人看的：只放数字、任务名和固定措辞，不放分享里的文件名这类第三方文本
- */
-export function confirmFirst(ctx: ToolContext, message: string): void {
-  // 拒绝先判：重试时客户端哪怕不再声明 elicitation，人点过的拒绝也得算数
-  if (ctx.confirmation === "declined") {
-    throw new ToolError("DECLINED", "用户在确认框里没有同意", "不要再调用这个工具；问问用户想怎么改。");
-  }
-  if (!ctx.canConfirm || ctx.confirmation === "accepted") return;
-  throw new NeedsConfirmation(message);
 }
 
 /** 只读、不访问外部 */

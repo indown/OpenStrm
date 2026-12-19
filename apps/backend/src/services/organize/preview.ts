@@ -33,7 +33,7 @@ import { resolveOrganizeSettings } from "./settings.js";
 import { isNamedAfter, looksLikeReleaseDir } from "./parse-name.js";
 import { looksLikeFileName } from "../drive/walk.js";
 import { type UnitFile, buildUnits, type ScopeEntry, type Unit } from "./units.js";
-import { log, ORGANIZE_LIMITS, handPicked, deps, type Job, beginOp, jobLog, setProgress, baseOf, dirOf, joinRel, absOf, relOf, videoExtsOf, computeStats, runStartedAt, startJob, type PlanState, planContext, mergePreferId, mergeEntries, planStates, releaseHeldCopies, accountTasks, mediaSkipOf } from "./run-state.js";
+import { log, ORGANIZE_LIMITS, handPicked, deps, type Job, beginOp, jobLog, setProgress, baseOf, dirOf, joinRel, absOf, relOf, videoExtsOf, computeStats, runStartedAt, editedBefore, hasOps, startJob, type PlanState, planContext, mergePreferId, mergeEntries, planStates, releaseHeldCopies, accountTasks, mediaSkipOf } from "./run-state.js";
 import { applyRun } from "./apply.js";
 
 /* ------------------------------- 建 run ------------------------------- */
@@ -113,6 +113,7 @@ export async function createRun(input: CreateRunInput): Promise<OrganizeRun> {
     naming,
   });
   runStartedAt.set(run.id, startedAt);
+  editedBefore.set(run.id, new Map(listRunsByStatus(["ready"]).flatMap((r) => (r.taskId === task.id ? [[r.id, r.editedAt] as const] : []))));
   startJob(run.id, (job) => preview(job, run.id, { refreshTmdb: input.refreshTmdb === true }));
   return getRun(run.id)!;
 }
@@ -149,17 +150,25 @@ function supersede(old: OrganizeRun, reason: string): void {
 
 /**
  * 预览完成时，把同任务里范围被它覆盖的旧「待执行」预览作废：网盘已经按这次预览的样子来了，
- * 旧的留着只会被误执行；范围不被覆盖的（别的目录）照旧留着
+ * 旧的留着只会被误执行；范围不被覆盖的（别的目录）照旧留着。
+ * 预览要跑几分钟，这期间有人又改过（或者正在改）的也留着：发起的时候问过、看过的不是这个样子，不能不声不响丢掉
  */
-function supersedeCovered(run: OrganizeRun): number {
+function supersedeCovered(job: Job, run: OrganizeRun): void {
   const scope = scopeListOf(run);
-  let n = 0;
+  const before = editedBefore.get(run.id);
+  let dropped = 0;
+  let kept = 0;
   for (const old of listRunsByStatus(["ready"])) {
     if (old.id === run.id || old.taskId !== run.taskId || !covers(scope, scopeListOf(old))) continue;
+    if (hasOps(old.id) || old.editedAt !== (before?.get(old.id) ?? null)) {
+      kept++;
+      continue;
+    }
     supersede(old, "已被新的预览取代");
-    n++;
+    dropped++;
   }
-  return n;
+  if (dropped > 0) jobLog(job, `作废了 ${dropped} 个范围被这次覆盖的旧预览`);
+  if (kept > 0) jobLog(job, `有 ${kept} 份旧清单在这次预览期间改过，留着没作废`);
 }
 
 /**
@@ -175,7 +184,8 @@ export function readyRunsWithin(taskId: string, scope: { subPath?: string; paths
 /**
  * 启动时收拢堆在一起的「待执行」预览：同一个任务里范围被更新的那次覆盖的，留最新的一条，其余作废。
  * 每次预览完成本来就会这么收（`supersedeCovered`），这里管的是那之前留下的、和进程重启后没法再改的旧预览——
- * 待处理列表里一串「tv · 整个任务」谁也分不清，还都是按旧网盘状态算的
+ * 待处理列表里一串「tv · 整个任务」谁也分不清，还都是按旧网盘状态算的。
+ * 比新的那次开跑还晚改过的留着：那是 supersedeCovered 特意留下的
  */
 export function collapseStaleReadyRuns(): number {
   // createdAt 只到秒，同一秒建的按落库顺序算新旧（后进的更新）
@@ -187,7 +197,7 @@ export function collapseStaleReadyRuns(): number {
   let n = 0;
   for (const run of ready) {
     const newer = kept.find((k) => k.taskId === run.taskId && covers(scopeListOf(k), scopeListOf(run)));
-    if (!newer) {
+    if (!newer || (run.editedAt !== null && run.editedAt >= newer.createdAt)) {
       kept.push(run);
       continue;
     }
@@ -635,8 +645,7 @@ async function preview(job: Job, runId: string, opts: { refreshTmdb: boolean }):
   replaceUnits(runId, rows);
   replaceItems(runId, toItemRows(task, items));
   const stats = computeStats(rows, listItems(runId), "apply");
-  const superseded = supersedeCovered(run);
-  if (superseded > 0) jobLog(job, `作废了 ${superseded} 个范围被这次覆盖的旧预览`);
+  supersedeCovered(job, run);
   // 收尾这句先进日志再落库，不然页面上的日志里没有它
   jobLog(job, `预览完成：${stats.units} 个单元，${stats.planned} 项要动，${stats.conflicts} 项冲突`);
   updateRun(runId, { status: "ready", stats, log: job.logs, error: "" });
@@ -737,8 +746,7 @@ async function previewLocal(
   replaceUnits(runId, rows);
   replaceItems(runId, toItemRows(task, items));
   const stats = computeStats(rows, listItems(runId), "apply");
-  const superseded = supersedeCovered(run);
-  if (superseded > 0) jobLog(job, `作废了 ${superseded} 个范围被这次覆盖的旧预览`);
+  supersedeCovered(job, run);
   jobLog(job, `预览完成：${stats.units} 个单元，${stats.planned} 项要动，${stats.conflicts} 项冲突`);
   updateRun(runId, { status: "ready", stats, log: job.logs, error: "" });
 }
@@ -1305,7 +1313,11 @@ export async function patchPlan(runId: string, input: PlanPatch): Promise<{ chan
       const next = nextOf(fresh);
       if (!sameUnitRow(fresh, next)) changed.set(fresh.key, next);
     }
-    if (changed.size > 0) replanRun(current, state, changed);
+    if (changed.size > 0) {
+      replanRun(current, state, changed);
+      // 人在界面上改、让智能体改都走这里：之后要作废这份清单得先问一声
+      updateRun(runId, { editedAt: Math.floor(Date.now() / 1000) });
+    }
     return { changed: [...changed.keys()] };
   } finally {
     end();
