@@ -1,7 +1,7 @@
 {
   "name": "openstrm",
   "private": true,
-  "version": "2.31.2-rc.1",
+  "version": "2.31.2",
   "description": "OpenStrm - Strm Management Platform",
   "license": "MIT",
   "scripts": {
