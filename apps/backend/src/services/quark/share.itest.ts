@@ -53,6 +53,8 @@ const server = http.createServer((req, res) => {
       // 真机（2026-11-27）：分享者取消了的分享，换 stoken 时回 HTTP 404 + 这一句
       if (body.pwd_id === "cancelled") return json(404, { status: 404, code: 41012, message: "好友已取消了分享" });
       if (body.pwd_id === "locked" && body.passcode !== "abcd") return json(400, { status: 400, code: 41010, message: "passcode error" });
+      // 真机（2026-12-21）：发分享的人被封了，换 stoken 时回 HTTP 403 + 41031。是这条分享不能看，不是我们的账号被风控
+      if (body.pwd_id === "banned") return json(403, { status: 403, code: 41031, message: "分享者用户封禁链接查看受限" });
       return json(200, { status: 200, code: 0, data: { stoken: `stk-${body.pwd_id}${stokenGeneration > 1 ? `-g${stokenGeneration}` : ""}`, title: "The &amp; Show" } });
     }
     if (url.pathname === "/share/sharepage/detail") {
@@ -140,6 +142,19 @@ test("分享不存在 / 提取码错：QuarkShareError 带错误码", async () =
 
 test("分享者取消了分享（404 + 41012「好友已取消了分享」）：也是 QuarkShareError，追更靠它判失效", async () => {
   await assert.rejects(quarkShareToken(account, "cancelled", ""), (e: unknown) => e instanceof QuarkShareError && e.code === 41012 && /已取消了分享/.test(e.message));
+});
+
+test("发分享的人被封了（403 + 41031「分享者用户封禁链接查看受限」）：是这条分享打不开，不是账号被风控", async () => {
+  await assert.rejects(quarkShareToken(account, "banned", ""), (e: unknown) => e instanceof QuarkShareError && e.code === 41031);
+  const { QuarkProvider } = await import("../drive/providers/quark.js");
+  const { accountIssueOf } = await import("../drive/errors.js");
+  const provider = new QuarkProvider(account);
+  const err = await provider.share!.open({ kind: "quark", code: "banned", password: "", url: "https://pan.quark.cn/s/banned" }).then(
+    () => null,
+    (e: unknown) => e,
+  );
+  assert.ok(err, "打不开");
+  assert.equal(accountIssueOf(provider, err), "gone", "订阅、追更按这条分享失效处理，不记账号风控、不发告警");
 });
 
 test("列分享目录：翻页拼齐、目录标记、名字反转义、带 share_fid_token；stoken 不对是 QuarkShareError", async () => {

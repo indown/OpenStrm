@@ -21,10 +21,12 @@ import { QuarkError, quarkRequest, unescapeHtml } from "./client.js";
 const PAGE_SIZE = 50;
 /**
  * 分享没了 / 提取码不对这类换多少次都一样的错误码；其余靠 message 认。
- * 真机见过的：41006 分享不存在；41012 分享者取消了分享（HTTP 404，原话「好友已取消了分享」——「取消」在「分享」前面）
+ * 真机见过的：41006 分享不存在；41012 分享者取消了分享（HTTP 404，原话「好友已取消了分享」——「取消」在「分享」前面）；
+ * 41031 发分享的人被封了（HTTP 403，原话「分享者用户封禁链接查看受限」，2026-12-21）。41031 一定要在这里认成分享的事：
+ * 漏了它就是带 403 的 QuarkError，provider 会按 403 认成我们的账号被风控——账号状态标红、发告警，订阅那一轮也停了
  */
-const SHARE_GONE_CODES = new Set([41006, 41007, 41008, 41012]);
-const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|(取消|删除)了?分享|已失效|not found/i;
+const SHARE_GONE_CODES = new Set([41006, 41007, 41008, 41012, 41031]);
+const SHARE_GONE_MESSAGE = /share not exist|stoken|passcode|提取码|分享.*(取消|失效|不存在|过期|删除)|(取消|删除)了?分享|已失效|not found|分享者.*封禁|链接查看受限/i;
 
 export class QuarkShareError extends Error {
   constructor(
