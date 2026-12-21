@@ -1085,6 +1085,14 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "organize": {
+          "type": "string",
+          "enum": [
+            "task",
+            "on",
+            "off"
+          ]
+        },
         "clearOrganized": {
           "type": "boolean",
           "const": true

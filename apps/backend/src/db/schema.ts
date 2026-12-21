@@ -359,6 +359,8 @@ export const shareFollows = sqliteTable(
     recent: text("recent").notNull().default("[]"),
     /** 整理结果（JSON，ShareFollowOrganized[]）：新文件交给整理时照着用 */
     organized: text("organized").notNull().default("[]"),
+    /** 新集整不整理：null 跟任务设置（老订阅升级后都是它），true 整理，false 不整理 */
+    organize: integer("organize", { mode: "boolean" }),
     /** 上一条链接的分享者 id（115）；空 = 还没拿到，`-` = 问过原链接、它已经没了 */
     sharerId: text("sharer_id").notNull().default(""),
     /** 按片名找新链接的关键词；空着自动取 */

@@ -518,7 +518,8 @@ export async function organizeHandoff(
   return {
     runId: run.id,
     state: run.status,
-    mode: mode === "auto" ? "把握大、没冲突的会直接执行，其余留给人确认" : "做好后等人确认",
+    // 按建出来的那条说：追更设了整理、带着沿用提示的那组是直接执行，和调用方估的不一定一样
+    mode: (run.mode === "auto" || run.mode === "review" ? run.mode : mode) === "auto" ? "把握大、没冲突的会直接执行，其余留给人确认" : "做好后等人确认",
     next: canOrganize ? `用 organize_status(run: "${run.id}", waitSeconds: ${MAX_WAIT_SECONDS}) 等清单做好，再用 organize_detail 看` : inUi,
     ...openInUi(organizeUiPath(run.id)),
   };
@@ -774,7 +775,12 @@ export const shareSaveTool = defineTool({
     dirId: z.string().max(200).optional().describe("itemIds 所在的分享子目录 id；不填是分享的根"),
     follow: z.boolean().optional().describe("顺手建追更订阅，默认不建"),
     followIntervalMinutes: z.number().int().min(30).max(10080).optional().describe("追更检查间隔（分钟），30 到 10080，不填用默认值"),
-    organize: z.boolean().optional().describe("转存完整理：true 这次一定整理（任务设了自动整理就直接执行，否则生成待确认的清单）；false 这次不整理；不填按任务的设置"),
+    organize: z
+      .boolean()
+      .optional()
+      .describe(
+        "转存完整理：true 这次一定整理（任务的自动整理是直接执行的就直接执行，否则生成待确认的清单）；false 这次不整理；不填按任务的设置。带 follow 时 true 也管之后追更来的新集（新集都在这次整理沿用的范围里就直接执行）；false 只管这一次，之后的新集跟任务，想让追更一直不整理用 follow_update",
+      ),
     force: z.boolean().optional().describe("同样的内容刚转存过也再存一份，默认 false"),
     copy: z
       .boolean()
@@ -877,6 +883,9 @@ export const shareSaveTool = defineTool({
         subPath,
         intervalMinutes: args.followIntervalMinutes,
         ...(name ? { name } : {}),
+        // 这次说了整理的，之后追更来的新集也整理（追更页、follow_update 能改）；说了不整理的只管这一次，
+        // 记成不整理的话以后每一集都原名放着（Emby 会认错集数），任务开着自动整理也不管
+        organize: args.organize === true ? true : null,
       });
     };
 

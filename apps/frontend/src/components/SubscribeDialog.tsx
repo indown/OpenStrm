@@ -453,6 +453,7 @@ export function SubscribeDialog({
                             <SelectItem value="off">不整理</SelectItem>
                           </SelectContent>
                         </Select>
+                        {tv && <p className="text-xs text-muted-foreground">之后追更来的新集也照这个来</p>}
                       </FormItem>
                     )}
                   />

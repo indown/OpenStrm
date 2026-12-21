@@ -643,6 +643,8 @@ export type FollowPatch = Partial<{
   taskId: string;
   subPath: string;
   receiveCode: string;
+  /** 新集整不整理：null 跟任务的设置，true 整理，false 不整理 */
+  organize: boolean | null;
   /** 不再沿用整理结果：新集交给整理时重新识别 */
   clearOrganized: boolean;
   /** 找新链接（分享不会更新的订阅）：off / auto / ask */

@@ -3,6 +3,7 @@
  * 这里订阅它，按任务的 organize.mode（off / review / auto）决定要不要建一个 auto 模式的 run。
  *
  *   - 监控的新增事件一条一条来（一部剧转存进来是几十条），按任务攒 30 秒再建 run；其它入口立刻建。
+ *   - 转存刚落地的条目监控还会再报一遍：转存那一路已经按它的意思交过（或者明说了不整理），监控报来的不再交（noteSaved）。
  *   - 任务已有一次整理在进行中（409）就过一分钟再试，路径合并进去。
  *   - 任何失败只记日志：自动整理是锦上添花，不能把转存 / 追更本身搞失败。
  */
@@ -44,9 +45,13 @@ interface Deps {
   createRun: typeof createRun;
   debounceMs: number;
   retryMs: number;
+  /** 转存落地的条目记多久：监控默认 15 秒一轮（夸克最短 60 秒），同步任务在跑时等它跑完才补 */
+  savedTtlMs: number;
 }
 
-const realDeps: Deps = { createRun, debounceMs: DEBOUNCE_MS, retryMs: RETRY_MS };
+const SAVED_TTL_MS = 30 * 60_000;
+
+const realDeps: Deps = { createRun, debounceMs: DEBOUNCE_MS, retryMs: RETRY_MS, savedTtlMs: SAVED_TTL_MS };
 let deps: Deps = { ...realDeps };
 
 /** 仅供测试 */
@@ -61,6 +66,71 @@ export function effectiveAutoMode(task: TaskDefinition, forced?: "review" | "aut
   return mode;
 }
 
+/**
+ * 转存刚落地的一项（路径相对任务 originPath）。subtree：转存进来的目录，里面的都是这次存的；
+ * 为转存建出来的目录不算——之后人往里放的东西还要照常整理，只认目录本身（监控报「多了个目录」时）
+ */
+export interface SavedPath {
+  path: string;
+  subtree: boolean;
+}
+
+/**
+ * 转存刚落地的：账号 → 网盘上的完整路径 → 记到什么时候（毫秒）、管不管里面。按网盘上的路径记，不按任务：
+ * 任务套着任务时，监控把事件算给 originPath 最长的那个，和转存时用的不一定是同一个任务
+ */
+const saved = new Map<string, Map<string, { until: number; subtree: boolean }>>();
+
+const trimPath = (p: string) => p.replace(/^\/+|\/+$/g, "");
+const panPath = (task: Pick<TaskDefinition, "originPath">, rel: string) => [trimPath(task.originPath), trimPath(rel)].filter(Boolean).join("/");
+
+/**
+ * 转存（界面、智能体、追更、订阅，同步生成 strm 的）记下这次落地的条目。网盘监控随后会把它们当新增再报一遍
+ * （夸克比两份快照，转存进来的是新 id；115 有接收事件）：这次整不整理转存那一路已经定了，监控报来的不再交给整理
+ */
+export function noteSaved(task: Pick<TaskDefinition, "account" | "originPath">, paths: readonly SavedPath[]): void {
+  const now = Date.now();
+  let m = saved.get(task.account);
+  if (!m) saved.set(task.account, (m = new Map()));
+  for (const [p, e] of m) if (e.until <= now) m.delete(p);
+  for (const { path, subtree } of paths) {
+    if (!trimPath(path)) continue;
+    const p = panPath(task, path);
+    m.set(p, { until: now + deps.savedTtlMs, subtree: subtree || m.get(p)?.subtree === true });
+  }
+}
+
+/** 转存没走完（strm 没生成好、没交成整理）：放回去，让监控那一路照任务设置交 */
+export function forgetSaved(task: Pick<TaskDefinition, "account" | "originPath">, paths: readonly SavedPath[]): void {
+  const m = saved.get(task.account);
+  if (!m) return;
+  for (const { path } of paths) m.delete(panPath(task, path));
+  if (m.size === 0) saved.delete(task.account);
+}
+
+/**
+ * 监控报上来的这个路径是不是刚转存进来的。
+ *   - 就是记下的那一项：挡这一次就用掉。监控每一项只报一次（夸克的新目录只报目录本身），之后同一处再来的是别的东西；
+ *   - 在转存进来的目录里面：目录本身还没报上来就挡（有的网盘按文件报）；报过了，里面再来的是人后来放进去的，照常整理
+ */
+function savedJustNow(task: Pick<TaskDefinition, "account" | "originPath">, path: string, now: number): boolean {
+  const m = saved.get(task.account);
+  if (!m) return false;
+  const p = panPath(task, path);
+  for (const [q, e] of m) {
+    if (e.until <= now) {
+      m.delete(q);
+      continue;
+    }
+    if (p === q) {
+      m.delete(q);
+      return true;
+    }
+    if (e.subtree && p.startsWith(`${q}/`)) return true;
+  }
+  return false;
+}
+
 let subscribed = false;
 
 /** 订阅 files.landed。index.ts 启动时调；要看自动整理的测试在 before 里调。幂等 */
@@ -72,7 +142,13 @@ export function startAutoOrganize(): void {
 
 function onFilesLanded(input: FilesLandedEvent): void {
   // 重复文件目录、归档目录是暂存区，扫它只会空跑一轮
-  const paths = input.paths.map((p) => p.replace(/^\/+|\/+$/g, "")).filter((p) => p && !isStagingDir(p));
+  let paths = input.paths.map(trimPath).filter((p) => p && !isStagingDir(p));
+  if (input.trigger === "monitor") {
+    const now = Date.now();
+    const fresh = paths.filter((p) => !savedJustNow(input.task, p, now));
+    if (fresh.length < paths.length) log.debug({ taskId: input.task.id, skipped: paths.length - fresh.length }, "监控报的是刚转存进来的，转存那边已经定了整不整理");
+    paths = fresh;
+  }
   if (paths.length === 0) return;
   const settings = readAppSettings();
   const mode = effectiveAutoMode(input.task, input.mode, settings);
@@ -171,4 +247,5 @@ export function __test_resetAutoOrganize(): void {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
   lastCreated.clear();
+  saved.clear();
 }

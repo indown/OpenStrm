@@ -58,7 +58,7 @@ import { normalizeSubPath } from "../strm/naming.js";
 import { issueFromDrive, notify, type NotifyEvent } from "../notify.js";
 import { baseName, type ListedEntry } from "../follow/diff.js";
 import { FollowTooLargeError, listAll, walkEntries, type Budget, type ShareMeta } from "../follow/listing.js";
-import { applyRelink, createFollow, deleteFollow } from "../follow/service.js";
+import { applyRelink, createFollow, deleteFollow, updateFollow } from "../follow/service.js";
 import { isVideoName } from "../library/search-text.js";
 import { localOwned, ownedOfWork, type LocalOwned } from "../library/owned.js";
 import { pansouConn, searchSettled } from "../pansou/search.js";
@@ -945,6 +945,8 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
   if (tv && s.followId) {
     const f = getShareFollow(s.followId);
     if (f) {
+      // 订阅上明说了整不整理：续上的这条追更也照这个来（这次续进来的和以后的新集都走追更）。没说的不动它
+      if (s.organize !== null && f.organize !== s.organize) updateFollow(f.id, { organize: s.organize });
       try {
         const r = await applyRelink(f.id, ref.url, { via: "search", hintTitle: cand.title });
         const run = r.preview.run;
@@ -1018,6 +1020,8 @@ async function ingest(s: Subscription, target: Target, o: Opened, settings: AppS
         name: nameOf(s),
         keyword: s.keyword || s.title,
         ...(share.frozen ? { find: s.mode === "ask" ? ("ask" as const) : ("auto" as const) } : {}),
+        // 订阅上的「转存后整理」也管之后追更来的新集
+        organize: s.organize,
       });
     } catch (err) {
       return { kind: "error", error: `建追更没成：${errMsg(err)}` };

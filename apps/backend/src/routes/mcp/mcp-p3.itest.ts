@@ -532,7 +532,13 @@ test("追更：新建的子目录被整理删掉后追更跟到作品目录；�
     a.addFile("/BEEF.S01E03.1080p.WEB-DL.mkv");
     const checkedA = await call(client, "follow_check", { follow: followA });
     assert.equal(checkedA.data.run?.added, 1, JSON.stringify(checkedA.data));
-    assert.ok(drive.tree.get("/tv/怒呛人生 (2023) [tmdbid=153312]/BEEF.S01E03.1080p.WEB-DL.mkv"));
+    // 转存时说了整理，追更的新集也整理：带着上次的沿用，直接执行
+    const runA = checkedA.data.organize?.runId as string;
+    assert.ok(runA, JSON.stringify(checkedA.data));
+    await applyWhenReady(runA);
+    assert.deepEqual(getRunDetail(runA).run.scopePaths, ["怒呛人生 (2023) [tmdbid=153312]/BEEF.S01E03.1080p.WEB-DL.mkv"], "下一集直接落进作品目录");
+    assert.equal(getRunDetail(runA).run.mode, "auto");
+    assert.ok(drive.tree.get("/tv/怒呛人生 (2023) [tmdbid=153312]/Season 01/怒呛人生 - S01E03.mkv"));
 
     // 分享根是片名目录、不给 subPath（「找片入库」教的做法）：整理把「怒呛人生」挪空删掉，
     // 以前下一次追更就报「无法在网盘上找到保存目录」；现在建出来接着落，任务开着自动整理的整个交给整理
@@ -669,14 +675,17 @@ test("当面确认：客户端没把框弹给人看就回了不同意：说清�
     assert.equal((await call(client, "organize_status", { run: runId })).data.run.status, "cancelled");
     assert.equal(asked.length, 1, "问过一次就不再弹");
 
-    // 执行整理要动网盘：框没弹给人看就不做，让人到整理页点。用户回没回话都一样
+    // 执行整理要动网盘：一样改在对话里问，顺带说整理页能自己点；用户点头后同样的参数再调就执行
     const apply = { run: done.data.runId, planVersion: done.data.planVersion };
-    for (let n = 0; n < 2; n++) {
-      const r = await call(client, "organize_apply", apply);
-      assert.equal(r.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(r.data));
-      assert.match(r.data.hint, /「整理」页/);
-    }
-    assert.equal((await call(client, "organize_status", { run: done.data.runId })).data.run.status, "ready");
+    const asking = await call(client, "organize_apply", apply);
+    assert.equal(asking.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(asking.data));
+    assert.match(asking.data.hint, /问.*同样的参数/);
+    assert.match(asking.data.hint, /「整理」页/);
+    assert.equal((await call(client, "organize_status", { run: done.data.runId })).data.run.status, "ready", "还没执行");
+    const applied = await call(client, "organize_apply", apply);
+    assert.equal(applied.isError, false, JSON.stringify(applied.data));
+    assert.equal((await call(client, "organize_status", { run: done.data.runId, waitSeconds: 5 })).data.run.status, "done");
+    assert.equal(asked.length, 2, "执行那一步弹过一次框，点头后再调不再弹");
   } finally {
     await client.close();
   }
@@ -711,21 +720,27 @@ test("当面确认：没有人改过的清单，重新预览、作废都不弹�
   }
 });
 
-test("当面确认：删东西的，框没弹给人看就不做，再调多少次都一样，给出界面上的地方", async (t) => {
-  userReplied(t);
+test("当面确认：删东西的，框没弹给人看也改在对话里问，顺带给出界面上的地方；马上重试的不算，用户点头后同样的参数再调才删", async (t) => {
   const asked: string[] = [];
   const full = await connect(fullToken, neverShown(asked));
   try {
     const paths = ["Keep"];
-    fs.mkdirSync(path.join(DATA_DIR, tv.targetPath, "Keep"), { recursive: true });
-    fs.writeFileSync(path.join(DATA_DIR, tv.targetPath, "Keep", "a.strm"), "x");
-    for (let n = 1; n <= 2; n++) {
-      const r = await call(full, "strm_delete", { task: "tv", paths });
-      assert.equal(r.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(r.data));
-      assert.match(r.data.hint, /「strm 管理」页/);
-      assert.equal(asked.length, n, "每次都还是去弹框，不会记成点过头");
-    }
-    assert.ok(fs.existsSync(path.join(DATA_DIR, tv.targetPath, "Keep", "a.strm")));
+    const strm = path.join(DATA_DIR, tv.targetPath, "Keep", "a.strm");
+    fs.mkdirSync(path.dirname(strm), { recursive: true });
+    fs.writeFileSync(strm, "x");
+    const r = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(r.data.code, "CONFIRM_NOT_SHOWN", JSON.stringify(r.data));
+    assert.match(r.data.hint, /问.*同样的参数/);
+    assert.match(r.data.hint, /「strm 管理」页/);
+    const rushed = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(rushed.data.code, "CONFIRM_NOT_SHOWN", "没等用户回话就重试的不算");
+    assert.ok(fs.existsSync(strm), "还没删");
+
+    userReplied(t);
+    const done = await call(full, "strm_delete", { task: "tv", paths });
+    assert.equal(done.isError, false, JSON.stringify(done.data));
+    assert.ok(!fs.existsSync(strm), "用户点头后删了");
+    assert.equal(asked.length, 1, "问过一次就不再弹");
   } finally {
     await full.close();
   }
@@ -1257,6 +1272,9 @@ test("修补：追更——立即检查要改网盘档、暂停着的不查；�
     assert.equal(retarget.statusCode, 403);
     assert.equal(retarget.json().code, "FIELD_NOT_ALLOWED");
     assert.equal((await rest(bearer(dailyToken), "PUT", `/api/follow/${id}`, { enabled: true })).statusCode, 200);
+    const organized = await rest(bearer(dailyToken), "PUT", `/api/follow/${id}`, { organize: true });
+    assert.equal(organized.statusCode, 200, "令牌能改新集整理（和找新链接一样）");
+    assert.equal(organized.json().organize, true);
 
     const listed = await rest(bearer(readToken), "GET", "/api/follow");
     assert.equal(listed.statusCode, 200);
@@ -1440,5 +1458,23 @@ test("整理：智能体改标题 / 钉季集 / 改文件名都进清单，confi
     assert.equal(unitKind.data.code, "VALIDATION", "kind 只给文件");
   } finally {
     await client.close();
+  }
+});
+
+test("追更的新集整理：share_save 带 follow 时 organize: true 也管之后的新集，false 只管这一次；follow_list 看得到，follow_update 能改", async () => {
+  const share = drive.share!.define("org1234567ab", { title: "整理剧", password: "abcd" });
+  share.addFile("/Org.Show.S01E01.mkv");
+  const daily = await connect(dailyToken);
+  try {
+    const saved = await call(daily, "share_save", { link: "https://pan.quark.cn/s/org1234567ab?pwd=abcd", task: "tv", subPath: "org", follow: true, organize: false });
+    assert.equal(saved.data.state, "done", JSON.stringify(saved.data));
+    const id = saved.data.follow.id as string;
+    assert.equal((await call(daily, "follow_list", { follow: id })).data.follow.organize, "task", "这次不整理只管这一次：之后的新集跟任务");
+    assert.equal((await call(daily, "follow_update", { follow: id, organize: "on" })).data.follow.organize, "on");
+    const back = await call(daily, "follow_update", { follow: id, organize: "task" });
+    assert.equal(back.data.follow.organize, "task");
+    assert.ok(["off", "review", "auto"].includes(back.data.follow.taskOrganize), JSON.stringify(back.data.follow));
+  } finally {
+    await daily.close();
   }
 });

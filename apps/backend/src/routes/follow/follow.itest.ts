@@ -104,6 +104,8 @@ test("建订阅：校验、201、列表、重复 409、改、检查、删", asyn
   assert.equal(follow.knownCount, 1);
   assert.equal(follow.intervalMinutes, 60);
   assert.ok(!("known" in follow));
+  assert.equal(follow.organize, null, "新集整理默认跟任务");
+  assert.ok(["off", "review", "auto"].includes(follow.taskOrganize ?? ""), "带着任务现在的自动整理");
 
   const dup = await call("POST", "/api/follow", { shareCode: "abc", taskId: "t1" });
   assert.equal(dup.statusCode, 409);
@@ -120,6 +122,9 @@ test("建订阅：校验、201、列表、重复 409、改、检查、删", asyn
   assert.equal(updated.json<ShareFollowSummary>().name, "剧集");
   assert.equal(updated.json<ShareFollowSummary>().enabled, false);
   assert.equal((await call("PUT", "/api/follow/nope", { name: "x" })).statusCode, 404);
+  assert.equal((await call("PUT", `/api/follow/${follow.id}`, { organize: false })).json<ShareFollowSummary>().organize, false);
+  assert.equal((await call("PUT", `/api/follow/${follow.id}`, { organize: null })).json<ShareFollowSummary>().organize, null);
+  assert.equal((await call("PUT", `/api/follow/${follow.id}`, { organize: "yes" })).statusCode, 400);
 
   share.addFile("/E02.mkv", { hash: "b" });
   const checked = await call("POST", `/api/follow/${follow.id}/check`);

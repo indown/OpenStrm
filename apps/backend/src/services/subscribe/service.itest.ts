@@ -424,6 +424,7 @@ test("剧集：自动入库后转成追更（盯挑中的那组目录、快照�
   const f = getShareFollow(done.result!.followId!)!;
   assert.equal(done.followId, f.id);
   assert.equal(f.name, "繁花 第 1 季");
+  assert.equal(f.organize, null, "订阅没说整不整理：追更跟任务");
   assert.equal(f.shareCode, "show");
   assert.equal(f.watchCid, "SHOWDIR");
   assert.deepEqual(f.scope, [""]);
@@ -458,6 +459,7 @@ test("续到已有的 115 追更（下一季）：走它的换链接，只存新
         at: 0,
       },
     ],
+    organize: false,
   });
   const prep = await prepareSubscribe("tv", 94427);
   assert.deepEqual(
@@ -480,6 +482,7 @@ test("续到已有的 115 追更（下一季）：走它的换链接，只存新
   const after = getShareFollow(f.id)!;
   assert.ok(after.links.some((l) => l.code === "joy2" && l.via === "search"));
   assert.ok(after.known.some((e) => e.path.endsWith("庆余年.S02E01.2024.2160p.mkv")));
+  assert.equal(after.organize, false, "订阅没说整不整理：续上的追更不动");
 });
 
 test("本地已经有了的电影：不转存，标入库、说在哪", async () => {
@@ -1010,3 +1013,49 @@ test("转存成了、还没来得及记下来进程就没了：重新找时看�
   assert.equal(listShareFollows().length, 1, "追更补上了，之后的集照样追");
 });
 
+
+test("剧集订阅选了「整理」：转成的追更新集也整理；选了「不整理」的也带过去", async () => {
+  for (const organize of [true, false]) {
+    await __test_resetFollows();
+    __test_resetSubscribe();
+    replaceSubscriptions([]);
+    seed();
+    const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", organize });
+    hitsByKeyword.set("繁花", [hit("show", "繁花 4K 更新至02集")]);
+    await checkSubscription(s.id);
+    const done = getSubscription(s.id)!;
+    assert.equal(done.result?.followMode, "created");
+    assert.equal(getShareFollow(done.result!.followId!)!.organize, organize);
+  }
+});
+
+test("续到已有的追更、订阅上选了「整理」：续之前把这条追更也改成整理，以后的新集照这个来", async () => {
+  const f = await createFollow({ shareCode: "joy1", watchCid: "JOY", watchPath: "庆余年 (2019)", scope: [""], taskId: "tt", subPath: "庆余年 (2019)", name: "庆余年" });
+  updateShareFollow(f.id, {
+    organized: [
+      {
+        dir: "Season 1",
+        mediaType: "tv",
+        tmdbId: 94427,
+        title: "庆余年",
+        year: "2019",
+        season: null,
+        seasonFallback: 1,
+        episodeOffset: 0,
+        workDir: "庆余年 (2019)",
+        filesDir: "庆余年 (2019)/Season 1",
+        titles: ["庆余年"],
+        runId: "r1",
+        prev: null,
+        at: 0,
+      },
+    ],
+  });
+  assert.equal(getShareFollow(f.id)!.organize, null);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt", followId: f.id, organize: true });
+  hitsByKeyword.set("庆余年", [hit("joy1", "庆余年 第一季"), hit("joy2", "庆余年 第二季 (2024) 4K")]);
+  await checkSubscription(s.id);
+  const done = getSubscription(s.id)!;
+  assert.equal(done.result?.followMode, "continued", done.lastError);
+  assert.equal(getShareFollow(f.id)!.organize, true);
+});

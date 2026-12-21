@@ -98,6 +98,8 @@ export const shareFollowCreateSchema = z.object({
   intervalMinutes: z.number().int().optional(),
   name: z.string().optional(),
   libraryId: z.string().optional(),
+  /** 新集整不整理：null / 不给跟任务，true 整理，false 不整理 */
+  organize: z.boolean().nullable().optional(),
 });
 
 export const shareFollowPatchSchema = z.object({
@@ -113,6 +115,8 @@ export const shareFollowPatchSchema = z.object({
   keyword: z.string().max(100).optional(),
   /** 找新链接（分享不再变的网盘才有意义） */
   find: z.enum(["off", "auto", "ask"]).optional(),
+  /** 新集整不整理：null 跟任务，true 整理，false 不整理 */
+  organize: z.boolean().nullable().optional(),
 });
 
 /** 找到了、等人点头的候选：接受（照它续上）或拒绝（不再提） */

@@ -92,6 +92,8 @@ export default async function (fastify: FastifyInstance) {
       intervalMinutes: body.follow.intervalMinutes,
       name: entry.title || entry.rawName,
       libraryId: entry.id,
+      // 勾了「转存后整理」的，之后追更来的新集也整理（追更页能改）
+      organize: body.organize ?? null,
     });
     return { ...result, ...extra };
   });

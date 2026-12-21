@@ -1,5 +1,5 @@
 /**
- * 追更工具集：列订阅、立即检查、改（间隔 / 暂停 / 恢复 / 改名 / 不再沿用整理结果 / 找新链接）、换链接、删。
+ * 追更工具集：列订阅、立即检查、改（间隔 / 暂停 / 恢复 / 改名 / 新集整理 / 不再沿用整理结果 / 找新链接）、换链接、删。
  * 订阅由 share_save(follow: true) 建；这里是之后的管理，和界面上的「追更」页一样。
  *
  * 两种订阅：夸克的分享跟着文件夹更新，订阅定时重列同一个链接；115 的分享建好后不再变（frozen），
@@ -11,8 +11,7 @@ import { z } from "zod";
 import type { FollowLinkRelation, FollowRelinkPreview, ShareFollowOrganized, ShareFollowRun, ShareFollowStatus, ShareFollowSummary } from "@openstrm/shared";
 import { getShareFollow } from "../../../db/repositories/share-follows.js";
 import { getTask } from "../../../db/repositories/tasks.js";
-import { FOLLOW, applyRelink, checkFollow, deleteFollow, listFollows, previewRelink, updateFollow } from "../../follow/service.js";
-import { effectiveAutoMode } from "../../organize/auto.js";
+import { FOLLOW, applyRelink, checkFollow, deleteFollow, followOrganizeMode, listFollows, previewRelink, updateFollow } from "../../follow/service.js";
 import { confirmFirst } from "../confirm.js";
 import { LOCAL_READ, ToolError, defineTool } from "../define.js";
 import { fmtTime, openInUi, shareLinkWithoutPassword } from "../format.js";
@@ -58,6 +57,10 @@ const RELATION_TEXT: Record<FollowLinkRelation, string> = {
 
 const FIND_TEXT = { off: "不找，等人给新链接", auto: "按片名找，找到就续上", ask: "按片名找，找到先问" } as const;
 
+/** 新集整不整理：task 跟任务的设置（带上任务现在是哪档）、on 整理、off 不整理 */
+const organizeView = (f: ShareFollowSummary) =>
+  f.organize === null ? { organize: "task", ...(f.taskOrganize ? { taskOrganize: f.taskOrganize } : {}) } : { organize: f.organize ? "on" : "off" };
+
 /** 分享不再变的订阅：靠新链接续。最近续上的一条、找不找新链接、等人点头的候选（标题是第三方写的，只当数据） */
 function linkView(f: ShareFollowSummary, detail: boolean) {
   if (!f.frozen) return {};
@@ -94,6 +97,7 @@ function followView(f: ShareFollowSummary, detail = false) {
     known: f.knownCount,
     ...(detail ? { link: shareLinkWithoutPassword(f.shareUrl) } : {}),
     ...(f.recent.length ? { recent: f.recent.slice(0, detail ? 5 : 2).map(runView) } : {}),
+    ...organizeView(f),
     ...(f.organized.length ? { organized: f.organized.map(organizedView) } : {}),
     ...linkView(f, detail),
   };
@@ -127,7 +131,7 @@ const LIST_MAX = 50;
 export const followListTool = defineTool({
   name: "follow_list",
   title: "追更订阅",
-  description: `列出追更订阅：盯住一个网盘分享里的目录，把新增的文件转存到某个同步任务并生成 strm（还没上线、还没有资源的片在 subscribe_list 里）。夸克的分享会跟着更新，订阅定时重列；115 的分享建好后不会更新，订阅带 updates 一行，新集靠 follow_relink 把新链接续上（find 是它会不会自己按片名找新链接，pending 是找到了、等人点头的候选）。每条带状态（正常 / 出错 / 分享失效 / 很久没更新自动暂停）、检查间隔、上次检查和上次有更新的时间、最近几次有动静的检查；整理过的带 organized：分享里各目录的新文件交给整理时照着认的作品、季（season 强制，seasonIfMissing 只给没写季的文件）、集偏移。可按名字或任务过滤、只看出了问题的；默认 ${LIST_DEFAULT} 条，最多 ${LIST_MAX} 条。给了 follow 就只看这一条的详情。`,
+  description: `列出追更订阅：盯住一个网盘分享里的目录，把新增的文件转存到某个同步任务并生成 strm（还没上线、还没有资源的片在 subscribe_list 里）。夸克的分享会跟着更新，订阅定时重列；115 的分享建好后不会更新，订阅带 updates 一行，新集靠 follow_relink 把新链接续上（find 是它会不会自己按片名找新链接，pending 是找到了、等人点头的候选）。每条带状态（正常 / 出错 / 分享失效 / 很久没更新自动暂停）、检查间隔、上次检查和上次有更新的时间、最近几次有动静的检查；organize 是新集整不整理：task 跟任务的自动整理设置（taskOrganize 是任务现在的：off 不整理、review 生成待确认清单、auto 把握大的直接执行），on 整理（这一批新文件都在整理沿用的范围里就直接执行，不然先出待确认清单），off 不整理；整理过的带 organized：分享里各目录的新文件交给整理时照着认的作品、季（season 强制，seasonIfMissing 只给没写季的文件）、集偏移。可按名字或任务过滤、只看出了问题的；默认 ${LIST_DEFAULT} 条，最多 ${LIST_MAX} 条。给了 follow 就只看这一条的详情。`,
   scope: "read",
   toolset: "follow",
   annotations: LOCAL_READ,
@@ -166,7 +170,7 @@ const CHECK_INLINE_WAIT_MS = 40_000;
 export const followCheckTool = defineTool({
   name: "follow_check",
   title: "追更立即检查",
-  description: `立刻检查一条追更订阅：列分享目录，有新增就照订阅转存到任务目录并生成 strm（和定时检查做的一样）。**有新增时会往网盘里转存，调用前先告诉用户，得到同意再调用。** 暂停着的订阅不检查：要先用 follow_update 恢复。任务开了自动整理的，新增会交给整理，结果里带整理清单的 runId。任务开了「复制到 OpenList」的，新增会排进复制队列（结果里的 copy）；其中设了「复制后删除 / 归档」的（tasks_list 里 copyToOpenlist.afterCopy），复制成功后会删掉网盘上的源文件、或把它挪进任务目录下的「归档」，要事先告诉用户。${CHECK_INLINE_WAIT_MS / 1000} 秒内做完就直接返回结果，做不完返回 jobId，用 job_status 等（结果保留 ${JOB_RETENTION_MS / 60000} 分钟）。这条订阅正在检查时直接返回当前状态。`,
+  description: `立刻检查一条追更订阅：列分享目录，有新增就照订阅转存到任务目录并生成 strm（和定时检查做的一样）。**有新增时会往网盘里转存，调用前先告诉用户，得到同意再调用。** 暂停着的订阅不检查：要先用 follow_update 恢复。新增会交给整理的（订阅的 organize 是 on，或者跟着的任务开了自动整理），结果里带整理清单的 runId。任务开了「复制到 OpenList」的，新增会排进复制队列（结果里的 copy）；其中设了「复制后删除 / 归档」的（tasks_list 里 copyToOpenlist.afterCopy），复制成功后会删掉网盘上的源文件、或把它挪进任务目录下的「归档」，要事先告诉用户。${CHECK_INLINE_WAIT_MS / 1000} 秒内做完就直接返回结果，做不完返回 jobId，用 job_status 等（结果保留 ${JOB_RETENTION_MS / 60000} 分钟）。这条订阅正在检查时直接返回当前状态。`,
   scope: "write",
   toolset: "follow",
   annotations: { readOnly: false, destructive: false, idempotent: false, openWorld: true },
@@ -182,7 +186,7 @@ export const followCheckTool = defineTool({
       const r = await checkFollow(f.id);
       const added = r.run?.added.length ?? 0;
       const task = getTask(r.follow.taskId);
-      const mode = task && added > 0 ? effectiveAutoMode(task) : "off";
+      const mode = task && added > 0 ? followOrganizeMode(r.follow, task) : "off";
       const organize = task && mode !== "off" ? await organizeHandoff(task, since, mode, ctx.token) : undefined;
       return {
         follow: followView(r.follow),
@@ -207,7 +211,7 @@ export const followCheckTool = defineTool({
 export const followUpdateTool = defineTool({
   name: "follow_update",
   title: "修改追更",
-  description: `改一条追更订阅：暂停 / 恢复（enabled）、检查间隔（分钟，${FOLLOW.MIN_INTERVAL_MIN} 到 ${FOLLOW.MAX_INTERVAL_MIN}）、名字、不再沿用整理结果（clearOrganized：新文件交给整理时重新识别，沿用的作品 / 季认错了时用）、找新链接（find，只对 115 这种分享不会更新的订阅有用：auto 按片名找到就续上、会往网盘里转存，ask 找到先问，off 不找）和找的时候用的关键词（keyword，空串是自动取）。恢复一条出错、失效或自动暂停的订阅会清掉错误、尽快检查一次。**这会改订阅的设置，调用前先把要改什么告诉用户，得到同意再调用。**`,
+  description: `改一条追更订阅：暂停 / 恢复（enabled）、检查间隔（分钟，${FOLLOW.MIN_INTERVAL_MIN} 到 ${FOLLOW.MAX_INTERVAL_MIN}）、名字、新集整不整理（organize：task 跟任务的设置，on 整理——这批新文件都在整理沿用的范围里就直接改网盘上的文件名、不再问，off 不整理）、不再沿用整理结果（clearOrganized：新文件交给整理时重新识别，沿用的作品 / 季认错了时用）、找新链接（find，只对 115 这种分享不会更新的订阅有用：auto 按片名找到就续上、会往网盘里转存，ask 找到先问，off 不找）和找的时候用的关键词（keyword，空串是自动取）。恢复一条出错、失效或自动暂停的订阅会清掉错误、尽快检查一次。**这会改订阅的设置，调用前先把要改什么告诉用户，得到同意再调用。**`,
   scope: "write",
   toolset: "follow",
   annotations: { readOnly: false, destructive: false, idempotent: true, openWorld: false },
@@ -216,19 +220,29 @@ export const followUpdateTool = defineTool({
     enabled: z.boolean().optional().describe("false 暂停、true 恢复"),
     intervalMinutes: z.number().int().min(FOLLOW.MIN_INTERVAL_MIN).max(FOLLOW.MAX_INTERVAL_MIN).optional().describe(`检查间隔（分钟），${FOLLOW.MIN_INTERVAL_MIN} 到 ${FOLLOW.MAX_INTERVAL_MIN}`),
     name: z.string().min(1).max(200).optional().describe("新名字"),
+    organize: z.enum(["task", "on", "off"]).optional().describe("新集整不整理：task 跟任务的自动整理设置，on 整理，off 不整理"),
     clearOrganized: z.literal(true).optional().describe("true：不再沿用整理结果，新文件交给整理时重新识别"),
     find: z.enum(["off", "auto", "ask"]).optional().describe("找新链接：off 不找、auto 找到就续上、ask 找到先问"),
     keyword: z.string().max(100).optional().describe("按片名找新链接时用的关键词；空串是自动从订阅名取"),
   }),
   async run(args) {
-    if (args.enabled === undefined && args.intervalMinutes === undefined && args.name === undefined && !args.clearOrganized && args.find === undefined && args.keyword === undefined) {
-      throw new ToolError("VALIDATION", "enabled、intervalMinutes、name、clearOrganized、find、keyword 至少给一个");
+    if (
+      args.enabled === undefined &&
+      args.intervalMinutes === undefined &&
+      args.name === undefined &&
+      args.organize === undefined &&
+      !args.clearOrganized &&
+      args.find === undefined &&
+      args.keyword === undefined
+    ) {
+      throw new ToolError("VALIDATION", "enabled、intervalMinutes、name、organize、clearOrganized、find、keyword 至少给一个");
     }
     const f = resolveFollow(args.follow);
     const updated = updateFollow(f.id, {
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
       ...(args.intervalMinutes !== undefined ? { intervalMinutes: args.intervalMinutes } : {}),
       ...(args.name !== undefined ? { name: args.name } : {}),
+      ...(args.organize !== undefined ? { organize: args.organize === "task" ? null : args.organize === "on" } : {}),
       ...(args.clearOrganized ? { clearOrganized: true } : {}),
       ...(args.find !== undefined ? { find: args.find } : {}),
       ...(args.keyword !== undefined ? { keyword: args.keyword } : {}),
@@ -296,7 +310,7 @@ export const followRelinkTool = defineTool({
       const r = await applyRelink(f.id, args.link, { ...opts, via: "agent", allow: RELINK_ALLOW });
       const added = r.preview.run?.added.length ?? 0;
       const task = getTask(r.follow.taskId);
-      const mode = task && added > 0 ? effectiveAutoMode(task) : "off";
+      const mode = task && added > 0 ? followOrganizeMode(r.follow, task) : "off";
       const organize = task && mode !== "off" ? await organizeHandoff(task, since, mode, ctx.token) : undefined;
       return {
         follow: followView(r.follow),

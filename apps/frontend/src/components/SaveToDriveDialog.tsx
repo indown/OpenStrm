@@ -361,6 +361,7 @@ export function SaveToDriveDialog({
                 <div className="text-sm font-medium">转存后整理</div>
                 <div className="text-xs text-muted-foreground">
                   转存完按 TMDB 识别并规划改名 / 归位：任务设了「把握大的直接执行」就直接整理，否则生成待确认清单，到「整理」页看。
+                  {followHint && followChecked && "之后追更来的新集也整理，在追更页能改。"}
                 </div>
               </div>
             </label>

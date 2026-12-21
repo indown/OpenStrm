@@ -55,13 +55,17 @@ import {
   DUE_SOON_MS,
   FIND_OPTIONS,
   FOLLOW_INTERVALS,
+  TASK_ORGANIZE_LABEL,
   VIA_LABEL,
   checkOutcome,
+  followOrganizeChoice,
+  followOrganizeValue,
   intervalLabel,
   linkModeOf,
   organizedLabel,
   organizedParts,
   scopeLabel,
+  type FollowOrganizeChoice,
 } from "@/lib/follow";
 import { keywordFromName, searchHref } from "@/lib/resource";
 
@@ -479,6 +483,16 @@ function OrganizedLine({ follow: f }: { follow: ShareFollowSummary }) {
   );
 }
 
+/** 这条追更单独设了新集整不整理（跟任务的设置不写） */
+function OrganizeChoiceLine({ follow: f }: { follow: ShareFollowSummary }) {
+  if (f.organize === null) return null;
+  return (
+    <div className="text-xs text-muted-foreground" title={f.organize ? "追更来的新集会交给整理：整理过的照上次的直接改名归位，没整理过的先生成待确认清单" : "追更来的新集不交给整理，任务开着自动整理也一样"}>
+      新集：{f.organize ? "整理" : "不整理"}
+    </div>
+  );
+}
+
 /** 最近一次有动静的检查：新增了什么、跳过了什么 */
 function FollowRecent({ last }: { last: ShareFollowRun | undefined }) {
   if (!last) return <span className="text-xs text-muted-foreground">订阅以来还没有新增</span>;
@@ -614,6 +628,7 @@ function FollowRow(props: FollowItemProps) {
       <TableCell className="break-all text-xs text-muted-foreground">
         <div>→ {target}</div>
         <OrganizedLine follow={f} />
+        <OrganizeChoiceLine follow={f} />
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
         <CheckInfo follow={f} mode={mode} checking={checking} />
@@ -657,6 +672,7 @@ function FollowCard(props: FollowItemProps) {
           </div>
           <div className="break-all text-xs text-muted-foreground">→ {target}</div>
           <OrganizedLine follow={f} />
+          <OrganizeChoiceLine follow={f} />
         </div>
         <StatusBadge tone={meta.tone} pulse={meta.pulse} className="shrink-0">
           {meta.label}
@@ -706,6 +722,7 @@ function EditFollowDialog({
   const [name, setName] = useState("");
   const [interval, setIntervalMin] = useState("360");
   const [clearOrganized, setClearOrganized] = useState(false);
+  const [organize, setOrganize] = useState<FollowOrganizeChoice>("task");
   const [find, setFind] = useState<ShareFollowFind>("off");
   const [keyword, setKeyword] = useState("");
   const [saving, setSaving] = useState(false);
@@ -715,6 +732,7 @@ function EditFollowDialog({
     setName(target.name);
     setIntervalMin(String(target.intervalMinutes));
     setClearOrganized(false);
+    setOrganize(followOrganizeChoice(target.organize));
     setFind(target.find);
     setKeyword(target.keyword);
   }, [target]);
@@ -727,6 +745,7 @@ function EditFollowDialog({
         await api.follow.update(target.id, {
           name: name.trim() || target.name,
           intervalMinutes: Number(interval),
+          organize: followOrganizeValue(organize),
           ...(clearOrganized ? { clearOrganized: true } : {}),
           // 找新链接只对分享不会更新的订阅有意义：别的订阅不带这两项
           ...(target.frozen ? { find, keyword: keyword.trim() } : {}),
@@ -822,6 +841,22 @@ function EditFollowDialog({
               {target.examinedCount > 0 && <p className="text-xs text-muted-foreground">找的时候看过、没用上的链接：{target.examinedCount} 条（不会再看）</p>}
             </div>
           )}
+          <div className="space-y-2">
+            <label className="text-sm font-medium">新集整理</label>
+            <p className="text-xs text-muted-foreground">
+              追更来的新集要不要整理。选「整理」：整理过一次的照上次的直接改名归位，还没整理过的先生成待确认清单，确认执行一次之后就照着来。
+            </p>
+            <Select value={organize} onValueChange={(v) => v && setOrganize(v as FollowOrganizeChoice)}>
+              <SelectTrigger className="w-full" aria-label="新集整理">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="task">跟任务的设置{target?.taskOrganize ? `（现在：${TASK_ORGANIZE_LABEL[target.taskOrganize]}）` : ""}</SelectItem>
+                <SelectItem value="on">整理</SelectItem>
+                <SelectItem value="off">不整理</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           {target && target.organized.length > 0 && (
             <div className="space-y-2">
               <label className="text-sm font-medium">整理沿用</label>

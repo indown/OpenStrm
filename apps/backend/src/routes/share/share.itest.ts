@@ -26,8 +26,10 @@ import { patchAppSettings } from "../../db/repositories/settings.js";
 import { clearCopies, listCopies } from "../../services/copy/queue.js";
 import { enqueueCopy, stopCopyWatcher } from "../../services/copy/service.js";
 import { isTaskRunning } from "../../services/task/registry.js";
-import { __test_setAsyncStartGrace, saveSelectionToTask } from "../../services/share/receive.js";
+import { __test_setAsyncStartGrace, forcedOrganizeMode, saveSelectionToTask } from "../../services/share/receive.js";
 import { flushMountRefresh, setMountRefreshDeps, startMountRefresh, stopMountRefresh } from "../../services/mount-cache/refresh.js";
+import { events } from "../../services/events.js";
+import { __test_flushAutoOrganize, __test_resetAutoOrganize, setAutoOrganizeDeps, startAutoOrganize } from "../../services/organize/auto.js";
 import { fakeMountTarget } from "../../test/fake-mount-target.js";
 
 const a115: AccountInfo = { accountType: "115", name: "a", cookie: "c" };
@@ -143,6 +145,7 @@ test("receive 到任务目录（sync）：转存进网盘、按子树生成 strm
   assert.equal(fs.readFileSync(path.join(DATA_DIR, "share-itest", "tv", "Show", "S1", "E01.strm"), "utf8"), "/mnt/pan/tv/Show/S1/E01.mkv");
   assert.equal(body.follow?.name, "115 剧", "顺手建了追更");
   assert.equal(body.follow?.taskId, "s-115");
+  assert.equal(body.follow?.organize, null, "没勾「转存后整理」：追更的新集跟任务的设置");
 
   const cross = await post({ action: "receive", url: LINK_QUARK, taskId: "s-115", items: [{ id: "x", name: "x", isDir: false }] });
   assert.equal(cross.statusCode, 400);
@@ -407,5 +410,59 @@ test("为转存新建的目录（createdDir）：成功时它的父目录也刷�
   } finally {
     stopMountRefresh();
     setMountRefreshDeps(null);
+  }
+});
+
+test("receive 勾了「转存后整理」又顺手建追更：追更的新集整理是「整理」", async () => {
+  await __test_resetFollows();
+  d115.tree.addDir("/tv/Show2");
+  const list = await post({ action: "list", url: LINK_115 });
+  const s1 = (list.json().entries as Array<{ id: string; name: string; isDir: boolean }>).find((e) => e.name === "S1")!;
+  const res = await post({ action: "receive", url: LINK_115, taskId: "s-115", subPath: "Show2", mode: "sync", items: [s1], organize: true, follow: { intervalMinutes: 60 }, watchDirId: "0", watchPath: "", name: "115 剧" });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().follow?.organize, true);
+  await __test_resetFollows();
+});
+
+test("「转存后整理」碰上跟着全局设置的任务：全局是直接执行就直接执行（以前只看任务上的，降成了待确认）", () => {
+  const settings = readAppSettings();
+  const global = (auto: "off" | "review" | "auto"): AppSettings => ({ ...settings, organize: { ...settings.organize, auto } });
+  assert.equal(forcedOrganizeMode(t115, true, global("auto")), "auto");
+  assert.equal(forcedOrganizeMode(t115, true, global("off")), "review");
+  assert.equal(forcedOrganizeMode({ ...t115, organize: { mode: "review" } }, true, global("auto")), "review", "任务上设了的照任务");
+  assert.equal(forcedOrganizeMode(t115, "auto", global("off")), "auto");
+  assert.equal(forcedOrganizeMode(t115, undefined, global("auto")), undefined, "没勾按任务设置");
+});
+
+test("strm 没生成好、这次没交成整理：网盘监控随后报上来的照任务设置交；这次明说不整理的照样不交", async () => {
+  startAutoOrganize();
+  const runs: string[][] = [];
+  setAutoOrganizeDeps({ createRun: (async (input: { paths?: string[] }) => (runs.push(input.paths ?? []), {} as never)) as never });
+  const tmdbBefore = readAppSettings().tmdb;
+  const auto = { ...tQuark, organize: { mode: "auto" as const } };
+  replaceTasks([t115, auto]);
+  patchAppSettings({ tmdb: { apiKey: "k" } });
+  try {
+    const entries = (await post({ action: "list", url: LINK_QUARK })).json().entries as Array<{ id: string; name: string; isDir: boolean }>;
+    const extras = entries.find((e) => e.name === "Extras")!;
+    for (const [dir, organize] of [["Fail1", undefined], ["Fail2", false]] as const) {
+      dQuark.tree.addDir(`/kk/${dir}`);
+      const before = dQuark.share!.calls.receive;
+      dQuark.beforeCall = async () => {
+        if (dQuark.share!.calls.receive > before) throw new Error("风控了");
+      };
+      const res = await post({ action: "receive", url: LINK_QUARK, taskId: "s-quark", subPath: dir, mode: "sync", items: [extras], ...(organize === false ? { organize } : {}) });
+      dQuark.beforeCall = null;
+      assert.equal(res.json().received, true, res.body);
+      events.emit("files.landed", { task: auto, paths: [`${dir}/Extras`], trigger: "monitor", debounce: true });
+      await __test_flushAutoOrganize();
+    }
+    assert.deepEqual(runs, [["Fail1/Extras"]], "没说不整理的由监控补交，说了不整理的不交");
+  } finally {
+    dQuark.beforeCall = null;
+    __test_resetAutoOrganize();
+    setAutoOrganizeDeps(null);
+    replaceTasks([t115, tQuark]);
+    patchAppSettings({ tmdb: tmdbBefore });
   }
 });

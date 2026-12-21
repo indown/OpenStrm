@@ -170,6 +170,11 @@ export interface ShareFollow {
   /** 整理结果：分享里各目录的新文件交给整理时照着用（见 ShareFollowOrganized） */
   organized: ShareFollowOrganized[];
   /**
+   * 新集整不整理：null 跟任务的自动整理设置；true 整理（这一组都带着整理沿用的提示就按「把握大的直接执行」，
+   * 否则至少出待确认清单）；false 不整理（任务开着自动整理也不交）
+   */
+  organize: boolean | null;
+  /**
    * 上一条链接的分享者 id（115 的分享列表每次都带）；拿不到是空串，`-` 是问过原链接、它已经没了。
    * 认「同一个人发的新一期」用
    */
@@ -194,9 +199,15 @@ export interface ShareFollow {
 
 /**
  * 列表接口给的是这个：不带快照本身和看过的分享码，只给条数。
- * frozen：这条订阅的分享建好后不再变（115），靠新链接续；列表、详情、检查结果都由服务层按任务的账号现算
+ * frozen：这条订阅的分享建好后不再变（115），靠新链接续；列表、详情、检查结果都由服务层按任务的账号现算。
+ * taskOrganize：所在任务现在的自动整理（任务没设就是全局的），organize 是 null 时新集照它来；同样现算
  */
-export type ShareFollowSummary = Omit<ShareFollow, "known" | "examined"> & { knownCount: number; examinedCount: number; frozen?: boolean };
+export type ShareFollowSummary = Omit<ShareFollow, "known" | "examined"> & {
+  knownCount: number;
+  examinedCount: number;
+  frozen?: boolean;
+  taskOrganize?: "off" | "review" | "auto";
+};
 
 /** 「换链接」的预览 / 结果里的一个条目 */
 export interface FollowRelinkItem {

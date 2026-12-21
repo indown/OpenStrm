@@ -455,16 +455,17 @@ test("找一次（自动）：把握大的直接入库，剧集转成追更，�
   assert.equal(listShareFollows().length, 1);
 });
 
-test("续到追更的整理只看任务的设置：订阅上选了不整理，任务开着的照样整理，结果里要说", async () => {
+test("续到追更：订阅上选了不整理，续之前写到那条追更上，任务开着自动整理这次和以后也不整理；结果里不说交了整理", async () => {
   replaceTasks([movies, { ...shows, organize: { mode: "review", libraryType: "tv" } }]);
-  await followJoy();
+  const f = await followJoy();
   const s2 = drive.share!.define("joy2", { title: "庆余年 第二季 (2024)", ownerId: "u4" });
   s2.addFile("/庆余年 第二季 (2024)/庆余年.S02E01.2024.2160p.mkv", { size: 3 * GB, hash: "h6" });
   hits["庆余年"] = [hit("joy2", "庆余年 第二季 (2024) 4K")];
   const { row } = await previewThenAdd({ title: "庆余年", task: "tv", season: 2, airFrom: "now", mode: "auto", organize: false });
   const r = await ok(tokens.daily, "subscribe_check", { subscription: row.id });
   assert.equal(r.subscription.result?.follow.mode, "continued", JSON.stringify(r));
-  assert.ok(r.organize, "别说成没整理");
+  assert.equal(listShareFollows().find((x) => x.id === f.id)?.organize, false, "订阅上明说了：续上的追更也不整理");
+  assert.equal(r.organize, undefined, "没交给整理，别说成交了");
 });
 
 test("暂停的不找；改：继续、换日子、换任务、换成自动；什么都没给、入库了的改不了", async () => {

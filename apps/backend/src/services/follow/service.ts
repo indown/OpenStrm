@@ -56,7 +56,9 @@ import { accountIssueOf, driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../dri
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { assertSameKind, KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
 import { ShareGoneError, type DriveProvider, type ShareEntry, type ShareListPage, type ShareProvider, type ShareRef, type ShareSession, type ShareUpdateSignal, type DriveKind } from "../drive/types.js";
-import { ensureSaveDir, saveSelectionToTask } from "../share/receive.js";
+import { ensureSaveDir, forcedOrganizeMode, saveSelectionToTask } from "../share/receive.js";
+import { effectiveAutoMode } from "../organize/auto.js";
+import { taskAutoMode } from "../organize/settings.js";
 import { withAfterCopy, type CopyOutcome } from "../copy/service.js";
 import { scheduleEmbyRefresh } from "../media-server.js";
 import { normalizeSubPath } from "../strm/naming.js";
@@ -224,6 +226,8 @@ export interface CreateFollowInput {
   keyword?: string;
   /** 找新链接：不给按默认（分享不再变、又配了资源搜索的开成 auto）。分享会自己更新的网盘上给了也当 off */
   find?: ShareFollowFind;
+  /** 新集整不整理（见 ShareFollow.organize）：转存时勾了「转存后整理」、订阅选了整理的带过来；不给是 null（跟任务） */
+  organize?: boolean | null;
 }
 
 export async function createFollow(input: CreateFollowInput): Promise<ShareFollowSummary> {
@@ -271,6 +275,7 @@ export async function createFollow(input: CreateFollowInput): Promise<ShareFollo
     known: [],
     recent: [],
     organized: [],
+    organize: input.organize ?? null,
     sharerId: "",
     keyword: (input.keyword ?? "").trim(),
     // 分享不再变的网盘靠新链接续：配了资源搜索的，新建的订阅默认按片名找（老订阅升级后是关的，见迁移 0031）
@@ -327,6 +332,8 @@ export interface UpdateFollowInput {
   keyword?: string;
   /** 找新链接：off / auto / ask（只对分享不再变的网盘有意义） */
   find?: ShareFollowFind;
+  /** 新集整不整理：null 跟任务、true 整理、false 不整理 */
+  organize?: boolean | null;
 }
 
 export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowSummary {
@@ -349,6 +356,8 @@ export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowS
     patch.organized = [];
   }
   if (input.clearOrganized) patch.organized = [];
+  // 换任务也留着：这是人对这部剧的意思，和存在哪个任务里无关
+  if (input.organize !== undefined) patch.organize = input.organize;
   if (input.keyword !== undefined) patch.keyword = input.keyword.trim().slice(0, 100);
   // 片名的来源变了（关键词、订阅的名字）：之前因为片名对不上记成「无关」的结论作废，下一轮重看
   if ((patch.keyword !== undefined && patch.keyword !== f.keyword) || (patch.name !== undefined && patch.name !== f.name)) {
@@ -405,28 +414,53 @@ export interface FollowWatcherStatus {
   checking: string[];
 }
 
+type Presented = Pick<ShareFollowSummary, "frozen" | "taskOrganize">;
+
 /**
- * 给界面和智能体的订阅带上 frozen：这条订阅的分享建好后不再变（靠新链接续）。按任务的账号现算，不落库——
- * 任务被删了、账号没了的算不出来，当 false
+ * 给界面和智能体的订阅带上按任务现算、不落库的两样：
+ *   frozen        这条订阅的分享建好后不再变（靠新链接续），按任务的账号算；任务被删了、账号没了的算不出来，当 false；
+ *   taskOrganize  任务现在的自动整理（任务没设就是全局的）：organize 是 null（跟任务）时新集照它来。任务没了不带
  */
-function present(f: ShareFollowSummary, cache?: Map<string, boolean>): ShareFollowSummary {
-  let frozen = cache?.get(f.taskId);
-  if (frozen === undefined) {
+function present(f: ShareFollowSummary, cache?: Map<string, Presented>, settings?: AppSettings): ShareFollowSummary {
+  let extra = cache?.get(f.taskId);
+  if (!extra) {
+    const task = getTask(f.taskId);
+    let frozen: boolean;
     try {
-      const task = getTask(f.taskId);
       frozen = task ? providerForTask(task, "share").share?.frozen === true : false;
     } catch {
       frozen = false;
     }
-    cache?.set(f.taskId, frozen);
+    extra = { frozen, ...(task ? { taskOrganize: taskAutoMode(task, settings ?? readAppSettings()) } : {}) };
+    cache?.set(f.taskId, extra);
   }
-  return { ...f, frozen };
+  return { ...f, ...extra };
 }
 
 /** searchConfigured：配了资源搜索（按片名找新链接要它） */
 export function listFollows(): { follows: ShareFollowSummary[]; watcher: FollowWatcherStatus; searchConfigured: boolean } {
-  const cache = new Map<string, boolean>();
-  return { follows: listShareFollowSummaries().map((f) => present(f, cache)), watcher: getFollowWatcherStatus(), searchConfigured: pansouConn() !== null };
+  const cache = new Map<string, Presented>();
+  const settings = readAppSettings();
+  return { follows: listShareFollowSummaries().map((f) => present(f, cache, settings)), watcher: getFollowWatcherStatus(), searchConfigured: pansouConn() !== null };
+}
+
+/**
+ * 这条追更的新集会不会交给整理、按哪种（不看某一组带没带沿用提示：设了「整理」、带着提示的那组会直接执行）。
+ * 智能体检查完说「交没交给整理」用
+ */
+export function followOrganizeMode(f: Pick<ShareFollow, "organize">, task: TaskDefinition, settings: AppSettings = readAppSettings()): "off" | "review" | "auto" {
+  if (f.organize === false) return "off";
+  return effectiveAutoMode(task, f.organize ? forcedOrganizeMode(task, true, settings) : undefined, settings);
+}
+
+/**
+ * 这一组新文件交给整理时按什么来（saveSelectionToTask 的 organize）：跟任务的不给；不整理的 false；
+ * 整理的这一组全是带着整理沿用提示的文件就直接执行（上次怎么整理人已经确认过），不然至少出待确认清单
+ */
+function groupOrganize(f: Pick<ShareFollow, "organize">, covered: boolean): boolean | "auto" | undefined {
+  if (f.organize === null) return undefined;
+  if (!f.organize) return false;
+  return covered ? "auto" : true;
 }
 
 /* ------------------------------- 检查 ------------------------------- */
@@ -563,6 +597,8 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
       // 这个目录上次整理成了什么：新文件（不含目录）带着交给整理，照着认、季和集偏移照着套
       const done = f.organized.find((o) => o.dir === group.parent);
       const organizeHints = done ? group.items.filter((i) => !i.isDir).map((i) => hintOf(done, subPath ? `${subPath}/${baseName(i.path)}` : baseName(i.path), f.name)) : [];
+      // 这条追更自己的「新集整理」：组里混着新目录的（新一季之类）没有提示，整组按待确认来
+      const organize = groupOrganize(f, organizeHints.length > 0 && group.items.every((i) => !i.isDir));
       const r = await saveSelectionToTask({
         task,
         provider,
@@ -576,6 +612,7 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
         organizeTrigger: "follow",
         ...(createdDir ? { createdDir } : {}),
         ...(organizeHints.length ? { organizeHints } : {}),
+        ...(organize !== undefined ? { organize } : {}),
         settings,
       });
       if (r.copy) out.copies.push(r.copy);

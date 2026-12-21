@@ -414,6 +414,7 @@ const follow = (over: Partial<ShareFollow>): ShareFollow => ({
   known: [],
   recent: [],
   organized: [],
+  organize: null,
   sharerId: "", keyword: "", find: "off", links: [], examined: [], pending: [],
   createdAt: 0,
   updatedAt: 0,

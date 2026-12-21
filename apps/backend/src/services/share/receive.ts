@@ -15,7 +15,9 @@ import { checkCopyDstDir, copyBlockerFor, copyEngineLabel, copyEngineOf, copyOpt
 import { releaseCopyHoldsById, type CopyTrigger } from "../copy/queue.js";
 import { events } from "../events.js";
 import { scheduleMountRefresh } from "../mount-cache/refresh.js";
-import { effectiveAutoMode } from "../organize/auto.js";
+import { effectiveAutoMode, forgetSaved, noteSaved, type SavedPath } from "../organize/auto.js";
+import { taskAutoMode } from "../organize/settings.js";
+import { readAppSettings } from "../../db/repositories/settings.js";
 import { generateStrmForSelected, type SelectedItem } from "../strm/share-strm.js";
 import { recordLibrarySave } from "../library/saves.js";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -47,9 +49,10 @@ export interface SaveSelectionOpts {
   signal?: AbortSignal;
   /**
    * 转存完顺手整理：不给就按任务的自动整理设置；true = 至少生成待确认清单（任务设了 auto 就直接执行）；
+   * "auto" = 这次按「把握大的直接执行」（追更设了整理、这一组新文件都带着整理沿用的提示）；
    * false = 这次不整理，任务设了自动整理也不管（智能体里用户说「只转存，别整理」时用）
    */
-  organize?: boolean;
+  organize?: boolean | "auto";
   /** 这次强制复制到 OpenList / 强制不复制；不给就按任务上的开关 */
   copy?: boolean;
   /**
@@ -92,9 +95,13 @@ export function uniqueItems<T extends { id: string }>(items: T[]): T[] {
   return out;
 }
 
-/** 「转存后整理」勾上时这次按哪种来：任务设了 auto 就直接执行，否则至少出一份待确认的清单；没勾就按任务设置（undefined） */
-export function forcedOrganizeMode(task: TaskDefinition, organize: boolean | undefined): "review" | "auto" | undefined {
-  return organize ? (task.organize?.mode === "auto" ? "auto" : "review") : undefined;
+/**
+ * 「转存后整理」勾上时这次按哪种来：任务（没设就看全局）是直接执行就直接执行，否则至少出一份待确认的清单；
+ * "auto" 这次就按把握大的直接执行；没勾按任务设置（undefined）
+ */
+export function forcedOrganizeMode(task: TaskDefinition, organize: boolean | "auto" | undefined, settings: AppSettings = readAppSettings()): "review" | "auto" | undefined {
+  if (organize === "auto") return "auto";
+  return organize ? (taskAutoMode(task, settings) === "auto" ? "auto" : "review") : undefined;
 }
 
 /** 保存目录建不出来：任务目录本身不在（task-root）、路上撞上同名文件（not-a-dir）、这个账号建不了目录（read-only） */
@@ -165,6 +172,19 @@ function organizePathsOf(subPath: string, items: SaveItem[], createdDir: string 
   return items.map((i) => (subPath ? `${subPath}/${i.name}` : i.name));
 }
 
+/**
+ * 监控随后会当新增报上来的：这次的条目（转存进来的目录连里面的），和为这次转存建出来的那几层目录（只认目录本身：
+ * 115 建目录一层一层报；之后人往里放的东西照常整理）
+ */
+function savedPathsOf(subPath: string, items: SaveItem[], createdDir: string | undefined): SavedPath[] {
+  const out: SavedPath[] = items.map((i) => ({ path: subPath ? `${subPath}/${i.name}` : i.name, subtree: i.isDir }));
+  if (createdDir && coversSubPath(subPath, createdDir)) {
+    const segs = splitPath(subPath);
+    for (let n = splitPath(createdDir).length; n <= segs.length; n++) out.push({ path: segs.slice(0, n).join("/"), subtree: false });
+  }
+  return out;
+}
+
 export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<SaveSelectionResult> {
   const { task, ref, subPath, mode, settings, signal } = opts;
   const provider = opts.provider ?? providerForTask(task, "share");
@@ -216,6 +236,11 @@ export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<Save
     ...items.map((i) => `/${fullOriginPath}/${i.name}`),
     ...(opts.createdDir ? [`/${task.originPath}/${opts.createdDir}`] : []),
   ]);
+  // 网盘监控随后会把这些条目当新增再报一遍（夸克比快照、115 的接收事件）。整不整理由这次说了算（交给整理、
+  // 或者明说了不整理），监控报来的不再交：不然「不整理」被监控那一路整理掉，说了整理的又被按任务设置多排一次
+  const landed = organizePathsOf(subPath, items, opts.createdDir);
+  const savedPaths = savedPathsOf(subPath, items, opts.createdDir);
+  if (mode === "sync") noteSaved(task, savedPaths);
   // 从收藏夹里的分享存的：记一笔，收藏夹里这部作品就显示「已经有了」；记不上不影响转存
   try {
     recordLibrarySave({ shareCode: ref.code, itemIds: items.map((i) => i.id), taskId: task.id, subPath });
@@ -226,7 +251,7 @@ export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<Save
   const ids = topIds && topIds.length === items.length ? topIds : [];
   // 任务开了自动整理（或这次勾了「转存后整理」）就交给整理；明确给了 false 就这次不整理。
   // 后台模式不整理（整理和全量同步同时动一个目录会互相踩）
-  const organizeMode = mode === "sync" && opts.organize !== false ? forcedOrganizeMode(task, opts.organize) : undefined;
+  const organizeMode = mode === "sync" && opts.organize !== false ? forcedOrganizeMode(task, opts.organize, settings) : undefined;
   const organizing = mode === "sync" && opts.organize !== false && effectiveAutoMode(task, organizeMode, settings) === "auto";
   // 任务开了「复制到 OpenList」（或这次勾了）：转存完马上登记，在生成 strm、交给整理之前。网盘监控随后按文件报上来的，
   // 被这一条整条目包着就不再单独登记；登记晚了，它们会先按文件复制走，轮到这一条时目标里已经有了只能跳过，
@@ -254,7 +279,7 @@ export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<Save
       if (opts.organize !== false) {
         events.emit("files.landed", {
           task,
-          paths: organizePathsOf(subPath, items, opts.createdDir),
+          paths: landed,
           trigger: opts.organizeTrigger ?? "share",
           mode: organizeMode,
           ...(opts.organizeHints?.length ? { hints: opts.organizeHints } : {}),
@@ -265,6 +290,8 @@ export async function saveSelectionToTask(opts: SaveSelectionOpts): Promise<Save
       // 走到这里时转存已经成功了，只是本地 strm 没生成好：标出来，调用方才知道别再转存一遍（网盘会再复制一份）。
       // 复制只读网盘、不靠 strm，前面已经排上了，排没排上一起带回去；这次没交给整理，为等它压着的那几条放行
       if (organizing) releaseCopyHoldsById(copyIds);
+      // 没交成整理：除了明说不整理的，让监控那一路照任务设置补上
+      if (opts.organize !== false) forgetSaved(task, savedPaths);
       const http = driveErrorToHttp(err, "生成 strm 失败");
       throw new HttpError(http.status, http.message, { ...http.extra, received: true, ...(copy ? { copy } : {}) }, { cause: http.cause ?? err });
     }

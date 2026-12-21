@@ -716,11 +716,17 @@ test("整理结果：这个目录的新文件（不含目录）带上提示交�
     );
   });
   const s = listFollows().follows[0];
+  assert.equal(s.organize, null, "新集整理默认跟任务");
+  assert.equal(updateFollow(s.id, { organize: true }).organize, true);
   assert.equal(updateFollow(s.id, { clearOrganized: true }).organized.length, 0, "不再沿用");
+  assert.equal(getShareFollow(s.id)!.organize, true, "不再沿用只管怎么认，不动新集整不整理");
   updateShareFollow(s.id, { organized: [organizedRec()] });
   replaceTasks([task, { ...task, id: "t2", originPath: "tv2" }]);
   drive.tree.addDir("/tv2");
-  assert.equal(updateFollow(s.id, { taskId: "t2" }).organized.length, 0, "换了任务，按旧任务记的目录用不上了");
+  const moved = updateFollow(s.id, { taskId: "t2" });
+  assert.equal(moved.organized.length, 0, "换了任务，按旧任务记的目录用不上了");
+  assert.equal(moved.organize, true, "新集整不整理是人对这部剧的意思，换任务也留着");
+  assert.equal(updateFollow(s.id, { organize: null }).organize, null, "改回跟任务");
 });
 
 test("记整理结果：快照里的原样文件按分享里的目录记，进了不同作品 / 是电影不记；值没变不刷 runId；整理页又动了这批文件就跟着改、偏移累加；撤销退回上一版；目录改写跟着走", async () => {

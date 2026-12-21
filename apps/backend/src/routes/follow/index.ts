@@ -12,7 +12,7 @@ import { idParamsSchema, shareFollowCreateSchema, shareFollowPatchSchema, shareF
  * 分享追更订阅。转存接口（/api/115/share、/api/library/:id/save-to-task）带 follow 参数时会顺手建订阅，
  * 这里是之后的管理：列表、改、删、立即检查。
  *
- * 对智能体令牌开放的档位和追更工具一致：看是 read、改（名字 / 开关 / 间隔 / 不再沿用整理结果 / 找新链接）和立即检查是 write（检查会把新增转存进网盘）、删是 danger。
+ * 对智能体令牌开放的档位和追更工具一致：看是 read、改（名字 / 开关 / 间隔 / 新集整理 / 不再沿用整理结果 / 找新链接）和立即检查是 write（检查会把新增转存进网盘）、删是 danger。
  * 令牌不能建订阅、不能改订阅转存到哪（任务 / 子目录）和提取码：那等于一个新的转存入口，只有转存那一组（share_save）能做；
  * 列表里给令牌的不带提取码。
  * 换链接：预览是 read；执行是 write，而且令牌只许证据够的三种关系（同文件夹 / 同文件 / 同分享者）——
@@ -30,8 +30,8 @@ function forToken({ receiveCode: _receiveCode, ...f }: ShareFollowSummary) {
   };
 }
 
-/** 令牌能改的字段：名字、开关、检查间隔、不再沿用整理结果、找新链接和它的关键词 */
-const TOKEN_PATCH_FIELDS = new Set(["name", "enabled", "intervalMinutes", "clearOrganized", "find", "keyword"]);
+/** 令牌能改的字段：名字、开关、检查间隔、新集整理、不再沿用整理结果、找新链接和它的关键词 */
+const TOKEN_PATCH_FIELDS = new Set(["name", "enabled", "intervalMinutes", "organize", "clearOrganized", "find", "keyword"]);
 
 /** 令牌换链接只许这几种关系 */
 const TOKEN_RELATIONS: FollowLinkRelation[] = ["same-folder", "same-files", "same-sharer"];
@@ -52,7 +52,7 @@ export default async function (fastify: FastifyInstance) {
     const patch = parse(shareFollowPatchSchema, request.body);
     if (isToken(request)) {
       const denied = Object.keys(patch).filter((k) => !TOKEN_PATCH_FIELDS.has(k));
-      if (denied.length) throw new HttpError(403, `令牌只能改订阅的名字、开关、检查间隔、不再沿用整理结果和找新链接，${denied.join("、")} 要在管理界面上改`, { code: "FIELD_NOT_ALLOWED", fields: denied });
+      if (denied.length) throw new HttpError(403, `令牌只能改订阅的名字、开关、检查间隔、新集整理、不再沿用整理结果和找新链接，${denied.join("、")} 要在管理界面上改`, { code: "FIELD_NOT_ALLOWED", fields: denied });
     }
     const updated = updateFollow(id, patch);
     return isToken(request) ? forToken(updated) : updated;

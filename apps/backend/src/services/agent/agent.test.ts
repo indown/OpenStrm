@@ -259,41 +259,45 @@ test("当面确认：弹不了框就放行；弹得了就要问；看清楚了�
   assert.equal(c.call("要删 3 个"), "ASK", "人改主意再来一次，照样弹框");
 });
 
-test("当面确认：框弹出去马上就回话的不是人点的。动网盘的不放宽，给出界面上的地方，再调多少次都还是要弹框", (t) => {
+test("当面确认：框弹出去马上就回话的不是人点的，改在对话里问；动网盘的顺带说界面上哪里能自己做（手机上的 ChatGPT 从不弹框）", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 2_000_000 });
   const c = confirmClient("delete", FOLLOW_UI);
-  for (let n = 0; n < 2; n++) {
-    assert.equal(c.call("删掉"), "ASK");
-    t.mock.timers.tick(600);
-    assert.equal(c.answer("declined", "删掉"), "CONFIRM_NOT_SHOWN");
-    assert.match(c.failure().message, /0\.6 秒/);
-    assert.match(c.failure().hint ?? "", /到 OpenStrm 的「追更」页做/);
-    assert.equal(c.failure().extra.confirmText, "删掉");
-    t.mock.timers.tick(60_000);
-  }
-  // 工具自己查东西花的几秒不算在人头上：按请求到的时刻算
   assert.equal(c.call("删掉"), "ASK");
+  t.mock.timers.tick(600);
+  assert.equal(c.answer("declined", "删掉"), "CONFIRM_NOT_SHOWN");
+  assert.match(c.failure().message, /0\.6 秒/);
+  assert.match(c.failure().hint ?? "", /问.*同样的参数/);
+  assert.match(c.failure().hint ?? "", /到 OpenStrm 的「追更」页自己做/);
+  assert.equal(c.failure().extra.confirmText, "删掉");
+  t.mock.timers.tick(3_000);
+  assert.equal(c.call("删掉"), "CONFIRM_NOT_SHOWN", "没等用户回话就重试的不算");
+  assert.match(c.failure().hint ?? "", /到 OpenStrm 的「追更」页自己做/);
+  t.mock.timers.tick(10_000);
+  assert.equal(c.call("删掉"), "OK", "用户在对话里点头后，同样的参数再调就做");
+  assert.equal(c.call("删掉"), "ASK", "点一次头只管一次：下回照样先弹框");
+
+  // 工具自己查东西花的几秒不算在人头上：按请求到的时刻算
   t.mock.timers.tick(600);
   const arrived = Date.now();
   t.mock.timers.tick(5_000);
   assert.equal(c.answer("declined", "删掉", { at: arrived }), "CONFIRM_NOT_SHOWN");
   // 同意了、但没带表单内容：慢的是人点的，快的没有人看过
-  assert.equal(c.call("删掉"), "ASK");
+  assert.equal(c.call("删掉 2"), "ASK");
   t.mock.timers.tick(300);
-  assert.equal(c.answer("bare", "删掉"), "CONFIRM_NOT_SHOWN");
-  assert.equal(c.call("删掉"), "ASK");
+  assert.equal(c.answer("bare", "删掉 2"), "CONFIRM_NOT_SHOWN");
+  assert.equal(c.call("删掉 3"), "ASK");
   t.mock.timers.tick(5_000);
-  assert.equal(c.answer("bare", "删掉"), "OK");
+  assert.equal(c.answer("bare", "删掉 3"), "OK");
   // 去掉勾再提交的一定是人，回得再快也是拒绝
-  assert.equal(c.call("删掉"), "ASK");
-  assert.equal(c.answer("unticked", "删掉"), "DECLINED");
+  assert.equal(c.call("删掉 4"), "ASK");
+  assert.equal(c.answer("unticked", "删掉 4"), "DECLINED");
   // 同时弹了两个一样的：回第一个的，按第一个的时间算
-  assert.equal(c.call("删掉"), "ASK");
+  assert.equal(c.call("删掉 5"), "ASK");
   const first = c.box();
   t.mock.timers.tick(19_000);
-  assert.equal(c.call("删掉"), "ASK");
+  assert.equal(c.call("删掉 5"), "ASK");
   t.mock.timers.tick(1_000);
-  assert.equal(c.answer("declined", "删掉", { id: first }), "DECLINED", "看了二十秒才点的");
+  assert.equal(c.answer("declined", "删掉 5", { id: first }), "DECLINED", "看了二十秒才点的");
 });
 
 test("当面确认：只作废清单的，框没弹给人看就改在对话里问；没等用户回话、东西又变了的都不算，点一次头只管一次", (t) => {

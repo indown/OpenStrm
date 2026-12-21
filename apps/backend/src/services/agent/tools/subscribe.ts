@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { SubscribePrepare, SubscriptionCandidate, SubscriptionMediaType, SubscriptionMode, SubscriptionResult, SubscriptionSummary } from "@openstrm/shared";
 import { readAppSettings } from "../../../db/repositories/settings.js";
 import { getShareFollow } from "../../../db/repositories/share-follows.js";
+import { followOrganizeMode } from "../../follow/service.js";
 import { getSubscription } from "../../../db/repositories/subscriptions.js";
 import { getTask } from "../../../db/repositories/tasks.js";
 import { HttpError } from "../../../lib/http-error.js";
@@ -249,7 +250,7 @@ export const subscribeAddTool = defineTool({
     airTo: airToArg,
     mode: modeArg.describe("找到以后：ask（默认）先给用户看；auto 把握大的直接转存，用户明说要自动存才传"),
     continueFollow: z.boolean().optional().describe("这部剧在这个任务里已经有 115 追更的：默认续到它；false 另建一条"),
-    organize: z.boolean().optional().describe("转存完整理：true 一定整理，false 不整理，不填按任务的设置"),
+    organize: z.boolean().optional().describe("转存完整理：true 一定整理，false 不整理，不填按任务的设置；剧集之后转成的追更也照这个来"),
     keyword: z.string().max(100).optional().describe("搜索用的关键词，默认用片名"),
     dryRun: z.boolean().optional().describe("只预览、不建，默认 true"),
   }),
@@ -387,9 +388,10 @@ async function handoff(s: SubscriptionSummary, since: number, ctx: ToolContext):
   const task = getTask(s.taskId);
   if (!task || s.status !== "done" || !s.result?.code || s.result.total === 0) return {};
   const settings = readAppSettings();
-  // 续到追更的走的是追更那条路，整不整理只看任务的设置，订阅上选的不管用
-  const organize = s.result.followMode === "continued" ? undefined : (s.organize ?? undefined);
-  const mode = organize === false ? "off" : effectiveAutoMode(task, forcedOrganizeMode(task, organize), settings);
+  // 续到追更的走的是追更那条路：整不整理看那条追更（订阅上明说了的，续之前已经写到它上面）
+  const follow = s.result.followMode === "continued" && s.result.followId ? getShareFollow(s.result.followId) : null;
+  const organize = s.organize ?? undefined;
+  const mode = follow ? followOrganizeMode(follow, task, settings) : organize === false ? "off" : effectiveAutoMode(task, forcedOrganizeMode(task, organize), settings);
   const copy = taskCopyView(task, copyBlockerFor(settings), settings);
   return {
     ...(mode !== "off" ? { organize: await organizeHandoff(task, since, mode, ctx.token) } : {}),

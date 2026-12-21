@@ -33,6 +33,14 @@ export function organizedParts(o: ShareFollowOrganized): string[] {
 /** 一条整理沿用的一句话：「我和僵尸有个约会 (1998) · 第 2 季 · 集偏移 +12」 */
 export const organizedLabel = (o: ShareFollowOrganized): string => organizedParts(o).join(" · ");
 
+/** 任务的自动整理，和任务弹框里的说法一样 */
+export const TASK_ORGANIZE_LABEL = { off: "关", review: "生成待确认清单", auto: "把握大的直接执行" } as const;
+
+/** 追更的「新集整理」三档：task 跟任务的设置、on 整理、off 不整理（存的是 null / true / false） */
+export type FollowOrganizeChoice = "task" | "on" | "off";
+export const followOrganizeChoice = (organize: boolean | null): FollowOrganizeChoice => (organize === null ? "task" : organize ? "on" : "off");
+export const followOrganizeValue = (choice: FollowOrganizeChoice): boolean | null => (choice === "task" ? null : choice === "on");
+
 /** 追更范围的一句话："整个目录" 或目录名列表 */
 export function scopeLabel(f: Pick<ShareFollowSummary, "scope">): string {
   const scope = f.scope ?? [];

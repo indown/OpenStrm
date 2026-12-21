@@ -1,0 +1,1 @@
+ALTER TABLE `share_follows` ADD `organize` integer;
