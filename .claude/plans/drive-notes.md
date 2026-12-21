@@ -12,6 +12,11 @@
 - 要兼容网页 cookie 的话：导出改 `webapi.115.com/files/export_dir`，直链改 `proapi.115.com/app/chrome/downurl`（后者 2024 年底被风控过）。
 - 2026-11-02 起有扫码登录（`.claude/plans/115-qrcode-login.md`）：账户弹框里选端扫码，保存时 A1 cookie 会被拒。
 
+### cookie 过期了，列分享照样成（2026-12-21 真机，夸克一样）
+
+- 拿编的 cookie 试：115（`swsgklr3z1r`）、夸克（`afdc3900eced`）的分享都列得出来；碰自己的网盘才报登录失效——115 是 errno 990001（`/files/getid`），夸克是 31001「require login [guest]」。
+- 所以「打开分享成了」不说明账号是好的（账号状态按 `list` / `receive` 分开记就是为这个），登录过期要到建目录、转存那一步才撞上。测试里用 `FakeDrive.loginExpired` 演；`failWith` 连分享都打不通，是风控的样子。
+
 ### 扫码登录（2026-11-02 真机）
 
 - 四步接口（qrcodeapi 的 token / qrcode 图 / get/status，passportapi 的 login/qrcode）都认 alipaymini、wechatmini 这类小程序端；换到的 cookie（UID 中段 R2 / R1）能过 `android/2.0` 的导出目录树和取直链，不同端互不顶线。
@@ -147,6 +152,12 @@
 - 真机（只读；换 stoken 和列分享不带 cookie 也行）：`448196738b7b` 2026-11-18 建，里面 18 集，最新一集是 11-27 才放进去的（建分享 9 天半之后），`share.updated_at` 跟着变了。`f84897c5f2ff`、`277f9713cb92` 一样。
 - 资源频道里同一个链接从「更至 EP11」一路发到「更至 EP18」。链接也会死：分享者取消了的，换 stoken 时回 HTTP 404、code 41012「好友已取消了分享」，然后换个新链接接着发。这次探的 5 个链接里有 2 个（`efb4aae49812`、`2e614e82f41c`）是这样。
 - 41012 当时认不成「分享没了」：不在 `services/quark/share.ts` 的 `SHARE_GONE_CODES` 里，「好友已取消了分享」这句也对不上 `SHARE_GONE_MESSAGE`（它要「分享」在「取消」前面），追更碰上会一直按普通错误退避重试、不会转成已失效。同日修了（`follow-115.md` 的第 0 步）：码加进去，正则补上「取消」在前的写法。
+
+### 发分享的人被封：41031，HTTP 403（2026-12-21 真机）
+
+- 订阅找备用网盘时，资源频道里一条夸克分享（`487b0aea9b87`，帖子「末日地堡 第三季」）换 stoken 回 HTTP 403、code 41031「分享者用户封禁链接查看受限」。是这条分享不能看了，和我们的账号没关系；同一轮里别的分享照样打得开。
+- 当时认错了：41031 不在 `SHARE_GONE_CODES` 里，这句话也对不上 `SHARE_GONE_MESSAGE`，于是还是带 403 的 `QuarkError`；`QuarkProvider.classifyError` 见 403 就回 `blocked`，整个夸克账号在账号状态里被标成「被风控」、发账号告警，订阅那一轮也停了。同日修了：码加进去，正则补上「分享者…封禁」「链接查看受限」（`share.itest.ts`「发分享的人被封了…」）。
+- 教训：夸克的分享级错误码一律进 `SHARE_GONE_CODES`。漏一个就是 403 / 4xx 的普通错误，会被当成账号问题。
 
 ### 302 的路（2026-09-16）
 
