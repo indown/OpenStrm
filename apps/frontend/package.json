@@ -1,6 +1,6 @@
 {
   "name": "@openstrm/frontend",
-  "version": "2.32.0",
+  "version": "2.33.0",
   "description": "OpenStrm - Strm Management Platform Frontend",
   "license": "MIT",
   "private": true,
