@@ -205,6 +205,26 @@ export type SubscribeSettings = {
   maxEpisodeGb?: number;
   /** 不要的词：帖子标题、分享里的文件名或目录名带任何一个（不分大小写）就不要。和资源搜索的屏蔽词叠加 */
   excludeWords?: string[];
+  /** 首选网盘（订阅选的任务那家）找不到时换一家：不填是不换 */
+  fallback?: SubscribeFallbackSettings;
+};
+
+/** 订阅找不到时改存到的地方：任务（另一家网盘的）和任务目录下的子目录，下面照样再建「片名 (年份)」 */
+export type SubscribeFallbackTarget = {
+  taskId: string;
+  subPath?: string;
+};
+
+/**
+ * 首选网盘找不到时换一家（.claude/plans/subscribe.md 末节）。分享只能转存进同一家网盘，换一家就是换一个任务存。
+ * 订阅选的任务那家是首选；这里配的任务和它在同一家的，那一条不换
+ */
+export type SubscribeFallbackSettings = {
+  /** 电影、剧集各自改存到哪；不填是这一类不换 */
+  movie?: SubscribeFallbackTarget;
+  tv?: SubscribeFallbackTarget;
+  /** 首选单独找多少小时（从上线那天 0 点、没填日期的从订阅那一刻算），过了还没有能存的再连备用一起找。不填是 24；0 是不等 */
+  afterHours?: number;
 };
 
 /**

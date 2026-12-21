@@ -681,6 +681,8 @@ export type SubscribeCreateInput = {
   organize?: boolean | null;
   /** 剧集：续到哪条已有的 115 追更 */
   followId?: string;
+  /** 首选那家（任务那家）找不到时换不换到设置里配的备用网盘；不给是换 */
+  fallback?: boolean;
 };
 export type SubscribePatch = Partial<Omit<SubscribeCreateInput, "mediaType" | "tmdbId" | "season">> & { enabled?: boolean };
 export type SubscribeCheckResult = { subscription: SubscriptionSummary; run: SubscriptionRun | null };

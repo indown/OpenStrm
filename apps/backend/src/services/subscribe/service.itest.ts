@@ -18,6 +18,7 @@ import { getSubscription, replaceSubscriptions, updateSubscription } from "../..
 import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { HttpError } from "../../lib/http-error.js";
 import { DATA_DIR } from "../../paths.js";
+import { accountHealth, clearAccountHealth } from "../drive/account-health.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import { events } from "../events.js";
 import type { FilesLandedEvent } from "../events.js";
@@ -29,6 +30,7 @@ import {
   __test_resetSubscribe,
   checkSubscription,
   createSubscription,
+  fallbackSettingsChanged,
   listSubscriptionSummaries,
   prepareSubscribe,
   recoverInterruptedSubscriptions,
@@ -1058,4 +1060,681 @@ test("续到已有的追更、订阅上选了「整理」：续之前把这条�
   const done = getSubscription(s.id)!;
   assert.equal(done.result?.followMode, "continued", done.lastError);
   assert.equal(getShareFollow(f.id)!.organize, true);
+});
+
+/* ------------------------------- 首选网盘找不到时换一家（2026-12-21） ------------------------------- */
+
+const qhit = (code: string, title: string, over: Partial<ResourceHit> = {}): ResourceHit => ({
+  ...hit(code, title, over),
+  key: `quark:${code}`,
+  kind: "quark",
+  panType: "quark",
+  panLabel: "夸克",
+  url: qdrive.share!.linkFor(code),
+});
+const useFallback = (fallback: Record<string, unknown>) => writeAppSetting("subscribe", { fallback });
+type Ev<T extends NotifyEvent["type"]> = Extract<NotifyEvent, { type: T }>;
+
+test("备用网盘：没配的和原来一样，只看任务那家，夸克的结果不打开；配上以后已有的订阅马上跟着换", async () => {
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dunecam", "沙丘2 HDCAM"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  const r = await checkSubscription(s.id);
+  assert.equal(r.subscription.status, "idle");
+  assert.equal(qdrive.share!.calls.list, 0);
+  assert.equal(r.subscription.fallbackPlan, null);
+  assert.equal(r.subscription.fallbackOff, "unset");
+  assert.equal(r.run?.text, "搜到 1 条 115 网盘的分享，打开看了 1 条：1 条枪版");
+
+  useFallback({ movie: { taskId: "tq" } });
+  const [listed] = listSubscriptionSummaries().items;
+  assert.deepEqual(listed.fallbackPlan, { kind: "quark", taskId: "tq", path: "qm/沙丘2 (2024)", opensAt: T0 + DAY }, "不填等多久是 1 天，没填日期的从订阅时算");
+  assert.equal(listed.fallbackOff, null);
+});
+
+test("备用网盘：还没轮到只看首选、说几时起也找，下一次提前到轮到那一刻；轮到了存进备用任务，结果和通知都标出来", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 2 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  const r = await checkSubscription(s.id);
+  assert.equal(qdrive.share!.calls.list, 0, "还没轮到：夸克的不打开");
+  assert.equal(r.run?.text, "没搜到 115 网盘的分享；12 月 14 日 12:00 起也找夸克网盘");
+  assert.equal(getSubscription(s.id)!.nextCheckAt, T0 + 2 * HOUR, "平时 6 小时一次：提前到轮到的那一刻");
+  assert.deepEqual(r.subscription.fallbackPlan, { kind: "quark", taskId: "tq", path: "qm/沙丘2 (2024)", opensAt: T0 + 2 * HOUR });
+
+  now = T0 + 2 * HOUR;
+  await tickSubscriptions();
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done", row.lastError);
+  assert.equal(row.result?.code, "qdune");
+  assert.deepEqual(row.result?.fallback, { taskId: "tq", kind: "quark" });
+  assert.equal(row.result?.target, "qm/沙丘2 (2024)");
+  assert.ok(qdrive.tree.get("/qm/沙丘2 (2024)/沙丘2.2024.1080p.WEB-DL.mkv"));
+  assert.equal(drive.share!.calls.receive, 0);
+  assert.match(row.recent[0].text, /^入库了（备用的夸克网盘）：1 个文件 → qm\/沙丘2 \(2024\)/);
+  assert.equal((events_("subscribe-done")[0] as Ev<"subscribe-done">).fallback, "夸克网盘");
+});
+
+test("备用网盘：首选那家有能存的就存首选的，备用那家的不打开", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p"), hit("dune", "沙丘2 (2024) 4K WEB-DL")]);
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done");
+  assert.equal(row.result?.code, "dune");
+  assert.equal(row.result?.fallback, undefined);
+  assert.equal(qdrive.share!.calls.list, 0);
+});
+
+test("备用网盘：首选那家这一轮有拿不准的，备用强证据的也先问、摆在一起，首选的在前", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p"), hit("duneweak", "沙丘2")]);
+  const r = await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "idle");
+  assert.deepEqual(
+    row.pending.map((p) => [p.code, p.strong, p.fallback?.kind ?? ""]),
+    [
+      ["duneweak", false, ""],
+      ["qdune", true, "quark"],
+    ],
+  );
+  assert.equal(qdrive.share!.calls.receive, 0, "没替人定成换网盘");
+  assert.equal(r.run?.text, "搜到 1 条 115 网盘的分享，打开看了 1 条，1 条等你确认；备用：搜到 1 条夸克网盘的分享，打开看了 1 条，1 条等你确认");
+  const ev = events_("subscribe-candidate") as Array<Ev<"subscribe-candidate">>;
+  assert.deepEqual(
+    ev.map((e) => [e.code, e.fallback?.drive ?? "", e.fallback?.path ?? ""]),
+    [
+      ["duneweak", "", ""],
+      ["qdune", "夸克网盘", "qm/沙丘2 (2024)"],
+    ],
+  );
+});
+
+test("备用网盘：首选那家以前留下的候选还在等人，轮到备用时强证据的也只进待确认", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 24 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("duneweak", "沙丘2"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(s.id);
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["duneweak"],
+  );
+  assert.equal(qdrive.share!.calls.list, 0);
+
+  now = T0 + 25 * HOUR;
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "idle");
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["duneweak", "qdune"],
+    "首选的在前",
+  );
+  assert.equal(qdrive.share!.calls.receive, 0);
+});
+
+test("备用网盘：一律先问、首选只有拿不准的：两家都进待确认；接受夸克那条存进备用任务的子目录，strm 在备用任务的本地目录", async () => {
+  useFallback({ movie: { taskId: "tq", subPath: "电影/" }, afterHours: 0 });
+  const s = await subscribeDune({ mode: "ask" });
+  hitsByKeyword.set("沙丘2", [hit("duneweak", "沙丘2"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["duneweak", "qdune"],
+  );
+  assert.deepEqual(row.pending[1].fallback, { taskId: "tq", subPath: "电影", kind: "quark" });
+
+  const r = await resolveCandidate(s.id, "qdune", "accept");
+  assert.equal(r.subscription.status, "done");
+  assert.match(r.run?.text ?? "", /^入库了（备用的夸克网盘）：1 个文件 → qm\/电影\/沙丘2 \(2024\)/);
+  assert.ok(qdrive.tree.get("/qm/电影/沙丘2 (2024)/沙丘2.2024.1080p.WEB-DL.mkv"));
+  assert.equal(drive.share!.calls.receive, 0);
+  assert.equal(getSubscription(s.id)!.result?.generated, 1);
+  assert.ok(strmExists("qm/电影/沙丘2 (2024)/沙丘2.2024.1080p.WEB-DL.strm"));
+});
+
+test("备用网盘：这一条关掉、备用和首选同一家、续 115 追更的、配的任务不在了，都不换，各有原因", async () => {
+  useFallback({ movie: { taskId: "tq" }, tv: { taskId: "tq" }, afterHours: 0 });
+  const off = await subscribeDune({ fallback: false });
+  assert.equal(off.fallbackOff, "off");
+  assert.equal(off.fallbackPlan, null);
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(off.id);
+  assert.equal(qdrive.share!.calls.list, 0, "关掉的不看备用那家");
+  const on = updateSubscriptionSettings(off.id, { fallback: true });
+  assert.equal(on.fallbackOff, null);
+  assert.equal(on.fallbackPlan?.kind, "quark");
+  removeSubscription(off.id);
+
+  const same = await subscribeDune({ taskId: "tq" });
+  assert.equal(same.fallbackOff, "same", "首选就是夸克的任务");
+  removeSubscription(same.id);
+
+  const f = await createFollow({ shareCode: "joy1", watchCid: "JOY", watchPath: "庆余年 (2019)", scope: [""], taskId: "tt", subPath: "庆余年 (2019)", name: "庆余年" });
+  const tv = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt", followId: f.id });
+  assert.equal(tv.fallbackOff, "follow");
+  deleteFollow(f.id);
+  assert.equal(listSubscriptionSummaries().items.find((x) => x.id === tv.id)?.fallbackOff, null, "要续的追更删了：照新订阅来，能换");
+
+  useFallback({ movie: { taskId: "nope" } });
+  const gone = await subscribeDune();
+  assert.equal(gone.fallbackOff, "gone");
+  const prep = await prepareSubscribe("movie", 693134);
+  assert.equal(prep.fallback?.taskId, "nope");
+  assert.equal(prep.fallback?.kind, null);
+  assert.match(prep.fallback?.problem ?? "", /任务不存在/);
+});
+
+test("备用网盘：剧集换到夸克，追更建在夸克的任务上，不开「找新链接」", async () => {
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  qdrive.tree.addDir("/qtv");
+  const qshow = qdrive.share!.define("qshow", { title: "繁花 1080P" });
+  qshow.addDir("/繁花 (2023)", { id: "QSHOWDIR" });
+  qshow.addFile("/繁花 (2023)/繁花.S01E01.1080p.mkv", { size: 2 * GB });
+  qshow.addFile("/繁花 (2023)/繁花.S01E02.1080p.mkv", { size: 2 * GB });
+  useFallback({ tv: { taskId: "tqt" }, afterHours: 0 });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [qhit("qshow", "繁花 1080P 全30集")]);
+  await checkSubscription(s.id);
+  try {
+    const done = getSubscription(s.id)!;
+    assert.equal(done.status, "done", done.lastError);
+    assert.equal(done.result?.followMode, "created");
+    assert.deepEqual(done.result?.fallback, { taskId: "tqt", kind: "quark" });
+    assert.ok(qdrive.tree.get("/qtv/繁花 (2023)/Season 1/繁花.S01E01.1080p.mkv"));
+    const f = getShareFollow(done.result!.followId!)!;
+    assert.equal(f.taskId, "tqt");
+    assert.equal(f.subPath, "繁花 (2023)/Season 1");
+    assert.equal(f.find, "off", "夸克的分享会自己长，不用找新链接");
+  } finally {
+    fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
+  }
+});
+
+test("备用网盘：首选那家被风控（分享都打不开）：是看不了、不是没有，备用找到的只问不存，告警照发；备用还没轮到的照原来的出错收尾", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.failWith = new Error("115：请求被阻断（405）");
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "error");
+  assert.match(row.lastError, /^115：请求被阻断/);
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["qdune"],
+  );
+  assert.equal(qdrive.share!.calls.receive, 0);
+  assert.equal(events_("account-alert").length, 1);
+
+  useFallback({ movie: { taskId: "tq" }, afterHours: 24 });
+  const s2 = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("show", "繁花 4K")]);
+  await checkSubscription(s2.id);
+  assert.equal(getSubscription(s2.id)!.status, "error");
+});
+
+test("备用网盘：首选那家看到一半被风控、前面已经认出把握大的：备用只问不存（评审）", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K", { publishedAt: iso(at(2026, 12, 21)) }), hit("duneweak", "沙丘2"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  const open = drive.share!.open.bind(drive.share!);
+  let n = 0;
+  drive.share!.open = async (ref) => {
+    n += 1;
+    if (n > 1) throw new Error("115：请求被阻断（405）");
+    return open(ref);
+  };
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "error");
+  assert.equal(qdrive.share!.calls.receive, 0, "首选有，只是这会儿看不下去");
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["qdune"],
+  );
+});
+
+test("备用网盘：首选那家的分享这一轮没连上：不知道有没有，备用只问不存；动态里说几条没连上（评审）", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.share!.open = async () => {
+    throw new Error("connect ETIMEDOUT");
+  };
+  const r = await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "idle");
+  assert.equal(qdrive.share!.calls.receive, 0);
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["qdune"],
+  );
+  assert.match(r.run?.text ?? "", /^搜到 1 条 115 网盘的分享，1 条没连上；备用：/);
+});
+
+test("备用网盘：首选那家还有没打开的（一轮最多打开 5 条）：先不看备用，过半小时接着看首选；第 6 条才对的，存的是首选（评审）", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const newer = { publishedAt: iso(at(2026, 12, 21)) };
+  const others = Array.from({ length: 7 }, (_, i) => `other${i}`);
+  for (const code of others) drive.share!.define(code, { title: "沙丘2" }).addFile("/降临.2016.2160p.mkv", { size: 9 * GB });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [...others.slice(0, 5).map((c) => hit(c, "沙丘2 4K", newer)), hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  const r = await checkSubscription(s.id);
+  assert.equal(qdrive.share!.calls.list, 0);
+  assert.equal(r.run?.text, "搜到 6 条 115 网盘的分享，打开看了 5 条：5 条写的是别的片；首选还有 1 条没打开，看完再找夸克网盘");
+  assert.equal(getSubscription(s.id)!.nextCheckAt, T0 + HOUR / 2, "平时 6 小时一次：早点接着看");
+  now = T0 + HOUR / 2;
+  await tickSubscriptions();
+  assert.equal(getSubscription(s.id)!.result?.code, "dune");
+  removeSubscription(s.id);
+
+  // 都看完了、确实没有：备用照自动存
+  const t = await subscribeDune({ subPath: "再来" });
+  hitsByKeyword.set("沙丘2", [...others.map((c) => hit(c, "沙丘2 4K", newer)), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(t.id);
+  assert.equal(qdrive.share!.calls.list, 0);
+  now = getSubscription(t.id)!.nextCheckAt;
+  await tickSubscriptions();
+  assert.equal(getSubscription(t.id)!.result?.code, "qdune");
+});
+
+test("备用网盘：首选那家开头几条一直连不上、后面的轮不到：不干等，备用照看，只问不存（评审）", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const newer = { publishedAt: iso(at(2026, 12, 21)) };
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [...Array.from({ length: 5 }, (_, i) => hit(`dead${i}`, "沙丘2 4K", newer)), hit("duneweak", "沙丘2"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.share!.open = async () => {
+    throw new Error("connect ETIMEDOUT");
+  };
+  await checkSubscription(s.id);
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["qdune"],
+  );
+  assert.equal(qdrive.share!.calls.receive, 0);
+});
+
+test("备用网盘：备用那家被风控（分享都打不开）不算这条订阅出错，说一句；首选那家照常找", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  qdrive.failWith = new Error("夸克：请求被阻断（405）");
+  const r = await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "idle");
+  assert.equal(row.errorStreak, 0);
+  assert.match(row.lastError, /^备用的夸克网盘没找成：夸克：请求被阻断/);
+  assert.equal(r.run?.text, "没搜到 115 网盘的分享；备用：搜到 1 条夸克网盘的分享");
+  assert.equal(events_("account-alert").length, 1);
+});
+
+test("备用网盘：备用任务删了以后接受夸克那条，说清楚、候选留着，还能拒掉", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune({ mode: "ask" });
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(s.id);
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["qdune"],
+  );
+  replaceTasks([movies, shows]);
+  await assert.rejects(resolveCandidate(s.id, "qdune", "accept"), (err: HttpError) => err.status === 400 && /备用的夸克网盘上找到的.*任务用不了了/.test(err.message));
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["qdune"],
+    "候选留着",
+  );
+  const r = await resolveCandidate(s.id, "qdune", "reject");
+  assert.equal(r.subscription.pending.length, 0);
+});
+
+test("找的这一两分钟里人改了子目录：存进新的子目录，不存进老地方（评审：落点在一轮开始时就定死了）", async () => {
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  const s = await subscribeDune();
+  onSearch = () => void updateSubscriptionSettings(s.id, { subPath: "2026" });
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done", row.lastError);
+  assert.equal(row.result?.target, "movies/2026/沙丘2 (2024)");
+  assert.ok(drive.tree.get("/movies/2026/沙丘2 (2024)/沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv"));
+  assert.equal(drive.tree.get("/movies/沙丘2 (2024)"), undefined, "老地方没有");
+});
+
+test("备用网盘：找的这一两分钟里人改了设置——备用的子目录改了存进新的，备用任务换了就不存、马上按新的再来（评审）", async () => {
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  onSearch = () => void useFallback({ movie: { taskId: "tq", subPath: "电影" }, afterHours: 0 });
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done", row.lastError);
+  assert.equal(row.result?.target, "qm/电影/沙丘2 (2024)");
+  assert.ok(qdrive.tree.get("/qm/电影/沙丘2 (2024)/沙丘2.2024.1080p.WEB-DL.mkv"));
+
+  removeSubscription(s.id);
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  qdrive.tree.addDir("/qtv");
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  qdrive.share!.define("qdune2", { title: "沙丘2" }).addFile("/沙丘2.2024.2160p.mkv", { size: 9 * GB });
+  hitsByKeyword.set("沙丘2", [qhit("qdune2", "沙丘2 (2024) 4K")]);
+  const t = await subscribeDune();
+  const receives = qdrive.share!.calls.receive;
+  onSearch = () => void useFallback({ movie: { taskId: "tqt" }, afterHours: 0 });
+  await checkSubscription(t.id);
+  assert.equal(qdrive.share!.calls.receive, receives, "备用任务换了：别存进老的那个");
+  assert.ok(getSubscription(t.id)!.nextCheckAt <= now, "马上再来一轮");
+  onSearch = null;
+  await tickSubscriptions();
+  try {
+    assert.equal(getSubscription(t.id)!.result?.target, "qtv/沙丘2 (2024)");
+  } finally {
+    fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
+  }
+});
+
+test("备用网盘：要续的追更被删了，备用那家强证据的照新订阅存，不会每轮白找一遍、马上又来（评审）", async () => {
+  const f = await createFollow({ shareCode: "joy1", watchCid: "JOY", watchPath: "庆余年 (2019)", scope: [""], taskId: "tt", subPath: "庆余年 (2019)", name: "庆余年" });
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  qdrive.tree.addDir("/qtv");
+  const qjoy = qdrive.share!.define("qjoy2", { title: "庆余年 第二季 (2024)" });
+  qjoy.addDir("/庆余年 第二季 (2024)", { id: "QJOY2" });
+  qjoy.addFile("/庆余年 第二季 (2024)/庆余年.S02E01.2024.1080p.mkv", { size: 2 * GB });
+  useFallback({ tv: { taskId: "tqt" }, afterHours: 0 });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt", followId: f.id });
+  assert.equal(s.fallbackOff, "follow");
+  deleteFollow(f.id);
+  hitsByKeyword.set("庆余年", [qhit("qjoy2", "庆余年 第二季 (2024) 1080p")]);
+  await checkSubscription(s.id);
+  try {
+    const row = getSubscription(s.id)!;
+    assert.equal(row.status, "done", `${row.lastError} / ${row.recent[0]?.text}`);
+    assert.deepEqual(row.result?.fallback, { taskId: "tqt", kind: "quark" });
+    assert.ok(qdrive.tree.get("/qtv/庆余年 (2019)/Season 2/庆余年.S02E01.2024.1080p.mkv"));
+  } finally {
+    fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
+  }
+});
+
+test("备用网盘：首选那家找到了、登录过期存不进去：算出错、当场告警，备用找到的拿来问，不替人换网盘；重新登录以后存的还是首选（真机：列分享不看登录态）", async () => {
+  clearAccountHealth("acc");
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.loginExpired = new Error("115：登录超时，请重新登录。");
+  await tickSubscriptions();
+  let row = getSubscription(s.id)!;
+  assert.equal(row.status, "error");
+  assert.match(row.lastError, /^建保存目录没成：115：登录超时/);
+  assert.deepEqual(
+    row.pending.map((p) => [p.code, p.fallback?.kind]),
+    [["qdune", "quark"]],
+    "夸克那条拿来问",
+  );
+  assert.equal(qdrive.share!.calls.receive, 0, "首选有，只是登录过期了：不替人存进备用");
+  assert.match(row.recent[0].text, /^建保存目录没成：.*；备用：搜到 1 条夸克网盘的分享，打开看了 1 条，1 条等你确认$/);
+  assert.equal(row.nextCheckAt, T0 + HOUR / 2, "隔半小时再试");
+  assert.equal(accountHealth("acc").status, "auth", "账号状态里看得到");
+  assert.equal(events_("account-alert").length, 1);
+
+  drive.loginExpired = null;
+  now = row.nextCheckAt;
+  await tickSubscriptions();
+  row = getSubscription(s.id)!;
+  assert.equal(row.status, "done", row.lastError);
+  assert.equal(row.result?.code, "dune");
+  assert.equal(row.result?.fallback, undefined);
+  assert.deepEqual(row.pending, []);
+  assert.equal(accountHealth("acc").status, "ok");
+});
+
+test("备用网盘：首选那家找到了、转存没成（不是账号的事）：过一会儿再试首选，不趁机换网盘", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.share!.receive = async () => {
+    throw new Error("转存接口出错了");
+  };
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "error");
+  assert.match(row.lastError, /^转存没成：/);
+  assert.equal(qdrive.share!.calls.list, 0);
+  assert.deepEqual(row.pending, []);
+});
+
+test("备用网盘：备用那家找到了、登录过期存不进去：算出错，写明是备用的哪家，账号状态和告警都有", async () => {
+  clearAccountHealth("q");
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  qdrive.loginExpired = new Error("夸克 /file/sort 失败：require login [guest]");
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "error");
+  assert.match(row.lastError, /^备用的夸克网盘：建保存目录没成：夸克 .*require login/);
+  assert.equal(accountHealth("q").status, "auth");
+  assert.equal((events_("account-alert")[0] as Ev<"account-alert">)?.account, "q");
+});
+
+test("备用网盘：一律先问、首选那家有把握大的在等你点：那就是有能存的，不去看备用；都说不是以后才看", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune({ mode: "ask" });
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  const r = await checkSubscription(s.id);
+  assert.equal(r.run?.text, "搜到 1 条 115 网盘的分享，打开看了 1 条，1 条等你确认");
+  await checkSubscription(s.id);
+  assert.equal(qdrive.share!.calls.list, 0, "这一轮找到的、以前留下的都算");
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["dune"],
+  );
+
+  await resolveCandidate(s.id, "dune", "reject");
+  await checkSubscription(s.id);
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => p.code),
+    ["qdune"],
+  );
+});
+
+test("备用网盘：备用那家的候选最多攒 5 条，攒满了不再打开它的，不把首选的位置占光；首选后来有了照样存首选的", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  const many = Array.from({ length: 8 }, (_, i) => `qmany${i}`);
+  for (const code of many) qdrive.share!.define(code, { title: "沙丘2" }).addFile(`/沙丘2.2024.1080p.${code}.mkv`, { size: 6 * GB });
+  const quarkHits = many.map((code) => qhit(code, "沙丘2 (2024) 1080p"));
+  hitsByKeyword.set("沙丘2", [hit("duneweak", "沙丘2"), ...quarkHits]);
+  await checkSubscription(s.id);
+  const mine = () => getSubscription(s.id)!.pending.map((p) => (p.fallback ? "备用" : p.code));
+  assert.deepEqual(mine(), ["duneweak", "备用", "备用", "备用", "备用", "备用"]);
+
+  const lists = qdrive.share!.calls.list;
+  const again = await checkSubscription(s.id);
+  assert.equal(qdrive.share!.calls.list, lists, "满了：备用那家的不再打开");
+  assert.match(again.run?.text ?? "", /；备用：等你确认的已有 5 条，先不找新的$/);
+  assert.equal(mine().length, 6);
+
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), ...quarkHits]);
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done", row.recent[0]?.text);
+  assert.equal(row.result?.code, "dune");
+  assert.equal(row.result?.fallback, undefined);
+});
+
+test("换到另一家网盘的任务：等你确认的跟着归位——和新任务同一家的存新任务，另一家的有备用就存备用，没有就收起（评审）", async () => {
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  const s = await subscribeDune({ mode: "ask" });
+  await checkSubscription(s.id);
+  useFallback({ movie: { taskId: "tm" }, afterHours: 0 });
+  let sum = updateSubscriptionSettings(s.id, { taskId: "tq" });
+  assert.deepEqual(
+    sum.pending.map((p) => [p.code, p.fallback?.taskId]),
+    [["dune", "tm"]],
+    "115 那条成了备用那家的",
+  );
+  hitsByKeyword.set("沙丘2", [qhit("qdune", "沙丘2 (2024) 1080p")]);
+  await checkSubscription(s.id);
+  assert.deepEqual(
+    getSubscription(s.id)!.pending.map((p) => [p.code, p.fallback?.taskId]),
+    [
+      ["qdune", undefined],
+      ["dune", "tm"],
+    ],
+  );
+
+  // 换回来：夸克那条又成了另一家的，这时备用配的就是 115 自己（同一家，不换）
+  sum = updateSubscriptionSettings(s.id, { taskId: "tm" });
+  assert.deepEqual(
+    sum.pending.map((p) => [p.code, p.fallback?.taskId]),
+    [["dune", undefined]],
+    "夸克那条没有地方可存：收起",
+  );
+  const r = await resolveCandidate(s.id, "dune", "accept");
+  assert.equal(r.subscription.result?.target, "movies/沙丘2 (2024)");
+  assert.equal(r.subscription.result?.fallback, undefined);
+});
+
+test("找的这一两分钟里换到了另一家网盘的任务：这一轮在老任务那家找到的也归位，不留点不了的候选（评审）", async () => {
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K")]);
+  const s = await subscribeDune({ mode: "ask" });
+  onSearch = () => void updateSubscriptionSettings(s.id, { taskId: "tq" });
+  await checkSubscription(s.id);
+  assert.deepEqual(getSubscription(s.id)!.pending, []);
+});
+
+test("备用网盘：剧集本地已经有这一季、改成拿来问的，备用那家的一样最多攒 5 条（评审）", async () => {
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  owned.set("tv:117552", [{ via: "local", taskId: "tt", taskLabel: "acc · tv", path: "繁花 (2023)", seasons: [1] }]);
+  useFallback({ tv: { taskId: "tqt" }, afterHours: 0 });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const many = Array.from({ length: 9 }, (_, i) => `qshow${i}`);
+  for (const code of many) qdrive.share!.define(code, { title: "繁花" }).addFile(`/繁花 (2023)/繁花.S01E01.1080p.${code}.mkv`, { size: 2 * GB });
+  hitsByKeyword.set("繁花", many.map((code) => qhit(code, "繁花 (2023) 1080p")));
+  // 先攒 3 条，再来一轮：只补得进 2 条
+  await checkSubscription(s.id);
+  updateSubscription(s.id, { pending: getSubscription(s.id)!.pending.slice(0, 3) });
+  notified = [];
+  const r = await checkSubscription(s.id);
+  assert.equal(getSubscription(s.id)!.pending.length, 5);
+  assert.equal(events_("subscribe-candidate").length, 2);
+  assert.match(r.run?.text ?? "", /，2 条等你确认/);
+});
+
+test("备用网盘：要续的追更删了、本地又已经有这一季：照新订阅来先问，不会再存一份（评审）", async () => {
+  const f = await createFollow({ shareCode: "joy1", watchCid: "JOY", watchPath: "庆余年 (2019)", scope: [""], taskId: "tt", subPath: "庆余年 (2019)", name: "庆余年" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt", followId: f.id });
+  deleteFollow(f.id);
+  owned.set("tv:94427", [{ via: "local", taskId: "tt", taskLabel: "acc · tv", path: "庆余年 (2019)", seasons: [2] }]);
+  hitsByKeyword.set("庆余年", [hit("joy2", "庆余年 第二季 (2024) 4K")]);
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(drive.share!.calls.receive, 0);
+  assert.deepEqual(
+    row.pending.map((p) => p.code),
+    ["joy2"],
+  );
+  assert.match(row.pending[0].evidence, /本地已经有第 2 季/);
+});
+
+test("备用网盘：首选那家一直存不进去（空间满了之类）：头两次只再试首选，还不行就看备用，拿来问（评审）", async () => {
+  useFallback({ movie: { taskId: "tq" }, afterHours: 0 });
+  const s = await subscribeDune();
+  hitsByKeyword.set("沙丘2", [hit("dune", "沙丘2 (2024) 4K"), qhit("qdune", "沙丘2 (2024) 1080p")]);
+  drive.share!.receive = async () => {
+    throw new Error("空间不足");
+  };
+  const row = () => getSubscription(s.id)!;
+  for (const streak of [1, 2]) {
+    now = Math.max(now, row().nextCheckAt);
+    await tickSubscriptions();
+    assert.equal(row().errorStreak, streak);
+    assert.equal(qdrive.share!.calls.list, 0, `第 ${streak} 次：可能只是抖了一下`);
+  }
+  now = row().nextCheckAt;
+  await tickSubscriptions();
+  assert.equal(row().status, "error");
+  assert.match(row().lastError, /^转存没成：.*空间不足/);
+  assert.deepEqual(
+    row().pending.map((p) => p.code),
+    ["qdune"],
+  );
+  assert.equal(qdrive.share!.calls.receive, 0);
+});
+
+test("备用网盘：给已有的订阅打开、在设置里配上：下一次提前到备用轮得到的时候，不等平时的下一次；几部一起配上的错开（评审）", async () => {
+  // 三周没找到的：一天才找一次
+  const s = await subscribeDune({ fallback: false });
+  const tv = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  now = T0 + 21 * DAY;
+  await tickSubscriptions();
+  const next = (id: string) => getSubscription(id)!.nextCheckAt;
+  assert.equal(next(s.id), now + DAY);
+
+  // 设置里配上：关掉的那条不动，开着的马上找
+  let before = readAppSettings();
+  useFallback({ movie: { taskId: "tq" }, tv: { taskId: "tq" }, afterHours: 24 });
+  fallbackSettingsChanged(before);
+  assert.equal(next(s.id), now + DAY, "这一条设成了不换");
+  assert.equal(next(tv.id), now);
+
+  // 单条打开：同样提前；关掉不往后推
+  updateSubscriptionSettings(s.id, { fallback: true });
+  assert.equal(next(s.id), now);
+  updateSubscription(s.id, { nextCheckAt: now + DAY });
+  updateSubscriptionSettings(s.id, { fallback: false });
+  updateSubscriptionSettings(s.id, { fallback: false, keyword: "沙丘2" });
+  assert.equal(next(s.id), now + DAY);
+
+  // 备用还没轮到的，提前到轮到的那一刻；几部一起的错开
+  writeAppSetting("subscribe", {});
+  updateSubscription(s.id, { fallback: true });
+  for (const id of [s.id, tv.id]) updateSubscription(id, { nextCheckAt: now + DAY });
+  before = readAppSettings();
+  useFallback({ movie: { taskId: "tq" }, tv: { taskId: "tq" }, afterHours: 21 * 24 + 6 });
+  fallbackSettingsChanged(before);
+  assert.deepEqual([next(s.id), next(tv.id)], [now + 6 * HOUR, now + 6 * HOUR]);
+  before = readAppSettings();
+  useFallback({ movie: { taskId: "tq" }, tv: { taskId: "tq" }, afterHours: 0 });
+  fallbackSettingsChanged(before);
+  assert.deepEqual([next(s.id), next(tv.id)].sort(), [now, now + 5 * 60_000]);
+
+  // 只改了别的：不动
+  for (const id of [s.id, tv.id]) updateSubscription(id, { nextCheckAt: now + DAY });
+  before = readAppSettings();
+  writeAppSetting("subscribe", { ...before.subscribe, prefer: "1080p" });
+  fallbackSettingsChanged(before);
+  assert.deepEqual([next(s.id), next(tv.id)], [now + DAY, now + DAY]);
+});
+
+test("备用网盘：这部剧在备用那家已经在追：找到的先问、说清再存会另建一条，不自动存成两份（评审）", async () => {
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  qdrive.tree.addDir("/qtv");
+  for (const code of ["qold", "qnew"]) {
+    const def = qdrive.share!.define(code, { title: "繁花" });
+    def.addDir("/繁花 (2023)", { id: `${code}-dir` });
+    def.addFile("/繁花 (2023)/繁花.S01E01.1080p.mkv", { size: 2 * GB });
+  }
+  const f = await createFollow({ shareCode: "qold", watchCid: "qold-dir", watchPath: "繁花 (2023)", scope: [""], taskId: "tqt", subPath: "繁花 (2023)", name: "繁花夸克" });
+  updateShareFollow(f.id, {
+    organized: [{ dir: "", mediaType: "tv", tmdbId: 117552, title: "繁花", year: "2023", season: null, seasonFallback: 1, episodeOffset: 0, workDir: "繁花 (2023)", filesDir: "繁花 (2023)", titles: ["繁花"], runId: "r1", prev: null, at: 0 }],
+  });
+  useFallback({ tv: { taskId: "tqt" }, afterHours: 0 });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [qhit("qnew", "繁花 (2023) 1080p")]);
+  await checkSubscription(s.id);
+  const row = getSubscription(s.id)!;
+  assert.equal(qdrive.share!.calls.receive, 0);
+  assert.equal(listShareFollows().length, 1);
+  assert.match(row.pending[0]?.evidence ?? "", /在备用的夸克网盘已经在追（「繁花夸克」），再存会另建一条追更，同样的集可能存两份$/);
+  fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
 });

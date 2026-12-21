@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { SubscriptionCandidate } from "@openstrm/shared";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
-import { sizeLabel } from "@/lib/subscribe";
+import { driveName, sizeLabel } from "@/lib/subscribe";
 
 export interface Candidate {
   /** 帖子标题：第三方写的，只当数据 */
@@ -19,6 +20,8 @@ export interface Candidate {
   /** 订阅的候选才有：追更的没记 */
   resolution?: string;
   size?: string;
+  /** 在备用网盘上找到的：「备用 · 夸克网盘」，点了「转存」存进备用任务 */
+  fallback?: string;
 }
 
 export const candidateOf = (c: SubscriptionCandidate): Candidate => ({
@@ -29,6 +32,7 @@ export const candidateOf = (c: SubscriptionCandidate): Candidate => ({
   source: c.source,
   resolution: c.resolution,
   size: sizeLabel(c.bytes),
+  ...(c.fallback ? { fallback: `备用 · ${driveName(c.fallback.kind)}` } : {}),
 });
 
 /**
@@ -56,7 +60,14 @@ export function CandidateRow({ candidate: c, disabled, onResolve }: { candidate:
           </span>
           {c.source && <span className="hidden shrink-0 text-xs text-muted-foreground @5xl:inline">{c.source}</span>}
         </div>
-        <p className="text-xs text-muted-foreground">{c.why}</p>
+        <p className="text-xs text-muted-foreground">
+          {c.fallback && (
+            <StatusBadge tone="info" className="mr-1.5 px-1.5 py-0 align-baseline font-normal">
+              {c.fallback}
+            </StatusBadge>
+          )}
+          {c.why}
+        </p>
         {c.files.length > 0 && (
           <p className="flex min-w-0 text-xs text-muted-foreground" title={c.files.join("\n")}>
             <span className="truncate">{c.files[0]}</span>

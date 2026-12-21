@@ -3,6 +3,7 @@
  * 订的是一部作品（电影，或剧集的某一季），不是一条链接：电影存完就结束；剧集入库后转成追更（follow.ts）接着追。
  * 方案见 .claude/plans/subscribe.md
  */
+import type { AccountInfo } from "./account.js";
 import type { LibraryOwned } from "./media-library.js";
 
 export type SubscriptionMediaType = "movie" | "tv";
@@ -77,6 +78,11 @@ export interface SubscriptionCandidate {
   at: number;
   /** 分享什么时候到期（ms）：设了有效期的才有，过了就存不了，候选自己收起 */
   expiresAt?: number;
+  /**
+   * 首选那家找不到、在备用网盘上找到的：找到时算好的落点（备用任务和它下面的子目录），点了「转存」就存到这里——
+   * 人看到的就是会存的地方，之后改了设置也不跟着变。首选那家的没有
+   */
+  fallback?: { taskId: string; subPath: string; kind: AccountInfo["accountType"] };
 }
 
 /** 入库的结果 */
@@ -99,6 +105,8 @@ export interface SubscriptionResult {
   followMode?: "created" | "continued";
   /** 没转存就结束的原因（本地已经有了），或者转存成了、后面某一步没成（strm、建追更） */
   note?: string;
+  /** 首选那家找不到、存进了备用网盘的任务 */
+  fallback?: { taskId: string; kind: AccountInfo["accountType"] };
 }
 
 /** 一次有动静的检查（看了几条、为什么都不行、入库了什么、出了什么错），给人看的一句 */
@@ -137,6 +145,8 @@ export interface Subscription {
   organize: boolean | null;
   /** 剧集：续到哪条已有的追更（下一季）；入库后建出来的追更也记在这里。没有是空串 */
   followId: string;
+  /** 首选那家（任务所在的网盘）找不到时换到设置里配的备用网盘；false 是这一条不换。存到哪按设置现算 */
+  fallback: boolean;
   enabled: boolean;
   status: SubscriptionStatus;
   lastError: string;
@@ -161,6 +171,22 @@ export interface Subscription {
   updatedAt: number;
 }
 
+/**
+ * 这一条为什么不换网盘：off 这条关了；follow 剧集续到已有的追更（一部剧留在一家）；unset 设置里这一类没配；
+ * gone 配的任务不在了、账号不能转存分享、缺 strm 配置；same 配的任务和首选在同一家网盘
+ */
+export type SubscriptionFallbackOff = "off" | "follow" | "unset" | "gone" | "same";
+
+/** 首选那家找不到时换到哪（按现在的设置算，不落库） */
+export interface SubscriptionFallbackPlan {
+  kind: AccountInfo["accountType"];
+  taskId: string;
+  /** 存进哪（完整的网盘路径：备用任务目录 / 子目录 / 片名 (年份)，剧集再加 Season N） */
+  path: string;
+  /** 从这一刻起连备用一起找（ms） */
+  opensAt: number;
+}
+
 /** 列表接口给的：不带认片用的写法和看过的分享码（只给条数），带上按现在算的阶段 */
 export type SubscriptionSummary = Omit<Subscription, "titles" | "years" | "examined"> & {
   examinedCount: number;
@@ -171,6 +197,10 @@ export type SubscriptionSummary = Omit<Subscription, "titles" | "years" | "exami
   dueAt: number;
   /** 什么时候开始找（ms）：上线日（时间段第一天）往前 6 小时；没填是订阅时 */
   startAt: number;
+  /** 首选那家找不到时换到哪；不换、入库了是 null */
+  fallbackPlan: SubscriptionFallbackPlan | null;
+  /** 不换的原因；换、入库了是 null */
+  fallbackOff: SubscriptionFallbackOff | null;
 };
 
 export interface SubscribePrepareSeason {
@@ -207,4 +237,21 @@ export interface SubscribePrepare {
   follows: Array<{ id: string; name: string; taskId: string; frozen: boolean; enabled: boolean; status: string }>;
   /** 同一部已经订了的 */
   existing: Array<{ id: string; season: number }>;
+  /**
+   * 设置里这一类（电影 / 剧集）配的备用：首选那家找不到时换到这里。没配是 null；配的任务不能用了带 problem（给人看的一句）。
+   * 和选的任务同一家、续到已有追更的不换，弹框自己按选的任务判断
+   */
+  fallback: SubscribePrepareFallback | null;
+}
+
+export interface SubscribePrepareFallback {
+  taskId: string;
+  /** 任务账号是哪家；任务不在了是 null */
+  kind: AccountInfo["accountType"] | null;
+  /** 任务的网盘目录；任务不在了是空串 */
+  originPath: string;
+  subPath: string;
+  /** 首选单独找多少小时 */
+  afterHours: number;
+  problem?: string;
 }

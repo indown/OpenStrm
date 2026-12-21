@@ -1,0 +1,1 @@
+ALTER TABLE `subscriptions` ADD `fallback` integer DEFAULT true NOT NULL;

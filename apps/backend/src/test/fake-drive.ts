@@ -326,7 +326,7 @@ export class FakeShare implements ShareProvider {
   }
 
   private def(ref: ShareRef): FakeShareDef {
-    // 网盘那边设了 failWith（cookie 失效 / 风控），分享接口一样打不通
+    // 网盘那边设了 failWith（风控），分享接口一样打不通；cookie 过期（loginExpired）列分享照样成
     if (this.drive.failWith) throw this.drive.failWith;
     const def = this.shares.get(ref.code);
     if (!def || def.gone) throw new ShareGoneError(`share not exist: ${ref.code}`, 4100);
@@ -393,6 +393,7 @@ export class FakeShare implements ShareProvider {
     this.calls.receive++;
     this.log.push(`receive ${items.map((i) => i.id).join(",")} -> ${toDirId}`);
     const def = this.def(s.ref);
+    if (this.drive.loginExpired) throw this.drive.loginExpired;
     if (def.forbidden) throw new ShareGoneError(def.forbidden, 4100018);
     const target = this.drive.tree.pathOf(toDirId);
     if (target === null) throw new Error(`fake receive: unknown target dir ${toDirId}`);
@@ -522,8 +523,13 @@ export class FakeDrive implements DriveProvider {
   metaMiss: ((path: string) => boolean) | null = null;
   /** 每次网盘调用记一行 `<方法> <参数>`，测试断言调用顺序 / 次数用 */
   readonly log: string[] = [];
-  /** 设了就让所有网盘调用抛这个错（模拟 cookie 失效 / 风控） */
+  /** 设了就让所有网盘调用抛这个错，分享接口也一样（模拟风控：什么都打不通）。cookie 过期用 loginExpired */
   failWith: Error | null = null;
+  /**
+   * cookie 过期的样子：碰自己的网盘、转存报这个错，列别人的分享照样成——分享接口不看登录态。
+   * 2026-12-21 拿编的 cookie 对着真 115、真夸克试过，两家一样
+   */
+  loginExpired: Error | null = null;
   /** 每次网盘调用前先等它（模拟慢接口 / 卡住） */
   beforeCall: (() => Promise<void>) | null = null;
   /** 写操作前先问它：返回错误就让这次写失败（模拟某个文件改不了名） */
@@ -587,6 +593,7 @@ export class FakeDrive implements DriveProvider {
     this.log.push(`${method} ${arg}`);
     if (this.beforeCall) await this.beforeCall();
     if (this.failWith) throw this.failWith;
+    if (this.loginExpired) throw this.loginExpired;
   }
 
   async resolvePath(path: string, signal?: AbortSignal): Promise<DriveNode | null> {

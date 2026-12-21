@@ -4,10 +4,16 @@ import type { ShareFollowSummary, SubscriptionCandidate, SubscriptionResult, Sub
 import {
   airInput,
   airLabel,
+  allAsk,
   attentionOf,
+  candidateOrder,
   dateModeOf,
   dayLabel,
   defaultTaskId,
+  driveName,
+  fallbackChoice,
+  fallbackOffText,
+  fallbackWhen,
   gbLimit,
   gbLimitOk,
   hasLeftover,
@@ -24,6 +30,7 @@ import {
   subscriptionName,
   suggestedAir,
   tileLine,
+  waitText,
 } from "./subscribe";
 
 const NOW = new Date(2026, 11, 14, 10).getTime();
@@ -47,6 +54,7 @@ function sub(over: Partial<SubscriptionSummary> = {}): SubscriptionSummary {
     mode: "auto",
     organize: null,
     followId: "",
+    fallback: true,
     enabled: true,
     status: "idle",
     lastError: "",
@@ -65,6 +73,8 @@ function sub(over: Partial<SubscriptionSummary> = {}): SubscriptionSummary {
     intervalMinutes: null,
     dueAt: new Date(2026, 11, 20).getTime(),
     startAt: new Date(2026, 11, 20).getTime() - 6 * 3_600_000,
+    fallbackPlan: null,
+    fallbackOff: "unset",
     ...over,
   };
 }
@@ -350,4 +360,51 @@ test("设置页的大小上限：空着是不限；填得不对的回 NaN 拦住
   for (const bad of ["5000", "0", "-1", "abc", "5GB"]) assert.ok(Number.isNaN(gbLimit(bad)), bad);
   assert.ok(gbLimitOk(undefined) && gbLimitOk(1000) && gbLimitOk(0.5));
   assert.ok(!gbLimitOk(Number.NaN) && !gbLimitOk(1001) && !gbLimitOk(0));
+});
+
+test("备用网盘：等多久、几时起也找、不换的原因的说法；没配的不说", () => {
+  assert.equal(waitText(24), "1 天");
+  assert.equal(waitText(72), "3 天");
+  assert.equal(waitText(6), "6 小时");
+  assert.equal(driveName("quark"), "夸克网盘");
+  assert.equal(driveName("115"), "115 网盘");
+  const opensAt = new Date(2026, 11, 15, 0, 0).getTime();
+  assert.equal(fallbackWhen({ kind: "quark", opensAt }, NOW), "12 月 15 日 00:00 起也找夸克网盘");
+  assert.equal(fallbackWhen({ kind: "quark", opensAt: new Date(2027, 0, 2, 8, 30).getTime() }, NOW), "2027 年 1 月 2 日 08:30 起也找夸克网盘", "明年的带年份");
+  assert.equal(fallbackWhen({ kind: "quark", opensAt }, opensAt), "也在找夸克网盘");
+  assert.equal(fallbackOffText("unset"), "");
+  assert.equal(fallbackOffText(null), "");
+  for (const off of ["off", "follow", "gone", "same"] as const) assert.ok(fallbackOffText(off));
+});
+
+test("订阅弹框里换不换：没配不说；配的任务用不了、续追更、和选的任务同一家都说为什么不换；能换的给勾选框", () => {
+  const fb = { taskId: "tq", kind: "quark" as const, originPath: "qm", subPath: "", afterHours: 24 };
+  assert.deepEqual(fallbackChoice(null, "115", false), { kind: "none" });
+  assert.deepEqual(fallbackChoice(fb, "115", false), { kind: "on", fb });
+  const gone = fallbackChoice({ ...fb, kind: null, problem: "任务不存在：tq" }, "115", false);
+  assert.ok(gone.kind === "off" && /用不了：任务不存在/.test(gone.reason));
+  const follow = fallbackChoice(fb, "115", true);
+  assert.ok(follow.kind === "off" && /续到已有的追更不换网盘/.test(follow.reason));
+  const same = fallbackChoice(fb, "quark", false);
+  assert.ok(same.kind === "off" && /也在夸克网盘，这一条不换/.test(same.reason));
+});
+
+test("候选的先后：首选那家的在前，同一家里证据强的在前；有备用网盘上找到的就不说「拿不准」", () => {
+  const fb = { taskId: "tq", subPath: "", kind: "quark" as const };
+  const list = [
+    { code: "q-strong", strong: true, fallback: fb },
+    { code: "p-weak", strong: false },
+    { code: "q-weak", strong: false, fallback: fb },
+    { code: "p-strong", strong: true },
+  ];
+  assert.deepEqual(
+    [...list].sort(candidateOrder).map((c) => c.code),
+    ["p-strong", "p-weak", "q-strong", "q-weak"],
+  );
+  const weak = cand({ code: "w" });
+  const held = cand({ code: "q", strong: true, fallback: fb });
+  assert.equal(allAsk(sub({ pending: [weak] })), false);
+  assert.equal(allAsk(sub({ pending: [weak, held] })), true);
+  assert.equal(allAsk(sub({ mode: "ask", pending: [weak] })), true);
+  assert.match(phaseView(sub({ pending: [weak, held] }), NOW).detail, /^找到 2 条，等你确认$/);
 });

@@ -141,9 +141,16 @@ test("弹框要的 → 建 → 列 → 改 → 立即找（先问我）→ 拒�
   assert.equal(list.items.length, 1);
   assert.equal(list.searchConfigured, true);
 
-  const patched = await call("PUT", `/api/subscribe/${s.id}`, { airFrom: "", airTo: "", keyword: "沙丘2" });
+  assert.equal(s.fallback, true, "不给是换（设置里配了备用网盘的话）");
+  const off = await call("PUT", `/api/subscribe/${s.id}`, { fallback: false });
+  assert.equal(off.json<SubscriptionSummary>().fallback, false);
+  assert.equal(off.json<SubscriptionSummary>().fallbackOff, "off");
+  assert.equal((await call("PUT", `/api/subscribe/${s.id}`, { fallback: "no" })).statusCode, 400);
+
+  const patched = await call("PUT", `/api/subscribe/${s.id}`, { airFrom: "", airTo: "", keyword: "沙丘2", fallback: true });
   assert.equal(patched.statusCode, 200, patched.body);
   assert.notEqual(patched.json<SubscriptionSummary>().phase, "waiting");
+  assert.equal(patched.json<SubscriptionSummary>().fallbackOff, "unset");
 
   hits = [hit("dune", "沙丘2 (2024) 4K"), hit("weak", "沙丘2")];
   const checked = await call("POST", `/api/subscribe/${s.id}/check`);

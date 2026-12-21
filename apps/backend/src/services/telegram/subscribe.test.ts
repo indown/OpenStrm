@@ -82,15 +82,15 @@ let checkResult: (id: string) => Promise<{ subscription: SubscriptionSummary; ru
 let hits: SettledResult;
 
 const prep = (over: Partial<SubscribePrepare> & Pick<SubscribePrepare, "mediaType" | "tmdbId" | "title" | "year">): SubscribePrepare => ({
-  originalTitle: over.title, posterUrl: "", overview: "", status: "", seasons: [], theatrical: "", digital: "", nextEpisode: null, defaultSeason: 0, owned: [], follows: [], existing: [], ...over,
+  originalTitle: over.title, posterUrl: "", overview: "", status: "", seasons: [], theatrical: "", digital: "", nextEpisode: null, defaultSeason: 0, owned: [], follows: [], existing: [], fallback: null, ...over,
 });
 const season = (n: number, airDate: string) => ({ season: n, name: "", airDate, episodeCount: 10 });
 
 const sub = (over: Partial<SubscriptionSummary> & Pick<SubscriptionSummary, "id">): SubscriptionSummary => ({
   mediaType: "movie", tmdbId: 1, season: 0, title: "沙丘3", originalTitle: "Dune: Part Three", year: "2026", posterUrl: "", keyword: "", airFrom: "", airTo: "",
-  taskId: "m", subPath: "", mode: "auto", organize: null, followId: "", enabled: true, status: "idle", lastError: "", errorStreak: 0, lastCheckedAt: null, nextCheckAt: 0,
+  taskId: "m", subPath: "", mode: "auto", organize: null, followId: "", fallback: true, enabled: true, status: "idle", lastError: "", errorStreak: 0, lastCheckedAt: null, nextCheckAt: 0,
   resumedAt: null, missingNotified: false, pending: [], result: null, recent: [], createdAt: 1, updatedAt: 1, examinedCount: 0, phase: "warm", intervalMinutes: 360, dueAt: 0, startAt: 0,
-  ...over,
+  fallbackPlan: null, fallbackOff: "unset", ...over,
 });
 const candidate = (code: string, over: Partial<SubscriptionCandidate> = {}): SubscriptionCandidate => ({
   code, password: "8023", url: `https://115.com/s/${code}?password=8023`, title: `帖子 <${code}>`, shareTitle: "", source: "频道", files: ["a.mkv"], total: 10, bytes: 90 * 1024 ** 3,
@@ -400,6 +400,23 @@ test("两家网盘都有任务：写明只找哪一家的，换任务跟着变�
   assert.match(last().text, /存到：影视\/沙丘3 \(2026\)\n只找 ?夸克.*的分享/);
 });
 
+test("设置里配了备用网盘：卡片写明找不到时换哪家、存进哪；选了同一家的任务、配的任务用不了，各有说法", async () => {
+  tasks = [...tasks, task("q", "影视", { account: "夸克", accountType: "quark" })];
+  preps["movie:1170608"].fallback = { taskId: "q", kind: "quark", originPath: "影视", subPath: "电影", afterHours: 24 };
+  await say("/sub 沙丘3");
+  assert.match(last().text, /存到：movies\/沙丘3 \(2026\)\n115 网盘上找不到时：上线 1 天后还没有能存的，也去夸克网盘找，存进 影视\/电影\/沙丘3 \(2026\)\n找到以后/);
+  assert.doesNotMatch(last().text, /只找/, "会换的就不说「只找」");
+  await tap("存到哪");
+  assert.match(last().text, /就先找哪家的分享；找不到时按设置页「订阅」里配的换另一家/);
+  await tap("影视");
+  await tap("就存这里");
+  assert.match(last().text, /存到：影视\/沙丘3 \(2026\)\n只找 ?夸克.*的分享/, "选了和备用同一家的任务：不换，照旧说只找哪家");
+
+  preps["movie:1170608"].fallback = { taskId: "gone", kind: null, originPath: "", subPath: "", afterHours: 24, problem: "任务不存在：gone" };
+  await say("/sub 沙丘3");
+  assert.match(last().text, /⚠️ 设置里配的备用任务用不了：任务不存在：gone/);
+});
+
 test("默认存到上次订同一类时的地方", async () => {
   subs = [sub({ id: "a", mediaType: "tv", tmdbId: 5, season: 1, taskId: "m", subPath: "剧集", status: "done", createdAt: 9 })];
   await say("/sub 末日地堡");
@@ -575,6 +592,22 @@ test("一条订阅的卡片：现状、候选和按钮；没有的说一声", as
 
   await press("sub:gone");
   assert.deepEqual(answered.at(-1), { text: "这条订阅已经不在了", alert: true });
+});
+
+test("一条订阅的卡片：找不到时换哪家、几时起；备用网盘上找到的候选标出来；备用存进去的入库标出来", async () => {
+  const opensAt = new Date(2027, 0, 2, 0, 0).getTime();
+  subs = [sub({ id: ID, fallbackPlan: { kind: "quark", taskId: "q", path: "影视/沙丘3 (2026)", opensAt }, fallbackOff: null })];
+  await press(`sub:${ID}`);
+  assert.match(last().text, /存到：movies\/沙丘3 \(2026\)\n找不到时：2027-01-02 00:00 起也找夸克网盘，存进 影视\/沙丘3 \(2026\)\n找到以后/);
+
+  subs = [sub({ id: ID, fallbackPlan: { kind: "quark", taskId: "q", path: "影视/沙丘3 (2026)", opensAt: 1 }, fallbackOff: null, pending: [candidate("c1", { fallback: { taskId: "q", subPath: "", kind: "quark" } })] })];
+  await press(`sub:${ID}`);
+  assert.match(last().text, /找不到时：也在找夸克网盘/);
+  assert.match(last().text, /10 个文件 · 90\.0 GB · 2160p · 备用的夸克网盘/);
+
+  subs = [sub({ id: ID, status: "done", result: { at: 1, code: "c1", url: "", title: "沙丘3 1080p", files: ["a.mkv"], total: 1, target: "影视/沙丘3 (2026)", generated: 1, fallback: { taskId: "q", kind: "quark" } } })];
+  await press(`sub:${ID}`);
+  assert.match(last().text, /1 个文件 → 影视\/沙丘3 \(2026\)（备用的夸克网盘）/);
 });
 
 test("候选：存成了就完事；没存成、说不是的，留个按钮回到这条订阅", async () => {

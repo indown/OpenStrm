@@ -11,6 +11,7 @@ import { samePansouServer } from "../../services/pansou/search.js";
 import { assertCurrentPassword } from "../../services/current-password.js";
 import { APPROVAL_OFF_NOTE, approversChanged } from "../../services/oauth/telegram-approval.js";
 import { kickIdentify } from "../../services/library/identify.js";
+import { fallbackSettingsChanged } from "../../services/subscribe/service.js";
 import { applyThrottleSettings, throttleSettings } from "../../services/throttle.js";
 
 export default async function (fastify: FastifyInstance) {
@@ -72,6 +73,8 @@ export default async function (fastify: FastifyInstance) {
     if (patch.throttle) await applyThrottleSettings();
     // 刚配上 / 换了 TMDB：影库里等着认的作品接着认
     if (patch.tmdb) kickIdentify();
+    // 订阅的备用网盘刚配上、换了、等的时间改短了：已有的订阅别等到平时的下一次
+    if (patch.subscribe) fallbackSettingsChanged(current);
     return { message: "ok", ...(approvalOff ? { telegramOAuthApprovalOff: APPROVAL_OFF_NOTE } : {}) };
   });
 }

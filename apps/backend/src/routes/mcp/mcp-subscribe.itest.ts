@@ -23,7 +23,7 @@ import { listAccounts, replaceAccounts } from "../../db/repositories/accounts.js
 import { createApiToken, deleteAllApiTokens } from "../../db/repositories/api-tokens.js";
 import { listShareFollows, updateShareFollow } from "../../db/repositories/share-follows.js";
 import { patchAppSettings, readAppSettings, replaceAppSettings } from "../../db/repositories/settings.js";
-import { getSubscription, listSubscriptions, replaceSubscriptions } from "../../db/repositories/subscriptions.js";
+import { getSubscription, listSubscriptions, replaceSubscriptions, updateSubscription } from "../../db/repositories/subscriptions.js";
 import { listTasks, replaceTasks } from "../../db/repositories/tasks.js";
 import { DATA_DIR } from "../../paths.js";
 import { __test_resetJobs } from "../../services/agent/jobs.js";
@@ -386,6 +386,57 @@ test("这部剧在追的是夸克的分享（自己会更新）：提醒再订�
   assert.deepEqual(p.alreadyFollowing, ["庆余年"]);
   assert.match(p.alreadyFollowingNote, /另建一条追更/);
   assert.match(p.afterSave, /转成追更/);
+});
+
+test("设置里配了备用网盘：预览说找不到时换哪家、存进哪；列表里每条带上，备用网盘上找到的候选标出来", async () => {
+  const quark: AccountInfo = { accountType: "quark", name: "q", cookie: "c" };
+  const qtask: TaskDefinition = { id: "ms-q", account: "q", accountType: "quark", originPath: "qm", targetPath: "mcp-subscribe/qm", strmPrefix: "/mnt" };
+  const qdrive = new FakeDrive("quark", quark, { share: true });
+  replaceAccounts([account, quark]);
+  replaceTasks([movies, shows, qtask]);
+  setDriveProviderFactory((a) => (a.name === "acc" ? drive : a.name === "q" ? qdrive : null));
+  patchAppSettings({ subscribe: { fallback: { movie: { taskId: "ms-q", subPath: "电影" } } } });
+  try {
+    const p = await ok(tokens.daily, "subscribe_add", { title: "沙丘3", task: "movies" });
+    assert.equal(p.ifNotFound, "115 网盘上找不到时：上线 1 天后还没有能存的，也去夸克网盘找，存进 qm/电影/沙丘3 (2026)");
+    const same = await ok(tokens.daily, "subscribe_add", { title: "沙丘3", task: "ms-q" });
+    assert.equal(same.ifNotFound, undefined, "选的就是夸克的任务：不换，不用说");
+
+    const s = await createSubscription({ mediaType: "movie", tmdbId: 693134, taskId: movies.id, mode: "ask" });
+    updateSubscription(s.id, {
+      pending: [
+        {
+          code: "qdune",
+          password: "",
+          url: qdrive.share!.linkFor("qdune"),
+          title: "沙丘2 1080p",
+          shareTitle: "",
+          files: ["沙丘2.mkv"],
+          total: 1,
+          bytes: 6 * GB,
+          evidence: "片名和年份都对得上",
+          strong: true,
+          at: Date.now(),
+          fallback: { taskId: "ms-q", subPath: "电影", kind: "quark" },
+        },
+      ],
+    });
+    const { subscription } = await ok(tokens.read, "subscribe_list", { subscription: s.id });
+    assert.match(subscription.ifNotFound, /起也找夸克网盘，存进 qm\/电影\/沙丘2 \(2024\)$/);
+    assert.equal(subscription.pending[0].foundOn, "备用的夸克网盘");
+    assert.equal(subscription.pending[0].savesTo, "q · qm / 电影");
+
+    // 存进备用那家：整理、复制走不走看备用的任务，不看订阅上写的那个（评审）
+    replaceTasks([movies, shows, { ...qtask, organize: { mode: "review", libraryType: "movie" } }]);
+    qdrive.tree.addDir("/qm");
+    qdrive.share!.define("qdune", { title: "沙丘2" }).addFile("/沙丘2.2024.1080p.mkv", { size: 6 * GB });
+    const r = await ok(tokens.daily, "subscribe_pick", { subscription: s.id, code: "qdune", action: "accept" });
+    assert.equal(r.subscription.state, "done");
+    assert.equal(r.subscription.result.savedOn, "备用的夸克网盘");
+    assert.ok(r.organize, "备用的任务开着整理：要说清交给整理了没有");
+  } finally {
+    replaceAccounts([account]);
+  }
 });
 
 test("本地已经有了的：预览怎么说，到那一步就怎么做", async () => {

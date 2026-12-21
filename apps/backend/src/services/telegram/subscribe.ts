@@ -14,7 +14,7 @@ import type { DriveKind } from "../drive/types.js";
 import { notifyPrefs } from "../notify.js";
 import { normalizeTitle, parseMediaName, trailingNumber } from "../organize/parse-name.js";
 import { splitSeason } from "../pansou/tags.js";
-import { airText, byUrgency, ownedNote, startText, stateOf } from "../subscribe/describe.js";
+import { airText, byUrgency, fallbackPreviewText, fallbackStatusText, ownedNote, startText, stateOf } from "../subscribe/describe.js";
 import { phaseAt, timingOf } from "../subscribe/schedule.js";
 import {
   formatBytes,
@@ -248,6 +248,12 @@ function draftCard(t: Talk, token: string, a: DraftedAction): Card {
   const kinds = new Set(tasks.map((x) => kindOf(t.deps, x)));
   const kind = task && kindOf(t.deps, task);
   const landing = landingOf({ mediaType: prep.mediaType, tmdbId: prep.tmdbId, season: d.season, title, year: prep.year, subPath: d.subPath });
+  // 首选那家找不到时换到哪：设置里这一类配的备用；和选的任务同一家、续追更的不说
+  const fb = prep.fallback;
+  const fbPath = fb ? `${fb.originPath}/${landingOf({ mediaType: prep.mediaType, tmdbId: prep.tmdbId, season: d.season, title, year: prep.year, subPath: fb.subPath })}` : "";
+  const fbFollowed = fb ? prep.follows.filter((f) => f.taskId === fb.taskId).map((f) => shortName(f.name, 24)) : [];
+  const fbText = fallbackPreviewText(fb, kind, tv && d.followId !== "", fbPath, fbFollowed);
+  const fbBroken = Boolean(fb?.problem);
 
   const warnings = [
     taken ? (tv ? `第 ${d.season} 季已经订了` : "这部已经订了") : "",
@@ -255,6 +261,7 @@ function draftCard(t: Talk, token: string, a: DraftedAction): Card {
     owned.length > 0 ? `${ownedNote(tv, d.mode, d.followId !== "")}（${owned.slice(0, 2).map((o) => shortName(o.path, 60)).join("、")}）` : "",
     growing.length > 0 ? `这部剧已经在追了（「${growing.map((f) => shortName(f.name, 24)).join("」「")}」），它的分享自己会更新；再订会另建一条追更，同样的集可能存两份` : "",
     t.deps.resourceSearchConfigured() ? "" : "还没配资源搜索，订得上，但不会去找：到设置页「资源搜索」填 PanSou 的地址",
+    fbBroken ? fbText : "",
   ].filter(Boolean);
   const lines = [
     `📌 <b>${esc(nameOf({ mediaType: prep.mediaType, title, season: d.season }))}</b>${prep.year ? ` (${prep.year})` : ""}`,
@@ -263,7 +270,7 @@ function draftCard(t: Talk, token: string, a: DraftedAction): Card {
     `上线：<b>${d.airFrom ? airText(d) : "没填"}</b>，${phaseAt(timing, now) === "waiting" ? startText(timingOf(timing).startAt) : "订了就开始找"}`,
     ...(d.airSource ? [`<i>${esc(d.airSource)}${d.airFrom ? "" : "；知道的话点「上线时间」填"}</i>`] : []),
     d.followId ? `存到：续到追更「<b>${esc(frozen?.name ?? "")}</b>」，跟着它原来的位置，只存它没见过的` : `存到：<b>${esc(`${task?.originPath ?? "（任务没了，重新选）"}/${landing}`)}</b>`,
-    ...(kinds.size > 1 && kind ? [`只找 ${KIND_LABEL[kind]}的分享：跟着存到的任务走`] : []),
+    ...(fbText && !fbBroken ? [esc(fbText)] : kinds.size > 1 && kind ? [`只找 ${KIND_LABEL[kind]}的分享：跟着存到的任务走`] : []),
     `找到以后：${MODE_TEXT[d.mode]}`,
     ...(tv && !d.followId ? ["存了第一批就转成追更，接着追新集"] : []),
     ...(warnings.length ? ["", ...warnings.map((w) => `⚠️ ${esc(w)}`)] : []),
@@ -305,7 +312,9 @@ function taskCard(t: Talk, token: string, d: SubscribeDraft, page: number): Card
   return {
     text: [
       `📁 <b>${esc(d.prep.title)}</b> 存到哪个任务的目录？选完还能进子文件夹，里面会再建一层「片名 (年份)」。`,
-      ...(new Set(tasks.map((x) => kindOf(t.deps, x))).size > 1 ? ["任务是哪家网盘的，就只找哪家的分享。"] : []),
+      ...(new Set(tasks.map((x) => kindOf(t.deps, x))).size > 1
+        ? [d.prep.fallback ? "任务是哪家网盘的，就先找哪家的分享；找不到时按设置页「订阅」里配的换另一家。" : "任务是哪家网盘的，就只找哪家的分享。"]
+        : []),
       ...(pages > 1 ? [`第 ${at + 1}/${pages} 页`] : []),
     ].join("\n"),
     buttons: [
@@ -421,9 +430,12 @@ function subscriptionCard(t: Talk, s: SubscriptionSummary, lead = ""): Card {
     "",
   ];
   if (state === "done") {
-    if (s.result?.code) lines.push(`${s.result.total} 个文件 → ${esc(s.result.target)}`, `来自：${esc(shortName(s.result.title, 80))}`);
+    const via = s.result?.fallback ? `（备用的${KIND_LABEL[s.result.fallback.kind]}）` : "";
+    if (s.result?.code) lines.push(`${s.result.total} 个文件 → ${esc(s.result.target)}${via}`, `来自：${esc(shortName(s.result.title, 80))}`);
   } else {
-    lines.push(`上线：${airText(s)}`, `存到：${esc(where)}`, `找到以后：${MODE_TEXT[s.mode]}`);
+    lines.push(`上线：${airText(s)}`, `存到：${esc(where)}`);
+    if (s.fallbackPlan) lines.push(`找不到时：${esc(fallbackStatusText(s.fallbackPlan))}`);
+    lines.push(`找到以后：${MODE_TEXT[s.mode]}`);
     if (last && last.text !== s.lastError) lines.push(`最近一次（${relative(last.at)}）：${esc(shortName(last.text, 300))}`);
   }
 
@@ -431,7 +443,7 @@ function subscriptionCard(t: Talk, s: SubscriptionSummary, lead = ""): Card {
   const shown = state === "done" ? [] : s.pending.slice(0, CANDIDATES_SHOWN);
   if (shown.length > 0) lines.push("", "<b>等你确认的：</b>");
   shown.forEach((c, i) => {
-    const about = [`${c.total} 个文件`, formatBytes(c.bytes), ...(c.resolution ? [c.resolution] : [])].join(" · ");
+    const about = [`${c.total} 个文件`, formatBytes(c.bytes), ...(c.resolution ? [c.resolution] : []), ...(c.fallback ? [`备用的${KIND_LABEL[c.fallback.kind]}`] : [])].join(" · ");
     lines.push(`${i + 1}. ${esc(shortName(c.title || c.shareTitle, 80))}${c.source ? `（${esc(shortName(c.source, 24))}）` : ""}`, `   ${about}`, `   <i>${esc(shortName(c.evidence, 120))}</i>`);
     const data = `${s.id}:${c.code}`;
     // 回调数据最多 64 字节：放不下的只列出来，到网页点

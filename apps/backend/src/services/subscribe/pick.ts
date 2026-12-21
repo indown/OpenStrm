@@ -50,6 +50,8 @@ export interface PickOutcome {
   candidates: PickCandidate[];
   /** 这家网盘的结果一共几条（给人看「搜到 N 条」） */
   total: number;
+  /** 合格、但这一轮轮不到打开的有几条（超出 limit 的） */
+  left: number;
   /** 各种原因筛掉了几条（kind 不计：别家网盘的不算「搜到」） */
   skipped: Partial<Record<PickSkip, number>>;
 }
@@ -166,7 +168,7 @@ export function pickCandidates(input: PickInput): PickOutcome {
   });
   // 新发的在前；没有日期的排最后，同样新旧的保持搜索结果里的先后（PanSou 按它的分数排好了）
   picked.sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? "") || a.order - b.order);
-  return { candidates: picked.slice(0, input.limit).map(({ order: _order, ...c }) => c), total, skipped };
+  return { candidates: picked.slice(0, input.limit).map(({ order: _order, ...c }) => c), total, left: Math.max(0, picked.length - input.limit), skipped };
 }
 
 /** 筛掉的原因说成一句：「12 条上线前发的、3 条枪版」 */

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SCHEDULE, intervalOf, localDayStart, missingDue, nextCheckAt, phaseAt, timingOf } from "./schedule.js";
+import { SCHEDULE, fallbackOpensAt, intervalOf, localDayStart, missingDue, nextCheckAt, phaseAt, timingOf } from "./schedule.js";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -133,4 +133,14 @@ test("没找成：先隔半小时，再翻倍，最长不超过这个阶段平�
   assert.deepEqual(hours(d20 + 5 * DAY), [0.5, 1, 2, 4, 6, 6, 6, 6], "6 小时一次");
   assert.deepEqual(hours(d20 + 20 * DAY), [0.5, 1, 2, 4, 8, 16, 24, 24], "一天一次");
   assert.equal(nextCheckAt(s, day(2026, 12, 1), 3, fixed), d20 - SCHEDULE.LEAD_MS, "还没到时间的照旧排在开始时间");
+});
+
+test("几时起连备用网盘一起找：上线那天 0 点往后等够；订的时候早就上线了、没填日期的从订阅那一刻算；0 是不等", () => {
+  const d20 = day(2026, 12, 20);
+  assert.equal(fallbackOpensAt(sub({ airFrom: "2026-12-20" }), 24), d20 + DAY, "确切日期：上线那天 0 点起等 1 天");
+  assert.equal(fallbackOpensAt(sub({ airFrom: "2026-12-20", airTo: "2026-12-31" }), 6), d20 + 6 * HOUR, "一段时间：从第一天算");
+  assert.equal(fallbackOpensAt(sub(), 24), CREATED + DAY, "没填日期：从订阅那一刻算");
+  assert.equal(fallbackOpensAt(sub({ airFrom: "2024-04-16" }), 72), CREATED + 3 * DAY, "订的时候早就上线了：首选也得单独找够");
+  assert.equal(fallbackOpensAt(sub({ airFrom: "2026-12-20" }), 0), d20, "不等：上线那天起两家一起找");
+  assert.equal(fallbackOpensAt(sub({ airFrom: "2026-12-20", resumedAt: d20 + 30 * DAY }), 24), d20 + DAY, "点过「继续」的不重新等");
 });

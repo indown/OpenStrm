@@ -253,6 +253,13 @@
       "when": 1797864302001,
       "tag": "0035_follow_organize",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1797882770493,
+      "tag": "0036_subscription_fallback",
+      "breakpoints": true
     }
   ]
 }

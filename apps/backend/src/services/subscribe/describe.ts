@@ -1,7 +1,9 @@
 /**
  * 一条订阅的现状怎么说、按什么先后排：智能体工具和 Telegram 共用（网页在前端 lib/subscribe.ts，有自己的排版）。
  */
-import type { SubscriptionMode, SubscriptionSummary } from "@openstrm/shared";
+import type { SubscribePrepare, SubscriptionFallbackOff, SubscriptionFallbackPlan, SubscriptionMode, SubscriptionSummary } from "@openstrm/shared";
+import { KIND_LABEL } from "../drive/registry.js";
+import { fallbackFollowedText, hoursText } from "./fallback.js";
 import { SCHEDULE } from "./schedule.js";
 
 /** 本机时区的 2026-12-17 18:00 */
@@ -56,4 +58,35 @@ export function ownedNote(tv: boolean, mode: SubscriptionMode, continues: boolea
   if (continues) return `${have}。续到追更时不看本地，只看追更见过没有，没见过的会存`;
   if (mode === "ask") return `${have}。找到了照样会先问，点头就会再存一份`;
   return tv ? `${have}，自动模式也会先问` : `${have}，把握大的到时候不会再存`;
+}
+
+const labelOf = (kind: string): string => KIND_LABEL[kind as keyof typeof KIND_LABEL] ?? kind;
+
+/** 已有的订阅，首选那家找不到时怎么办：「2026-12-22 00:00 起也找夸克网盘，存进 qm/沙丘2 (2024)」 */
+export function fallbackStatusText(plan: SubscriptionFallbackPlan, now = Date.now()): string {
+  const when = plan.opensAt <= now ? "也在找" : `${minuteText(plan.opensAt)} 起也找`;
+  return `${when}${labelOf(plan.kind)}，存进 ${plan.path}`;
+}
+
+/** 不换网盘的原因，说给人 / 模型听 */
+export const FALLBACK_OFF_TEXT: Record<SubscriptionFallbackOff, string> = {
+  off: "这一条设成了不换网盘",
+  follow: "续到已有的追更，一部剧留在一家网盘，不换",
+  unset: "设置里没配备用网盘",
+  gone: "设置里配的备用任务用不了（不在了、账号不能转存分享，或者缺 strm 配置）",
+  same: "设置里配的备用任务和这一条在同一家网盘，换了也是同一批分享",
+};
+
+/**
+ * 订之前说「找不到时」：fb 是设置里这一类配的备用，primaryKind 是选的任务那家，path 是备用的完整落点。
+ * 和选的任务同一家、续追更的不换，不用说；配的任务用不了的说一句；没配是空串。followed 是这部剧在备用任务里已有的追更
+ */
+export function fallbackPreviewText(fb: SubscribePrepare["fallback"], primaryKind: string | undefined, continuesFollow: boolean, path: string, followed: readonly string[] = []): string {
+  if (!fb) return "";
+  if (fb.problem) return `设置里配的备用任务用不了：${fb.problem}`;
+  if (continuesFollow || !fb.kind || fb.kind === primaryKind) return "";
+  const head = primaryKind ? `${labelOf(primaryKind)}上找不到时` : "找不到时";
+  const wait = fb.afterHours > 0 ? `上线 ${hoursText(fb.afterHours)}后还没有能存的，` : "";
+  const twice = followed.length > 0 ? `。${fallbackFollowedText(followed, fb.kind)}，找到了会先问` : "";
+  return `${head}：${wait}也去${labelOf(fb.kind)}找，存进 ${path}${twice}`;
 }

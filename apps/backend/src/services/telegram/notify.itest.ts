@@ -218,6 +218,37 @@ test("订阅：等你确认的带两个按钮；入库了、本地已有、还�
   assert.equal(await notify({ type: "subscribe-missing", id: "s1", name: "沙丘2", days: 14 }), false);
 });
 
+test("订阅：备用网盘上找到的候选、存进备用网盘的入库，通知里说是哪家、存到哪", async () => {
+  const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
+  setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));
+  try {
+    const id = "0b9d3c1e-7a52-4f0e-9c1d-2f6a8b4e5d12";
+    assert.equal(
+      await notify({
+        type: "subscribe-candidate",
+        id,
+        name: "沙丘2",
+        code: "qdune",
+        title: "沙丘2 1080p",
+        total: 1,
+        files: ["沙丘2.mkv"],
+        evidence: "片名和年份都对得上",
+        size: "6.0 GB",
+        fallback: { drive: "夸克网盘", path: "qm/沙丘2 (2024)" },
+      }),
+      true,
+    );
+    assert.match(withButtons[0].text, /6\.0 GB：沙丘2\.mkv\n在备用的夸克网盘上找到的，存进 qm\/沙丘2 \(2024\)\n要转存吗？/);
+  } finally {
+    setButtonSender(null);
+  }
+  assert.equal(
+    await notify({ type: "subscribe-done", id: "s3", name: "沙丘2", files: ["沙丘2.mkv"], total: 1, target: "qm/沙丘2 (2024)", generated: 1, link: "沙丘2 1080p", fallback: "夸克网盘" }),
+    true,
+  );
+  assert.match(sent.at(-1)!.text, /订阅入库了<\/b>（存进了备用的夸克网盘）\n沙丘2\n/);
+});
+
 test("追更失效 / 停更：配了资源搜索就带「搜替代资源」按钮，没配就是普通通知", async () => {
   const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
   setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));

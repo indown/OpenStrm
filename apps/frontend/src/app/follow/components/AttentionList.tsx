@@ -10,7 +10,7 @@ import type { ShareFollowSummary, SubscriptionSummary } from "@openstrm/shared";
 import { Button } from "@/components/ui/button";
 import { WorkPoster } from "@/components/work-poster";
 import { RELATION_META } from "@/lib/follow";
-import { airLabel, laterText, subscriptionName, type Attention } from "@/lib/subscribe";
+import { airLabel, allAsk, candidateOrder, laterText, subscriptionName, type Attention } from "@/lib/subscribe";
 import type { Subscriptions } from "../use-subscriptions";
 import { CandidateRow, candidateOf } from "./CandidateRow";
 
@@ -102,8 +102,8 @@ function AttentionRow({ item, subscriptions, followBusy, onFollowPending, onOpen
     case "pick": {
       const s = item.sub;
       const n = s.pending.length;
-      // 证据强的排前面：一律先问的订阅里，最可能要的那条在最上面
-      const pending = [...s.pending].sort((a, b) => Number(b.strong) - Number(a.strong));
+      // 首选那家的在前（优先级），同一家里证据强的在前：一律先问的订阅里，最可能要的那条在最上面
+      const pending = [...s.pending].sort(candidateOrder);
       return (
         <Row
           work={
@@ -111,7 +111,7 @@ function AttentionRow({ item, subscriptions, followBusy, onFollowPending, onOpen
               posterUrl={s.posterUrl}
               mediaType={s.mediaType}
               name={subscriptionName(s)}
-              notes={[airLabel(s), n >= CANDIDATES_FULL ? `攒满 ${n} 条，处理几条再找` : s.mode === "ask" ? `找到 ${n} 条，等你确认` : `找到 ${n} 条拿不准的`]}
+              notes={[airLabel(s), n >= CANDIDATES_FULL ? `攒满 ${n} 条，处理几条再找` : allAsk(s) ? `找到 ${n} 条，等你确认` : `找到 ${n} 条拿不准的`]}
               onOpen={() => onOpen(s)}
             />
           }

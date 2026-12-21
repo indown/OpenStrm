@@ -582,6 +582,44 @@ test("PUT /api/settings：订阅偏好的不要的词同屏蔽词一个规矩；
   }
 });
 
+test("PUT /api/settings：订阅的备用网盘——电影、剧集各一个任务和子目录，等多久是 0～720 的整数小时", async () => {
+  const fallback = { movie: { taskId: "tq", subPath: "电影" }, tv: { taskId: "tqt" }, afterHours: 0 };
+  const ok = await call("PUT", "/api/settings", { subscribe: { fallback } });
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.deepEqual(readAppSettings().subscribe?.fallback, fallback);
+  // 任务在不在不在这里拦：任务删了设置还留着，订阅那边当没配、界面上说一句
+  assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: { movie: { taskId: "没有这个任务" } } } })).statusCode, 200);
+  for (const bad of [{ movie: { taskId: "" } }, { movie: { taskId: "tq", subPath: "x".repeat(501) } }, { afterHours: -1 }, { afterHours: 1.5 }, { afterHours: 721 }]) {
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: bad } })).statusCode, 400, JSON.stringify(bad));
+  }
+});
+
+test("PUT /api/settings：订阅的备用网盘刚配上，已有的订阅下一次提前，不等平时的下一次；存别的设置不动（评审）", async () => {
+  const { insertSubscription, getSubscription, deleteSubscription } = await import("../db/repositories/subscriptions.js");
+  const [tasks, accounts] = [listTasks(), listAccounts()];
+  const task = (id: string, account: string, accountType: string) => ({ id, account, accountType, originPath: id, targetPath: id, strmPrefix: "/mnt" });
+  await call("PUT", "/api/settings", { subscribe: {} });
+  replaceAccounts([{ accountType: "115", name: "sub115", cookie: "UID=1_D1_1; CID=x; SEID=x" }, { accountType: "quark", name: "subq", cookie: "x=1" }]);
+  replaceTasks([task("sub-m", "sub115", "115"), task("sub-q", "subq", "quark")]);
+  const day = 86_400_000;
+  const later = Date.now() + day;
+  insertSubscription({
+    id: "sub-fb", mediaType: "movie", tmdbId: 693134, season: 0, title: "沙丘2", originalTitle: "", year: "2024", posterUrl: "", titles: ["沙丘2"], years: ["2024"], keyword: "", airFrom: "", airTo: "",
+    taskId: "sub-m", subPath: "", mode: "auto", organize: null, followId: "", fallback: true, enabled: true, status: "idle", lastError: "", errorStreak: 0, lastCheckedAt: null, nextCheckAt: later, resumedAt: null,
+    missingNotified: false, examined: [], pending: [], result: null, recent: [], createdAt: Math.floor((Date.now() - 20 * day) / 1000), updatedAt: 0,
+  });
+  try {
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { prefer: "1080p" } })).statusCode, 200);
+    assert.equal(getSubscription("sub-fb")!.nextCheckAt, later);
+    assert.equal((await call("PUT", "/api/settings", { subscribe: { fallback: { movie: { taskId: "sub-q" } } } })).statusCode, 200);
+    assert.ok(getSubscription("sub-fb")!.nextCheckAt <= Date.now(), "等的 1 天早过了：马上找");
+  } finally {
+    deleteSubscription("sub-fb");
+    replaceTasks(tasks);
+    replaceAccounts(accounts);
+  }
+});
+
 test("PUT /api/settings：PanSou 换了地址、密码还是掩码，存着的密码不跟着去新地址（清掉）；地址只是多了 / 或 /api 不算换", async () => {
   await call("PUT", "/api/settings", { pansou: { baseUrl: "http://pansou:8888", username: "admin", password: "pansou-pw-1234" } });
   const masked = (await call("GET", "/api/settings")).json().pansou;

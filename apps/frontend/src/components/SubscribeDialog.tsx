@@ -18,7 +18,20 @@ import { WorkPoster } from "@/components/work-poster";
 import { api, type TaskRow } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/axios";
 import { accountLabel } from "@/lib/drive";
-import { airInput, dateModeOf, defaultTaskId, ownedNote, phaseView, subscriptionName, suggestedAir, tmdbStatusLabel, type DateMode } from "@/lib/subscribe";
+import {
+  airInput,
+  dateModeOf,
+  defaultTaskId,
+  driveName,
+  fallbackChoice,
+  ownedNote,
+  phaseView,
+  subscriptionName,
+  suggestedAir,
+  tmdbStatusLabel,
+  waitText,
+  type DateMode,
+} from "@/lib/subscribe";
 
 /** 从哪一部订：资源搜索页的 TMDB 候选 */
 export interface SubscribeTarget {
@@ -40,6 +53,8 @@ const schema = z
     mode: z.enum(["auto", "ask"]),
     organize: z.enum(["task", "on", "off"]),
     followId: z.string(),
+    /** 首选那家找不到时换到设置里配的备用网盘 */
+    fallback: z.boolean(),
     keyword: z.string().max(100, "最多 100 个字"),
   })
   .superRefine((v, ctx) => {
@@ -49,7 +64,7 @@ const schema = z
 
 type Values = z.infer<typeof schema>;
 
-const EMPTY: Values = { season: "", dateMode: "none", airFrom: "", airTo: "", taskId: "", subPath: "", mode: "auto", organize: "task", followId: "", keyword: "" };
+const EMPTY: Values = { season: "", dateMode: "none", airFrom: "", airTo: "", taskId: "", subPath: "", mode: "auto", organize: "task", followId: "", fallback: true, keyword: "" };
 
 /** 上次订的时候选的任务（电影、剧集各记一个）：下次默认还是它 */
 const lastTaskKey = (mediaType: "movie" | "tv") => `openstrm.subscribe.task.${mediaType}`;
@@ -124,6 +139,7 @@ export function SubscribeDialog({
           organize: organizeOf(editing.organize),
           // 原来要续的那条追更已经被删了（不在 TMDB 那份给的同一部的追更里）：当没选，不然每次保存都带着一个不存在的 id
           followId: !p || p.follows.some((f) => f.id === editing.followId) ? editing.followId : "",
+          fallback: editing.fallback,
           keyword: editing.keyword,
         });
         return;
@@ -151,6 +167,10 @@ export function SubscribeDialog({
   const frozenFollows = followsHere.filter((f) => f.frozen);
   const otherFollows = followsHere.filter((f) => !f.frozen);
   const task = tasks?.find((t) => t.id === taskId);
+  /** 首选那家（选的任务那家）找不到时换不换：设置里这一类配的备用；同一家、续追更的不换 */
+  const fallback = fallbackChoice(prep?.fallback, task?.accountType, tv && followId !== "");
+  /** 这部剧在备用任务里已有的追更：再从备用存会另建一条 */
+  const fallbackFollows = fallback.kind === "on" ? (prep?.follows.filter((f) => f.taskId === fallback.fb.taskId) ?? []) : [];
 
   /** 换了季：日期换成那一季的（TMDB 有的话） */
   const pickSeason = (v: string) => {
@@ -181,6 +201,7 @@ export function SubscribeDialog({
       mode: v.mode,
       organize: v.organize === "task" ? null : v.organize === "on",
       keyword: v.keyword.trim(),
+      fallback: v.fallback,
       ...(tv ? { followId: v.followId } : {}),
     };
     try {
@@ -407,6 +428,34 @@ export function SubscribeDialog({
                     已有追更「{otherFollows.map((f) => f.name).join("」「")}」：夸克的分享会自己更新，新的一季放进同一个分享时它自己会存；这里找到别的链接会另建一条追更。
                   </p>
                 )}
+
+                {fallback.kind === "on" && (
+                  <FormField
+                    control={form.control}
+                    name="fallback"
+                    render={({ field }) => (
+                      <label className="flex cursor-pointer items-start gap-2 rounded-md border p-3">
+                        <Checkbox className="mt-0.5" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
+                        <span className="min-w-0 space-y-0.5">
+                          <span className="block text-sm font-medium">
+                            {driveName(task?.accountType) ? `${driveName(task?.accountType)}上` : ""}找不到时换{driveName(fallback.fb.kind)}
+                          </span>
+                          <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                            {fallback.fb.afterHours > 0 ? `${dateMode === "none" ? "订了" : "上线"} ${waitText(fallback.fb.afterHours)}后还没有能存的，` : ""}
+                            也去{driveName(fallback.fb.kind)}找，存进 {[fallback.fb.originPath, fallback.fb.subPath, work ? `${work.title}${work.year ? ` (${work.year})` : ""}` : "", tv ? `Season ${season || "N"}` : ""].filter(Boolean).join("/")}
+                            ；{driveName(task?.accountType) || "这一家"}有了仍然先要它。strm 生成在那个任务的本地目录，Emby 要能看到它。
+                          </span>
+                          {fallbackFollows.length > 0 && (
+                            <span className="block text-xs text-warning [overflow-wrap:anywhere]">
+                              这部剧在{driveName(fallback.fb.kind)}已经在追（「{fallbackFollows.map((f) => f.name).join("」「")}」）：那边找到的会先问你，再存会另建一条追更，同样的集可能存两份。
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    )}
+                  />
+                )}
+                {fallback.kind === "off" && <p className="text-xs text-muted-foreground">{fallback.reason}</p>}
 
                 <FormField
                   control={form.control}

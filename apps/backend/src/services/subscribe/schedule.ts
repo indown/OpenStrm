@@ -101,6 +101,18 @@ export function intervalOf(phase: SubscriptionPhase): number | null {
   }
 }
 
+/** 首选网盘单独找多久（小时），设置里没填时 */
+export const FALLBACK_AFTER_HOURS = 24;
+
+/**
+ * 从什么时候起连备用网盘一起找（ms）：上线那天 0 点（一段时间的是第一天）往后 afterHours；订的时候已经过了上线日、没填日期的，
+ * 从订阅那一刻算——首选至少要单独找过这么久。改日期、点「继续」不重新等：首选一直在找，没理由再让它一遍
+ */
+export function fallbackOpensAt(s: Pick<Subscription, "airFrom" | "createdAt">, afterHours: number): number {
+  const from = localDayStart(s.airFrom);
+  return Math.max(from ?? 0, s.createdAt * 1000) + Math.max(0, afterHours) * HOUR;
+}
+
 /** 过了上线日这么久还没找到，该提醒一次了 */
 export function missingDue(s: Pick<Subscription, "airFrom" | "airTo" | "createdAt" | "resumedAt">, now: number): boolean {
   return now - timingOf(s).dueAt >= SCHEDULE.MISSING_DAYS * DAY;

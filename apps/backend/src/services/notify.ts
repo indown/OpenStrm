@@ -78,9 +78,26 @@ export type NotifyEvent =
       follow?: string;
       followMode?: "created" | "continued";
       note?: string;
+      /** 首选那家找不到、存进了备用网盘：那家的名字（「夸克网盘」） */
+      fallback?: string;
     }
-  /** 订阅找到一条等人确认的（证据不够强，或订阅设的是一律先问）。title 是帖子标题（第三方写的）；id + code 给「转存」「不是这个」按钮用 */
-  | { type: "subscribe-candidate"; id: string; name: string; code: string; title: string; total: number; files: string[]; evidence: string; size: string; source?: string }
+  /**
+   * 订阅找到一条等人确认的（证据不够强，或订阅设的是一律先问）。title 是帖子标题（第三方写的）；id + code 给「转存」「不是这个」按钮用。
+   * fallback：在备用网盘上找到的，点了「转存」存到哪
+   */
+  | {
+      type: "subscribe-candidate";
+      id: string;
+      name: string;
+      code: string;
+      title: string;
+      total: number;
+      files: string[];
+      evidence: string;
+      size: string;
+      source?: string;
+      fallback?: { drive: string; path: string };
+    }
   /** 过了上线日这么多天还没找到（提醒一次） */
   | { type: "subscribe-missing"; id: string; name: string; days: number }
   /** 太久没找到，订阅停了 */

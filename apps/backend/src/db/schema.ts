@@ -413,6 +413,8 @@ export const subscriptions = sqliteTable(
     /** 转存后整理：null 跟任务设置 */
     organize: integer("organize", { mode: "boolean" }),
     followId: text("follow_id").notNull().default(""),
+    /** 首选那家找不到时换到设置里的备用网盘；存到哪按设置现算，这里只记这一条换不换。老订阅默认换 */
+    fallback: integer("fallback", { mode: "boolean" }).notNull().default(true),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     status: text("status").notNull().default("idle"),
     lastError: text("last_error").notNull().default(""),

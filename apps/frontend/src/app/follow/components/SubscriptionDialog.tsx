@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { StatusBadge } from "@/components/status-badge";
 import { WorkPoster } from "@/components/work-poster";
 import { fmtTime, fmtWhen } from "@/lib/format";
-import { airLabel, isFailing, landingText, laterText, phaseView, subscriptionName } from "@/lib/subscribe";
+import { airLabel, candidateOrder, driveName, fallbackOffText, fallbackWhen, isFailing, landingText, laterText, phaseView, subscriptionName } from "@/lib/subscribe";
 import { cn } from "@/lib/utils";
 import { CandidateRow, candidateOf } from "./CandidateRow";
 
@@ -69,7 +69,9 @@ function Detail({ s, busy, originPath, followName, onCheck, onToggle, onEdit, on
   /** 下次什么时候自己去找：等上线的、停了的上面那句已经说了 */
   const later = laterText(s.nextCheckAt);
   const next = done || checking || !s.enabled || waiting ? "" : isFailing(s) ? `${later}会自己再试` : later === "马上" ? "马上会再找一次" : `下次${later}`;
-  const pending = done ? [] : [...s.pending].sort((a, b) => Number(b.strong) - Number(a.strong));
+  const pending = done ? [] : [...s.pending].sort(candidateOrder);
+  /** 首选那家找不到时：换到哪、几时起；不换的说原因（设置里没配的不说） */
+  const fallback = done ? "" : s.fallbackPlan ? `${fallbackWhen(s.fallbackPlan)}，存进 ${s.fallbackPlan.path}` : fallbackOffText(s.fallbackOff);
   return (
     <>
       <DialogHeader>
@@ -132,8 +134,16 @@ function Detail({ s, busy, originPath, followName, onCheck, onToggle, onEdit, on
             </Field>
           )}
           <Field name="存到">
-            <span className="[overflow-wrap:anywhere]">{done && s.result?.target ? s.result.target : followName ? `追更「${followName}」存的地方，上线后续到它上面` : originPath === undefined ? "…" : landingText(s, originPath)}</span>
+            <span className="[overflow-wrap:anywhere]">
+              {done && s.result?.target ? s.result.target : followName ? `追更「${followName}」存的地方，上线后续到它上面` : originPath === undefined ? "…" : landingText(s, originPath)}
+              {done && s.result?.fallback && <span className="text-muted-foreground">（存进了备用的{driveName(s.result.fallback.kind)}）</span>}
+            </span>
           </Field>
+          {fallback && (
+            <Field name="找不到时">
+              <span className={cn("[overflow-wrap:anywhere]", !s.fallbackPlan && "text-muted-foreground")}>{fallback}</span>
+            </Field>
+          )}
           {done && s.result?.code && s.result.total > 0 && (
             <Field name="存了什么">
               <span title={s.result.files.join("\n")}>

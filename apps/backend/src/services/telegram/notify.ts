@@ -158,13 +158,15 @@ function render(event: NotifyEvent): string {
       const follow =
         event.followMode === "created" ? `\n已转成追更「${esc(event.follow ?? "")}」，之后的集接着追` : event.followMode === "continued" ? `\n已续到追更「${esc(event.follow ?? "")}」` : "";
       const note = event.note ? `\n⚠️ ${esc(event.note)}` : "";
-      return `🎬 <b>订阅入库了</b>\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm\n来自：${esc(event.link)}${follow}${note}`;
+      const via = event.fallback ? `（存进了备用的${esc(event.fallback)}）` : "";
+      return `🎬 <b>订阅入库了</b>${via}\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm\n来自：${esc(event.link)}${follow}${note}`;
     }
     case "subscribe-candidate": {
       const shown = event.files.map(esc).join("、");
       const more = event.total > event.files.length ? ` 等 ${event.total} 个` : "";
       const from = event.source ? `（${esc(event.source)}）` : "";
-      return `🔎 <b>订阅：找到一条，等你确认</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}\n要转存吗？`;
+      const where = event.fallback ? `\n在备用的${esc(event.fallback.drive)}上找到的，存进 ${esc(event.fallback.path)}` : "";
+      return `🔎 <b>订阅：找到一条，等你确认</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}${where}\n要转存吗？`;
     }
     case "subscribe-missing":
       return `⏳ <b>订阅：还没找到</b>\n${esc(event.name)}\n过了上线时间 ${event.days} 天还没找到合格的资源，之后每天找一次。日期不对的话打开改一下（网页上在「追更」页）。`;

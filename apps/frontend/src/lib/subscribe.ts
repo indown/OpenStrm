@@ -3,8 +3,17 @@
  * 追更页上「等你处理」收哪些事、「等上线」那条时间轴怎么分段。
  * 追更页和订阅弹框共用，别各写各的。阶段由后端按服务器时间算好（phase），这里只管说成人话
  */
-import type { ShareFollowSummary, SubscribePrepare, SubscriptionPhase, SubscriptionSummary } from "@openstrm/shared";
+import type {
+  ShareFollowSummary,
+  SubscribePrepare,
+  SubscriptionCandidate,
+  SubscriptionFallbackOff,
+  SubscriptionFallbackPlan,
+  SubscriptionPhase,
+  SubscriptionSummary,
+} from "@openstrm/shared";
 import type { StatusTone } from "@/components/status-badge";
+import { DRIVE_FULL_LABEL } from "@/lib/drive";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -79,7 +88,7 @@ export function phaseView(s: SubscriptionSummary, now = Date.now()): PhaseView {
   }
   if (s.status === "error") return { label: "出错", tone: "danger", detail: s.lastError };
   if (s.pending.length > 0) {
-    return { label: "等你确认", tone: "warning", detail: s.mode === "ask" ? `找到 ${s.pending.length} 条，等你确认` : `找到 ${s.pending.length} 条拿不准的，看一眼再存` };
+    return { label: "等你确认", tone: "warning", detail: allAsk(s) ? `找到 ${s.pending.length} 条，等你确认` : `找到 ${s.pending.length} 条拿不准的，看一眼再存` };
   }
   const every = intervalText(s.intervalMinutes);
   const from = localDayStart(s.airFrom);
@@ -409,3 +418,66 @@ const TMDB_STATUS: Record<string, string> = {
 };
 
 export const tmdbStatusLabel = (status: string): string => TMDB_STATUS[status] ?? status;
+
+/* ------------------------------- 首选网盘找不到时换一家 ------------------------------- */
+
+/**
+ * 候选不全是「拿不准的」：一律先问的；或者里面有备用网盘上找到的（首选那家有拿不准的在等人时，备用那家把握大的也先问）。
+ * 这时说「找到 N 条，等你确认」
+ */
+export const allAsk = (s: Pick<SubscriptionSummary, "mode" | "pending">): boolean => s.mode === "ask" || s.pending.some((p) => p.fallback);
+
+/** 网盘的全名：「夸克网盘」「115 网盘」 */
+export const driveName = (kind: string | null | undefined): string => (kind ? (DRIVE_FULL_LABEL[kind as keyof typeof DRIVE_FULL_LABEL] ?? kind) : "");
+
+/** 等多久说成人话：24 → 1 天，6 → 6 小时（和后端 subscribe/fallback.ts 一个口径） */
+export function waitText(hours: number): string {
+  return hours > 0 && hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小时`;
+}
+
+/** 「12 月 22 日 00:00」，不是今年的带上年份 */
+function clockLabel(ms: number, now: number): string {
+  const d = new Date(ms);
+  const md = `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.getFullYear() === new Date(now).getFullYear() ? md : `${d.getFullYear()} 年 ${md}`;
+}
+
+/** 已有订阅的「找不到时」：「12 月 22 日 00:00 起也找夸克网盘」，到了的是「也在找夸克网盘」 */
+export function fallbackWhen(plan: Pick<SubscriptionFallbackPlan, "kind" | "opensAt">, now = Date.now()): string {
+  return plan.opensAt <= now ? `也在找${driveName(plan.kind)}` : `${clockLabel(plan.opensAt, now)} 起也找${driveName(plan.kind)}`;
+}
+
+/** 不换网盘的原因，给人看；设置里没配的不用说（大多数人没配），是空串 */
+export function fallbackOffText(off: SubscriptionFallbackOff | null): string {
+  switch (off) {
+    case "off":
+      return "这一条设成了不换网盘";
+    case "follow":
+      return "续到已有的追更，一部剧留在一家网盘，不换";
+    case "gone":
+      return "设置页「订阅」里配的备用任务用不了（删了、账号不能转存，或者缺 strm 配置）";
+    case "same":
+      return "设置页「订阅」里配的备用任务和这一条在同一家网盘，不换";
+    default:
+      return "";
+  }
+}
+
+/**
+ * 订阅弹框里换不换：fb 是设置里这一类配的备用，primaryKind 是选的任务那家。
+ * none：没配，不说；off：不换，reason 说为什么；on：能换，弹框给勾选框
+ */
+export type FallbackChoice = { kind: "none" } | { kind: "off"; reason: string } | { kind: "on"; fb: NonNullable<SubscribePrepare["fallback"]> };
+
+export function fallbackChoice(fb: SubscribePrepare["fallback"] | undefined, primaryKind: string | undefined, continuesFollow: boolean): FallbackChoice {
+  if (!fb) return { kind: "none" };
+  if (fb.problem) return { kind: "off", reason: `设置页「订阅」里配的备用任务用不了：${fb.problem}` };
+  if (continuesFollow) return { kind: "off", reason: `续到已有的追更不换网盘：一部剧留在一家，找不到就一直找${driveName(primaryKind) ? driveName(primaryKind) : "这一家"}的` };
+  if (primaryKind && fb.kind === primaryKind) return { kind: "off", reason: `设置里配的备用任务也在${driveName(fb.kind)}，这一条不换` };
+  return { kind: "on", fb };
+}
+
+/** 等人点头的候选怎么排：首选那家的在前（优先级），同一家里证据强的在前 */
+export function candidateOrder(a: Pick<SubscriptionCandidate, "fallback" | "strong">, b: Pick<SubscriptionCandidate, "fallback" | "strong">): number {
+  return Number(Boolean(a.fallback)) - Number(Boolean(b.fallback)) || Number(b.strong) - Number(a.strong);
+}

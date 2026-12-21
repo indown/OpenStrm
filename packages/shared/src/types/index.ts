@@ -10,6 +10,8 @@ export type {
   LifeEventMode,
   PansouSettings,
   SubscribeSettings,
+  SubscribeFallbackSettings,
+  SubscribeFallbackTarget,
   LibrarySettings,
   ProxyPathMapping,
   ProxyRouteAction,
@@ -105,6 +107,8 @@ export type {
   Subscription,
   SubscriptionCandidate,
   SubscriptionExamined,
+  SubscriptionFallbackOff,
+  SubscriptionFallbackPlan,
   SubscriptionMediaType,
   SubscriptionMode,
   SubscriptionPhase,
@@ -114,6 +118,7 @@ export type {
   SubscriptionSummary,
   SubscriptionVerdict,
   SubscribePrepare,
+  SubscribePrepareFallback,
   SubscribePrepareSeason,
 } from "./subscribe.js";
 export type {
