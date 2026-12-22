@@ -120,7 +120,7 @@ export function TreeSelectDialog({ open, onOpenChange, title, description, load,
     return (
       <div key={node.id} className="select-none">
         <div
-          className={`flex items-center gap-1 px-2 py-1.5 rounded hover:bg-accent cursor-pointer ${isSelected ? "bg-brand/10 text-brand" : ""}`}
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-sm hover:bg-accent cursor-pointer ${isSelected ? "bg-brand/10 text-brand" : ""}`}
           style={{ paddingLeft: `${level * 20 + 8}px` }}
           onClick={(e) => {
             const target = e.target as HTMLElement;

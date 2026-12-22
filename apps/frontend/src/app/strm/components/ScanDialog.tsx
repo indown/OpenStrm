@@ -53,7 +53,7 @@ function FilterTab({ active, onClick, children }: { active: boolean; onClick: ()
     <button
       type="button"
       onClick={onClick}
-      className={`rounded px-2 py-1 tabular-nums ${active ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+      className={`rounded-full px-2.5 py-1 tabular-nums ${active ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
     >
       {children}
     </button>

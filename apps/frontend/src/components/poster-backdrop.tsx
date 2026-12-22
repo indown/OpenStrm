@@ -12,17 +12,18 @@
  *   - 有任务在跑时 `muted`，淡出并停住 rAF —— 这个后台里「动」的意思是「有任务在跑」，不能被背景稀释；
  *   - 窄屏、reduced-motion、页面切到后台都各有兜底。
  *
- * 层级：页面根节点套 `relative z-0`（在内容列的 bg-muted/50 之上自成一个层叠上下文），
- * 这一层放在它里面、自己是 `-z-10`：于是它在那层底色之上、在面板和文字之下。
- * 根节点是 z-0 而不是 z-10，让顶栏（sticky z-20）盖在它上面；左右两边按 sidebar-inset 的
- * 实测位置收住，不然这层 fixed 会一路铺到侧栏的导航上去。
+ * 层级：页面根节点套 `relative z-0`（在最外层的画布之上自成一个层叠上下文），
+ * 这一层放在它里面、自己是 `-z-10`：于是它在画布之上、在面板和文字之下。
+ * 根节点是 z-0 而不是 z-10，让侧栏（fixed z-10）和顶栏（sticky z-20）盖在它上面。
+ * 铺满整个窗口、一直铺到侧栏底下：侧栏是一块玻璃，墙的颜色要从它底下透上来
+ * （以前侧栏是实心的，这一层按内容列的左右边收住；现在不收了）。
  * 想让墙从表格后面透出来，那一页的面板要改成 bg-card/60 + backdrop-blur-sm。
  *
  * 几何上的坑（踩过一次）：透视里元素的 Z 一旦逼近相机距离（CSS 的 perspective 值），投影就会炸开，
  * 一张海报能被放大到几万像素宽。所以墙的尺寸按视口算、不用 scale() 放大（scale 连 Z 一起放大），
  * 倾角压在 10° / 14°：最坏情况的 Z 位移只有 perspective 的四分之一，放大倍率稳定在 0.7~1.4。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface BackdropPoster {
   /** 稳定的键，一般是目录相对路径 */
@@ -111,7 +112,6 @@ function buildColumns(posters: BackdropPoster[], count: number, planeH: number):
 }
 
 export function PosterBackdrop({ mode, posters, muted = false }: PosterBackdropProps) {
-  const rootRef = useRef<HTMLDivElement>(null);
   const trackRefs = useRef<(HTMLDivElement | null)[]>([]);
   const colRefs = useRef<(HTMLDivElement | null)[]>([]);
   /** 列在不在视口里：屏幕外的列不推——推一下，它那层模糊就得重算一遍 */
@@ -120,29 +120,7 @@ export function PosterBackdrop({ mode, posters, muted = false }: PosterBackdropP
   const enabled = useBackdropWide();
   const [reduced, setReduced] = useState(false);
   const [viewport, setViewport] = useState({ w: 1440, h: 900 });
-  /** 只铺内容列，不铺侧栏：量出内容列的左边和宽度，跟着侧栏展开 / 收起变 */
-  const [box, setBox] = useState<{ left: number; width: number } | null>(null);
   const shown = enabled && posters.length > 0;
-
-  // 要等这一层真画出来才量得到：头一次渲染 enabled 还是 false、返回的是 null，挂载时 rootRef 是空的。
-  // 用 layout effect：量完再上屏，不然头一帧会先铺满整个窗口、再跳到内容列
-  useLayoutEffect(() => {
-    if (!shown) return;
-    const host = rootRef.current?.parentElement?.closest("[data-slot=\"sidebar-inset\"]");
-    if (!host) return;
-    const measure = () => {
-      const r = host.getBoundingClientRect();
-      setBox({ left: r.left, width: r.width });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(host);
-    window.addEventListener("resize", measure);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [shown]);
 
   useEffect(() => {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -222,13 +200,14 @@ export function PosterBackdrop({ mode, posters, muted = false }: PosterBackdropP
 
   return (
     <div
-      ref={rootRef}
       aria-hidden="true"
-      className="poster-backdrop pointer-events-none fixed inset-y-0 -z-10 overflow-hidden transition-opacity duration-700"
-      style={{ opacity: muted ? 0 : 1, left: box?.left ?? 0, width: box?.width ?? "100%" }}
+      data-mode={mode}
+      className="poster-backdrop pointer-events-none fixed inset-0 -z-10 overflow-hidden transition-opacity duration-700"
+      style={{ opacity: muted ? 0 : 1 }}
     >
+      {/* 两种模式都按「侧栏底下的分量」画，内容区那一片由 globals.css 的遮罩压回各自的分量 */}
       {mode === "single" ? (
-        <div className="absolute inset-0" style={{ opacity: "var(--pb-single-opacity)" }}>
+        <div className="absolute inset-0" style={{ opacity: "var(--pb-strip-opacity)" }}>
           {/* eslint-disable-next-line @next/next/no-img-element -- 装饰图，不走 next/image 的优化和占位 */}
           <img
             src={posters[0].url}
@@ -246,7 +225,7 @@ export function PosterBackdrop({ mode, posters, muted = false }: PosterBackdropP
           style={{
             width: columnCount * (TILE_W + GAP),
             height: planeH,
-            opacity: "var(--pb-opacity)",
+            opacity: "var(--pb-strip-opacity)",
             // 先转再沿着墙自己的法线往后推（和参考实现同一套写法）
             transform: `translate(-50%, -50%) rotateX(16deg) rotateY(-14deg) translateZ(${PLANE_Z}px)`,
             transformStyle: "preserve-3d",

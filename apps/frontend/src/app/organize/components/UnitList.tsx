@@ -159,7 +159,7 @@ export function UnitList({
                   type="button"
                   title={f.hint || undefined}
                   onClick={() => setFilter(f.key)}
-                  className={`rounded px-2 py-1 tabular-nums ${filter === f.key ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground"}`}
+                  className={`rounded-full px-2.5 py-1 tabular-nums ${filter === f.key ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground"}`}
                 >
                   {f.label} {tally[f.key]}
                 </button>
@@ -372,7 +372,7 @@ function UnitCard({
                   key={`${c.mediaType}-${c.tmdbId}`}
                   type="button"
                   disabled={pending}
-                  className="inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-muted disabled:opacity-60"
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 hover:bg-muted disabled:opacity-60"
                   onClick={() => onPickCandidate({ mediaType: c.mediaType, tmdbId: c.tmdbId })}
                   title={`换成 ${c.title}${c.year ? ` (${c.year})` : ""}`}
                 >

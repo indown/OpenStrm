@@ -42,7 +42,8 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   return (
-    <Sidebar collapsible="icon">
+    // floating：侧栏是离窗口边 8px 浮着的一块玻璃（ui/sidebar.tsx），不是贴边的一条
+    <Sidebar collapsible="icon" variant="floating">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -71,7 +72,8 @@ export function AppSidebar() {
                       asChild
                       tooltip={item.title}
                       isActive={isNavActive(item, pathname)}
-                      className="data-[active=true]:bg-brand/10 data-[active=true]:text-brand data-[active=true]:hover:bg-brand/15 data-[active=true]:hover:text-brand"
+                      // 选中项：中性的半透明底，只有图标上品牌色。玻璃上颜色要省着用，一整行品牌色会把它染花
+                      className="data-[active=true]:bg-(--glass-active) data-[active=true]:[&>svg]:text-brand"
                     >
                       <Link href={item.url} onClick={closeOnMobile}>
                         <item.icon />
@@ -116,13 +118,13 @@ export function AppSidebar() {
                 href="/settings#update"
                 onClick={closeOnMobile}
                 title={`有新版本 v${update.latest}`}
-                className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums hover:bg-accent group-data-[collapsible=icon]:hidden"
+                className="flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 font-mono text-xs tabular-nums hover:bg-(--glass-active) group-data-[collapsible=icon]:hidden"
               >
                 v{appVersion}
                 <span role="img" className="size-1.5 rounded-full bg-brand" aria-label="有新版本" />
               </Link>
             ) : (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums group-data-[collapsible=icon]:hidden">v{appVersion}</span>
+              <span className="rounded-full bg-accent px-2 py-0.5 font-mono text-xs tabular-nums group-data-[collapsible=icon]:hidden">v{appVersion}</span>
             ))}
         </div>
       </SidebarFooter>

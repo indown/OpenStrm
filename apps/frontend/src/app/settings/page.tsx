@@ -1324,9 +1324,9 @@ export default function SettingsPage() {
 
             {/* 改了才出现，跟着这一列贴在视口底部：这页有 3000px 高，保存不能只待在最下面 */}
             {changes > 0 && (
-              <div className="sticky bottom-4 z-10 flex items-center gap-3 rounded-xl border bg-card/90 p-3 shadow-lg backdrop-blur-md">
+              <div className="glass sticky bottom-4 z-10 flex items-center gap-3 rounded-full py-2 pr-2 pl-5">
                 <span className="text-sm font-medium tabular-nums">{changes} 处未保存</span>
-                <kbd className="hidden rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">
+                <kbd className="hidden rounded-md bg-accent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">
                   {modKey === "⌘" ? "⌘S" : "Ctrl+S"}
                 </kbd>
                 <div className="ml-auto flex items-center gap-2">

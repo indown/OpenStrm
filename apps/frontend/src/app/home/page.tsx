@@ -820,8 +820,8 @@ function HomeContent() {
 
   return (
     <div className="relative z-0 space-y-6">
-      {/* 海报背景挂在这层 relative z-0 里面、自己是 -z-10：在内容列的底色之上、面板和文字之下，
-          侧栏（fixed z-10）和顶栏（sticky z-20）照样盖在它上面 */}
+      {/* 海报背景挂在这层 relative z-0 里面、自己是 -z-10：在最外层的画布之上、面板和文字之下，
+          侧栏（fixed z-10）和顶栏（sticky z-20）照样盖在它上面——侧栏是玻璃，墙会从它底下透上来 */}
       <PosterBackdrop mode="stream" posters={wallPosters} muted={wallMuted} />
       <PageHeader
         icon={ListChecks}

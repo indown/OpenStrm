@@ -21,7 +21,8 @@ function Command({
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        "bg-popover text-popover-foreground flex h-full w-full flex-col overflow-hidden rounded-md",
+        // 底色交给外面那层（命令面板是弹框的厚玻璃）
+        "text-popover-foreground flex h-full w-full flex-col overflow-hidden",
         className
       )}
       {...props}

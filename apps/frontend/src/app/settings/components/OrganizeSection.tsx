@@ -148,7 +148,7 @@ export function OrganizeSection({ value, onChange }: Props) {
           </FieldHint>
         </Label>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <div role="group" aria-label="媒体服务器预设" className="inline-flex rounded-md border p-0.5 text-xs">
+          <div role="group" aria-label="媒体服务器预设" className="segmented text-xs">
             {SERVERS.map((s) => (
               <button
                 key={s.key}
@@ -156,7 +156,7 @@ export function OrganizeSection({ value, onChange }: Props) {
                 aria-pressed={activeServer === s.key}
                 onClick={() => applyServer(s)}
                 title={s.hint}
-                className={`rounded px-2.5 py-1 ${activeServer === s.key ? "bg-brand/15 font-medium text-brand" : "text-muted-foreground hover:text-foreground"}`}
+                className="px-3 py-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
               >
                 {s.label}
               </button>

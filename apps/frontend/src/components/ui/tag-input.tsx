@@ -92,7 +92,7 @@ function TagInput({
         <span
           key={tag}
           data-slot="tag-input-tag"
-          className="bg-muted flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs"
+          className="bg-muted flex items-center gap-1 rounded-[0.5rem] px-1.5 py-0.5 font-mono text-xs"
         >
           {tag}
           {!disabled && (

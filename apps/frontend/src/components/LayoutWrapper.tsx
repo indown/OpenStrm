@@ -4,12 +4,10 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { CircleUserRound, CloudDownload, KeyRound, Link2Off, LogOut, Search, Share2, Telescope } from "lucide-react";
+import { CircleUserRound, CloudDownload, KeyRound, Link2Off, LogOut, Search, Share2, Telescope, type LucideIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { Separator } from "@/components/ui/separator";
-import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,8 +27,9 @@ import { inputKindOf, unsupportedInputMessage } from "@/lib/share";
 import { offlineHandoffHref } from "@/lib/offline";
 import { requestResourceSearch, searchHref } from "@/lib/resource";
 import { FEATURES } from "@/lib/features";
-import { PageCrumbs } from "@/components/page-crumbs";
+import { CrumbBack, CrumbTitle } from "@/components/page-crumbs";
 import { useModKey } from "@/hooks/use-mod-key";
+import { cn } from "@/lib/utils";
 
 // 两个弹框只在用到时才加载：它们（连同转存 / 目录选择弹框）不该进所有页面共享的首屏包，登录页也得为它们买单
 const ShareDetailDialog = dynamic(() => import("@/components/ShareDetailDialog").then((m) => m.ShareDetailDialog), {
@@ -47,11 +46,72 @@ const CommandPalette = dynamic(() => import("@/components/command-palette").then
 const BARE_PAGES = new Set(["/login", "/change-password", "/welcome"]);
 const isBare = (pathname: string): boolean => BARE_PAGES.has(pathname) || pathname === "/docs" || pathname.startsWith("/docs/");
 
+/**
+ * 顶栏没有整条的底：按钮按用途分成几组，每组一块玻璃胶囊，浮在内容上面（内容滚到底下时由 .scroll-edge 糊掉、淡掉）。
+ * 一组里的东西是一类的，最多三组——左：侧栏开关和返回；中：搜资源；右：命令面板、主题、账号。
+ * 同一块玻璃上只放图标，不混文字。触屏上每个钮撑到 44×44（组的内边距让出来），手指点得准
+ */
+const TOOLBAR_GROUP = "glass flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 pointer-coarse:h-11 pointer-coarse:gap-0 pointer-coarse:p-0";
+/** 组里的图标钮。深色下 ghost 的悬停底是 bg-accent 的一半，放在玻璃上太淡，补回整份 */
+const TOOLBAR_BUTTON = "size-8 dark:hover:bg-accent pointer-coarse:size-11";
+
+/** 顶栏里的输入框：一整条玻璃胶囊，图标、输入、提交都在里面；焦点环画在胶囊上 */
+function ToolbarField({
+  icon: Icon,
+  value,
+  onChange,
+  onSubmit,
+  placeholder,
+  submitLabel,
+  busy,
+  className,
+}: {
+  icon: LucideIcon;
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  placeholder: string;
+  submitLabel: string;
+  busy: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "glass h-10 min-w-40 flex-[0_1_22rem] items-center rounded-full pr-1 pl-3.5 transition-shadow focus-within:ring-[3px] focus-within:ring-ring/50",
+        className,
+      )}
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" />
+      <input
+        aria-label={placeholder}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && onSubmit()}
+        className="h-full min-w-0 flex-1 bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground"
+      />
+      {/* 按钮上的字跟着输入变（搜索 / 查看 / 云下载）：它说的是回车会发生什么。有东西可提交时才上品牌色 */}
+      <button
+        type="button"
+        onClick={onSubmit}
+        disabled={busy}
+        className={cn(
+          "h-8 shrink-0 rounded-full px-3 text-sm font-medium transition-colors outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+          value.trim() ? "text-brand" : "text-muted-foreground",
+        )}
+      >
+        {submitLabel}
+      </button>
+    </div>
+  );
+}
+
 function UserMenu({ onLogout }: { onLogout: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-8" aria-label="账号菜单">
+        <Button variant="ghost" size="icon" className={TOOLBAR_BUTTON} aria-label="账号菜单">
           <CircleUserRound className="size-5" />
         </Button>
       </DropdownMenuTrigger>
@@ -246,89 +306,76 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
 
   return (
     <AccountHealthProvider>
-      <SidebarProvider>
+      {/* 画布铺在最外层：侧栏是浮着的玻璃，它底下也得是画布（和海报墙），不能是 body 的白底 */}
+      <SidebarProvider className="bg-canvas">
         <AppSidebar />
-        {/* 内容列是浅灰画布，表格和面板用 bg-card 浮在上面；暗色下画布就是 background，面板靠 card 更亮来区分。
+        {/* 内容列自己没有底色，表格和面板用 bg-card 浮在画布上；暗色下面板靠 card 更亮来区分。
             min-w-0 不能少：它是侧栏旁边的 flex 项，默认 min-width:auto 会按宽表格的最小宽度算，连同侧栏把整页撑出横向滚动条 */}
-        <SidebarInset className="min-w-0 bg-muted/50 dark:bg-background">
-          <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-border/60 bg-background/80 px-3 backdrop-blur-md sm:px-4">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <SidebarTrigger className="-ml-1" />
-              <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-5" />
-              {/* 当前页名和子页面的返回键。它要读 query（日志页从历史进来时上一级是历史），静态导出下必须包在 Suspense 里 */}
+        <SidebarInset className="min-w-0 bg-transparent">
+          {/* @container：搜索框出不出现看的是这一栏有多宽，不是视口——平板宽度下侧栏展开着，视口够宽、这一栏并不够 */}
+          <header className="scroll-edge @container/toolbar sticky top-0 z-20 flex h-16 items-center gap-2 px-3 sm:px-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className={TOOLBAR_GROUP}>
+                <SidebarTrigger className={TOOLBAR_BUTTON} />
+                {/* 子页面的返回键。它要读 query（日志页从历史进来时上一级是历史），静态导出下必须包在 Suspense 里 */}
+                <Suspense fallback={null}>
+                  <CrumbBack className={TOOLBAR_BUTTON} />
+                </Suspense>
+              </div>
               <Suspense fallback={null}>
-                <PageCrumbs />
+                <CrumbTitle />
               </Suspense>
             </div>
-            {/* 全站都能用：打片名回车去资源搜索，粘 115 / 夸克分享链接回车打开转存弹框；手机上收成一个图标，点开再输入 */}
+            {/* 全站都能用：打片名回车去资源搜索，粘 115 / 夸克分享链接回车打开转存弹框；栏窄的时候收成右边那组里的一个图标，点开再输入 */}
             {!onSearchPage && (
-              <>
-                <div className="hidden items-center gap-1.5 sm:flex">
-                  <div className="relative w-72">
-                    {inputKind === "share" ? (
-                      <Share2 className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                    ) : inputKind === "offline" ? (
-                      <CloudDownload className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                    ) : inputKind === "unsupported" ? (
-                      <Link2Off className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                    ) : (
-                      <Telescope className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                    )}
-                    <Input
-                      placeholder="搜资源，或粘贴分享 / 磁力链接"
-                      value={share.link}
-                      onChange={(e) => share.setLink(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && submitTopbar()}
-                      className="h-8 bg-muted/60 pl-8 text-sm shadow-none"
-                    />
-                  </div>
-                  <Button size="sm" variant="secondary" className="h-8" onClick={submitTopbar} disabled={share.loading}>
-                    {submitLabel}
-                  </Button>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 sm:hidden"
-                  aria-label="搜资源或查看分享"
-                  onClick={() => setShareBoxOpen(true)}
-                >
-                  <Telescope className="size-5" />
-                </Button>
-              </>
+              <ToolbarField
+                icon={inputKind === "share" ? Share2 : inputKind === "offline" ? CloudDownload : inputKind === "unsupported" ? Link2Off : Telescope}
+                placeholder="搜资源，或粘贴分享 / 磁力链接"
+                value={share.link}
+                onChange={share.setLink}
+                onSubmit={submitTopbar}
+                submitLabel={submitLabel}
+                busy={share.loading}
+                className="hidden @xl/toolbar:flex"
+              />
             )}
             {/* 影巢搜索入口暂时隐藏（lib/features.ts） */}
             {FEATURES.hdhiveSearch && (
-              <div className="hidden items-center gap-1.5 sm:flex">
-                <div className="relative w-64">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    placeholder="搜索影视资源（TMDB → HDHive）"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && runHdhiveSearch()}
-                    className="h-8 bg-muted/60 pl-8 text-sm shadow-none"
-                  />
-                </div>
-                <Button size="sm" variant="secondary" className="h-8" onClick={() => runHdhiveSearch()} disabled={hdhiveLoading}>
-                  {hdhiveLoading ? "搜索中..." : "搜索"}
-                </Button>
-              </div>
+              <ToolbarField
+                icon={Search}
+                placeholder="搜索影视资源（TMDB → HDHive）"
+                value={searchQuery}
+                onChange={setSearchQuery}
+                onSubmit={() => void runHdhiveSearch()}
+                submitLabel={hdhiveLoading ? "搜索中..." : "搜索"}
+                busy={hdhiveLoading}
+                className="hidden @4xl/toolbar:flex"
+              />
             )}
-            <div className="flex items-center gap-1">
-              {/* 命令面板的入口。手机没有 ⌘K，这个按钮是唯一的路 */}
+            <div className={TOOLBAR_GROUP}>
+              {!onSearchPage && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={cn(TOOLBAR_BUTTON, "@xl/toolbar:hidden")}
+                  aria-label="搜资源或查看分享"
+                  onClick={() => setShareBoxOpen(true)}
+                >
+                  <Telescope />
+                </Button>
+              )}
+              {/* 命令面板的入口。手机没有 ⌘K，这个按钮是唯一的路；快捷键写在提示里，这一组只放图标 */}
               <Button
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 px-2 text-muted-foreground"
+                variant="ghost"
+                size="icon"
+                className={TOOLBAR_BUTTON}
                 onClick={() => setPaletteOpen(true)}
                 aria-label="命令面板"
-                title="命令面板"
+                title={`命令面板（${modKey === "⌘" ? "⌘K" : "Ctrl+K"}）`}
               >
-                <Search className="size-4" />
-                <kbd className="hidden font-mono text-[10px] sm:inline">{modKey}K</kbd>
+                <Search />
               </Button>
-              <ThemeToggle />
+              <ThemeToggle className={TOOLBAR_BUTTON} />
               <UserMenu onLogout={logout} />
             </div>
           </header>

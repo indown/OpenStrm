@@ -91,6 +91,7 @@ pnpm dev        # backend(4000) + Emby 代理(8091) + next dev(3000)
 
 - API 调用集中在 `lib/api.ts`；读错误用 `lib/axios.ts` 的 `apiErrorBody` / `apiErrorMessage`。
 - 页面壳用现成的 `PageHeader` / `StatusBadge` / `EmptyState` / 骨架屏组件；颜色用 brand 和状态 token，不写死色值；主题走 next-themes，浅色 / 深色都要看。
+- 玻璃（`globals.css` 的 `glass` / `glass-panel` / `glass-sheet`）只给浮在内容上面的那一层用：侧栏、顶栏的几组按钮、菜单、弹框、悬浮条。表格、面板、表单是内容层，照旧 `bg-card`，不上玻璃；玻璃里面也不再套玻璃。按钮是胶囊，表格和面板里的用 `default` / `outline` / `ghost`，`variant="glass"` 只给浮着的地方。几选一的小开关用 `.segmented`。
 - 表单用 react-hook-form；设置页的脏状态保存条、弹框的三档宽度、路径组合控件沿用已有的；开关行用勾选框。
 - 后台轮询用 `hooks/use-polling.ts` 的 `usePolling`，不自己写 `setInterval`。
 - 两个常踩的坑：`SelectTrigger` 要矮一档必须传 `size="sm"`，加 `className="h-8"` 没用；Radix Select 放在 form 里会先回一次空值，`onValueChange` 写成 `(v) => v && setX(v)`。

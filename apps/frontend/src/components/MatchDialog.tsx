@@ -163,13 +163,14 @@ export function MatchDialog({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-md border p-0.5 text-xs">
+              <div role="group" aria-label="类型" className="segmented text-xs">
                 {KINDS.map((k) => (
                   <button
                     key={k.key || "all"}
                     type="button"
+                    aria-pressed={kind === k.key}
                     onClick={() => setKind(k.key)}
-                    className={`rounded px-2 py-1 ${kind === k.key ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground"}`}
+                    className="px-2.5 py-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                   >
                     {k.label}
                   </button>

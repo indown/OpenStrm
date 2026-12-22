@@ -53,16 +53,16 @@ export function BackToTop() {
     // 这一整条是透明的、不接鼠标（别挡住它两边的内容），只有按钮接。
     // 没出现时高度是 0，不占地方；出现时占一个按钮的高度——滚到底时按钮就落在这块自己的地方上。
     // z-30：在顶栏（z-20）上面、弹框（z-50）下面
-    <div className={cn("@container pointer-events-none sticky bottom-6 z-30", shown ? "mt-3 h-9 pointer-coarse:h-10" : "h-0")}>
+    <div className={cn("@container pointer-events-none sticky bottom-6 z-30", shown ? "mt-3 h-9 pointer-coarse:h-11" : "h-0")}>
       {/* @xl = 内容列 576px：再窄的话正中的按钮会碰到行末那组操作按钮（它们从右边起占 200px 出头） */}
       <div className="flex h-full items-end justify-start @xl:justify-center">
         <button
           type="button"
           onClick={toTop}
           className={cn(
-            "pointer-events-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border bg-card/90 pr-3.5 pl-3 text-sm text-muted-foreground shadow-lg backdrop-blur-md outline-none pointer-coarse:h-10",
-            "transition-[opacity,translate,visibility,color,border-color] duration-200 motion-reduce:transition-none",
-            "hover:border-brand/50 hover:text-brand focus-visible:ring-[3px] focus-visible:ring-ring/50",
+            "glass pointer-events-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full pr-3.5 pl-3 text-sm text-muted-foreground outline-none pointer-coarse:h-11",
+            "transition-[opacity,translate,visibility,color,background-color] duration-200 motion-reduce:transition-none",
+            "hover:bg-(--glass-fill-hover) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50",
             // 藏起来用 visibility：键盘焦点和读屏都碰不到它；它排在过渡里，淡出播完才真的藏
             shown ? "visible translate-y-0 opacity-100" : "invisible translate-y-2 opacity-0",
           )}

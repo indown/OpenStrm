@@ -67,6 +67,7 @@
   --color-flag-video: var(--flag-video);
   --color-flag-hdr: var(--flag-hdr);
   --color-flag-audio: var(--flag-audio);
+  --color-canvas: var(--canvas);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -82,8 +83,13 @@
     "Segoe UI Emoji";
   --font-geist-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
     "Courier New", monospace;
-  --radius: 0.625rem;
+  /* 圆角整体比 shadcn 出厂大一档（sm / md / lg / xl = 10 / 12 / 14 / 18px）：控件更圆、和容器同心。
+     胶囊（按钮、顶栏的组、悬浮条）和几个大容器（侧栏 22、弹框 28）另外单独写，不走这个刻度 */
+  --radius: 0.875rem;
   --background: oklch(1 0 0);
+  /* 画布：内容列和侧栏底下那一整层。就是原来 bg-muted/50 压在白底上的颜色，深浅没动，
+     起个名字是因为它挪到了最外层，顶栏的滚动边缘也要拿它来淡出 */
+  --canvas: oklch(0.985 0.0025 245);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
@@ -110,7 +116,8 @@
   --sidebar: oklch(0.985 0.003 245);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0.005 245);
+  /* 侧栏是玻璃，菜单项的悬停 / 选中底用半透明的（值在下面的玻璃 token 里） */
+  --sidebar-accent: var(--glass-hover);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.92 0.006 245);
   /* 品牌色取 logo 里那个 S 的青蓝：侧栏选中态、链接、进度条、焦点环，以及实心的主操作（见 --primary） */
@@ -127,11 +134,34 @@
   --ring: var(--brand);
   --sidebar-primary: var(--brand);
   --sidebar-ring: var(--brand);
+
+  /* ---------- 玻璃材质。只给导航和控件那一层用（侧栏、顶栏的组、菜单、弹框、悬浮条），内容层的表格和面板不用 ----------
+     fill 是半透明的底；rim 是上沿那道高光，rim-soft 是绕一圈的内描边；edge 是外沿压的一圈，浅底上不糊边。
+     玻璃自己不带颜色，颜色都是底下的东西透上来的 */
+  --glass-fill: oklch(1 0 0 / 58%);
+  --glass-fill-hover: oklch(1 0 0 / 80%);
+  /* 大块的（侧栏、弹框）字多，底要更实，后面的东西不能干扰读字 */
+  --glass-fill-thick: oklch(1 0 0 / 74%);
+  --glass-fill-sheet: oklch(1 0 0 / 86%);
+  --glass-rim: oklch(1 0 0 / 90%);
+  --glass-rim-soft: oklch(1 0 0 / 45%);
+  --glass-edge: oklch(0.3 0.03 250 / 10%);
+  --glass-sheen: linear-gradient(180deg, oklch(1 0 0 / 35%), oklch(1 0 0 / 0%) 45%);
+  --glass-shadow: 0 1px 2px oklch(0.3 0.04 250 / 6%), 0 6px 20px -6px oklch(0.3 0.04 250 / 16%);
+  --glass-shadow-lg: 0 2px 6px oklch(0.3 0.04 250 / 8%), 0 28px 64px -16px oklch(0.3 0.04 250 / 32%);
+  /* 玻璃上的悬停 / 选中：半透明地压暗一点。不透明的 --accent 在玻璃上是一块白，看不出来 */
+  --glass-hover: oklch(0.3 0.03 250 / 7%);
+  --glass-active: oklch(0.3 0.03 250 / 11%);
+  --glass-backdrop: blur(20px) saturate(180%);
+  --glass-backdrop-thick: blur(32px) saturate(180%);
+  /* 弹框后面那层遮罩。玻璃自己会把身后糊掉，遮罩只要压暗一点 */
+  --scrim: oklch(0.2 0.03 250 / 28%);
 }
 
 .dark {
   color-scheme: dark;
   --background: oklch(0.16 0.012 250);
+  --canvas: var(--background);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0.014 250);
   --card-foreground: oklch(0.985 0 0);
@@ -158,7 +188,7 @@
   --sidebar: oklch(0.185 0.014 250);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary-foreground: oklch(0.2 0 0);
-  --sidebar-accent: oklch(0.27 0.014 250);
+  --sidebar-accent: var(--glass-hover);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --brand: oklch(0.78 0.11 220);
@@ -172,11 +202,91 @@
   --ring: var(--brand);
   --sidebar-primary: var(--brand);
   --sidebar-ring: var(--brand);
+
+  /* 深色下玻璃比画布亮一档（抬起来的东西更亮），高光收得很淡，外沿压黑 */
+  --glass-fill: oklch(0.34 0.018 250 / 50%);
+  --glass-fill-hover: oklch(0.42 0.018 250 / 62%);
+  --glass-fill-thick: oklch(0.25 0.018 250 / 66%);
+  --glass-fill-sheet: oklch(0.23 0.018 250 / 82%);
+  --glass-rim: oklch(1 0 0 / 22%);
+  --glass-rim-soft: oklch(1 0 0 / 8%);
+  --glass-edge: oklch(0 0 0 / 55%);
+  --glass-sheen: linear-gradient(180deg, oklch(1 0 0 / 7%), oklch(1 0 0 / 0%) 40%);
+  --glass-shadow: 0 1px 2px oklch(0 0 0 / 35%), 0 8px 24px -6px oklch(0 0 0 / 55%);
+  --glass-shadow-lg: 0 2px 6px oklch(0 0 0 / 40%), 0 32px 72px -16px oklch(0 0 0 / 75%);
+  --glass-hover: oklch(1 0 0 / 9%);
+  --glass-active: oklch(1 0 0 / 14%);
+  --scrim: oklch(0 0 0 / 50%);
+}
+
+/* ---------- 玻璃的几个工具类 ----------
+   高光和投影写进 Tailwind 自己的 --tw-inset-shadow / --tw-shadow，再按它的式子拼 box-shadow：
+   同一个元素上再叠 focus-visible:ring-* 时，焦点环是加上去的，不会把高光和投影顶掉。
+   里面把 --accent 换成半透明的：菜单项、图标钮的 hover / focus 都是 bg-accent，放在玻璃上自动就对了。
+
+   别给玻璃的祖先挂 backdrop-filter / opacity / filter / mask：那样里面这层就看不到更后面的页面，只糊得到祖先自己。
+   所以玻璃里不再套玻璃（规范本来也不让叠） */
+@utility glass {
+  --accent: var(--glass-hover);
+  --tw-inset-shadow: inset 0 1px 0 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-soft);
+  --tw-shadow: 0 0 0 0.5px var(--glass-edge), var(--glass-shadow);
+  box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  background-color: var(--glass-fill);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
+  @media (forced-colors: active) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* 侧栏：一整块常驻的大玻璃，底更实，投影收着 */
+@utility glass-panel {
+  --accent: var(--glass-hover);
+  --tw-inset-shadow: inset 0 1px 0 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-soft);
+  --tw-shadow: 0 0 0 0.5px var(--glass-edge), var(--glass-shadow);
+  box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  background-color: var(--glass-fill-thick);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: var(--glass-backdrop-thick);
+  backdrop-filter: var(--glass-backdrop-thick);
+  @media (forced-colors: active) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* 弹框、抽屉：要人停下来做完一件事的，最实，投影最深 */
+@utility glass-sheet {
+  --accent: var(--glass-hover);
+  --tw-inset-shadow: inset 0 1px 0 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-soft);
+  --tw-shadow: 0 0 0 0.5px var(--glass-edge), var(--glass-shadow-lg);
+  box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  background-color: var(--glass-fill-sheet);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: var(--glass-backdrop-thick);
+  backdrop-filter: var(--glass-backdrop-thick);
+  @media (forced-colors: active) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* 着了色的那一块（主按钮）：实色底上加一道上沿高光、下沿压一线暗，读起来是一块有厚度的色玻璃。
+   底色还是 bg-primary 给，这里只管高光——白字的对比度是按实色算过的，不能再往上盖半透明的白 */
+@utility glass-tint {
+  --tw-inset-shadow: inset 0 1px 0 0 oklch(1 0 0 / 30%), inset 0 -1px 0 0 oklch(0 0 0 / 12%);
+  box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    /* 滚动条：细的、轨道透明。弹框、菜单的圆角大了，常驻显示滚动条的系统（Windows、接了鼠标的 Mac）上
+       那条实心的白轨道会把圆角盖成方的。用标准属性而不是 ::-webkit-scrollbar：后者会把 Mac 的悬浮滚动条变成常驻的 */
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 24%, transparent) transparent;
   }
   body {
     @apply bg-background text-foreground;
@@ -237,25 +347,64 @@
      压暗压糊到只剩色块——页面上最饱和的东西必须还是状态徽章，不能被一张电影海报压过去。
      透视和遮罩放这里，几何（倾角、列深、速度）在组件里，那些要跟着视口算 */
   .poster-backdrop {
+    /* 内容区后面的分量 */
     --pb-opacity: 0.22;
     /* 单作品是一张大图糊开的一片色，没有瓦片的边缘做对比，同样的分量要给得更足 */
     --pb-single-opacity: 0.38;
     --pb-single-blur: 16px;
+    /* 侧栏底下的分量。那里隔着一整块厚玻璃（底色 + 大半径模糊），要给足，颜色才透得上来；
+       给足了也不怕花：玻璃会把它糊成几团慢慢挪的色，上面的字照样读得清 */
+    --pb-strip-opacity: 0.7;
+    /* 这一页自己的分量（多作品 / 单作品不一样），下面的遮罩拿它和侧栏底下的分量算比例 */
+    --pb-here: var(--pb-opacity);
     /* 透视收近，收敛更急、纵深更明显（和参考实现同一档）。
        墙的尺寸有上限、整面还往后推了一段，所以近处的列不会逼到相机跟前被放大到爆 */
     perspective: 1200px;
     /* 视点往近端（右上）挪一点：远端在屏幕上摊得更开，左上角那个最远的角才不会露出墙外的底色 */
     perspective-origin: 60% 42%;
-    /* 铺满大半个屏，四周渐隐；热点偏右上，让开左边的标题和说明文字 */
-    --pb-mask: radial-gradient(ellipse 105% 105% at 60% 8%, #000 28%, transparent 92%);
-    -webkit-mask-image: var(--pb-mask);
-    mask-image: var(--pb-mask);
+    /* 整面墙按侧栏底下的分量画（组件里的 opacity），内容区那一大片靠遮罩压回它自己的分量——遮罩只会减不会加。
+       铺满大半个屏，四周渐隐；热点偏右上，让开左边的标题和说明文字。
+       这一层铺满整个窗口（连侧栏底下），热点按窗口算，所以比只铺内容列的时候更靠右 */
+    --pb-mask: radial-gradient(
+      ellipse 105% 105% at 66% 8%,
+      rgb(0 0 0 / calc(var(--pb-here) / var(--pb-strip-opacity))) 28%,
+      transparent 92%
+    );
+    /* 侧栏底下那一块：左右、上下两条渐变取交集，是个四边都收着的方块，比侧栏小一圈——
+       侧栏四周那 8px 的缝里不能露出给足了分量的墙，会像一圈发光的边。
+       宽度跟着侧栏走（--sidebar-width 是 SidebarProvider 挂在最外层的），收成图标轨时一起变窄 */
+    --pb-strip: var(--sidebar-width, 16rem);
+    --pb-strip-x: linear-gradient(
+      to right,
+      transparent 0,
+      #000 1.75rem,
+      #000 calc(var(--pb-strip) - 2.75rem),
+      transparent calc(var(--pb-strip) - 0.5rem)
+    );
+    --pb-strip-y: linear-gradient(to bottom, transparent 0, #000 2rem, #000 calc(100% - 2rem), transparent 100%);
+    -webkit-mask-image: var(--pb-mask), var(--pb-strip-x), var(--pb-strip-y);
+    mask-image: var(--pb-mask), var(--pb-strip-x), var(--pb-strip-y);
+    /* 第一层和「后两层的交集」取并集 */
+    -webkit-mask-composite: source-over, source-in;
+    mask-composite: add, intersect;
+  }
+  .poster-backdrop[data-mode="single"] {
+    --pb-here: var(--pb-single-opacity);
+    /* 单作品是一整片糊开的色，没有瓦片的明暗起伏：侧栏底下按多作品那个分量给的话，整块玻璃会被染成一个颜色 */
+    --pb-strip-opacity: 0.5;
+  }
+  [data-slot="sidebar"][data-state="collapsed"] ~ [data-slot="sidebar-inset"] .poster-backdrop {
+    --pb-strip: calc(var(--sidebar-width-icon, 3rem) + 1rem);
   }
   :root:not(.dark) .poster-backdrop {
     /* 浅色底上彩色海报更跳：同样的分量要更淡、更糊 */
     --pb-opacity: 0.14;
     --pb-single-opacity: 0.16;
     --pb-single-blur: 20px;
+    --pb-strip-opacity: 0.55;
+  }
+  :root:not(.dark) .poster-backdrop[data-mode="single"] {
+    --pb-strip-opacity: 0.3;
   }
 
   /* ---------- 「正在跑」的动态。这一组全部在文件末尾的 reduced-motion 块里统一静音 ---------- */
@@ -440,20 +589,147 @@
     animation: welcome-beat 1.6s ease-in-out infinite;
   }
 
-  /* 侧栏选中项左侧的品牌色竖条。挂在 data 属性上，手机抽屉里是同一套按钮，一起生效 */
-  [data-sidebar="menu-button"][data-active="true"] {
-    position: relative;
+  /* ---------- 分段开关（列表 / 网格、作品 / 分享、几选一的预设）----------
+     一条胶囊轨道，选中的那格垫一块抬起来的实底。它在内容层，不是玻璃。
+     选中看的是 ARIA 状态（aria-pressed / aria-selected / aria-checked 用哪个都行），调用点不用再拼两套 class */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    border-radius: calc(infinity * 1px);
+    background: var(--muted);
+    padding: 2px;
   }
-  [data-sidebar="menu-button"][data-active="true"]::before {
+  .segmented > button {
+    border-radius: calc(infinity * 1px);
+    color: var(--muted-foreground);
+    transition:
+      color 0.15s,
+      background-color 0.15s,
+      box-shadow 0.15s;
+  }
+  .segmented > button:hover {
+    color: var(--foreground);
+  }
+  .segmented > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+    background: var(--background);
+    color: var(--foreground);
+    font-weight: 500;
+    box-shadow:
+      0 1px 3px oklch(0.3 0.04 250 / 14%),
+      0 0 0 0.5px oklch(0.3 0.04 250 / 6%);
+  }
+  .dark .segmented > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+    background: oklch(1 0 0 / 15%);
+    box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 10%);
+  }
+
+  /* ---------- 顶栏的滚动边缘 ----------
+     顶栏自己没有底色。内容滚到它底下时，靠这一层渐渐糊掉、淡进画布色，上面那几组玻璃和页名才读得清。
+     画在伪元素上而不是顶栏自己身上：顶栏要是挂了 backdrop-filter，里面那几组玻璃就只糊得到顶栏、看不到页面了。
+     往下多伸出一截，淡出要有地方落 */
+  .scroll-edge::before {
     content: "";
     position: absolute;
-    top: 50%;
-    left: 0;
-    height: 1.125rem;
-    width: 2px;
-    translate: 0 -50%;
-    border-radius: 0 2px 2px 0;
-    background: var(--brand);
+    inset: 0 0 -1.5rem 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in oklab, var(--canvas) 90%, transparent) 0%,
+      color-mix(in oklab, var(--canvas) 70%, transparent) 60%,
+      transparent 100%
+    );
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    /* 实的那一段要盖过整排控件（顶栏高 64，这一层高 88，60% ≈ 53px）：页名底下不能透出半糊不糊的字 */
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 60%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 60%, transparent 100%);
+  }
+
+  /* 弹框、菜单自己滚的时候（内容比屏幕高），滚动条上下各让出一截，不伸进圆角里——
+     圆角 28px，滑块顶到头会有一小截露在弧外面。标准属性没法给轨道留边，这里只好用 ::-webkit-scrollbar；
+     只管这两类浮层，页面和别的滚动区还是上面 base 里那套（Mac 的悬浮滚动条不受影响）。
+     Firefox 不认这个伪元素，留着标准的细滚动条 */
+  @supports selector(::-webkit-scrollbar) {
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"]) {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"])::-webkit-scrollbar {
+      width: 12px;
+    }
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"])::-webkit-scrollbar-track {
+      margin-block: 1.5rem;
+      background: transparent;
+    }
+    [data-slot="dropdown-menu-content"]::-webkit-scrollbar-track {
+      margin-block: 0.75rem;
+    }
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"])::-webkit-scrollbar-thumb {
+      border: 4px solid transparent;
+      border-radius: calc(infinity * 1px);
+      background: color-mix(in oklab, var(--foreground) 24%, transparent) content-box;
+    }
+  }
+
+  /* toast（sonner 自己注入样式，选择器都包在 :where 里，这里直接盖得住） */
+  [data-sonner-toast][data-styled="true"] {
+    border-radius: 1.125rem;
+    border-color: transparent;
+    -webkit-backdrop-filter: var(--glass-backdrop-thick);
+    backdrop-filter: var(--glass-backdrop-thick);
+    box-shadow:
+      inset 0 1px 0 0 var(--glass-rim),
+      inset 0 0 0 1px var(--glass-rim-soft),
+      0 0 0 0.5px var(--glass-edge),
+      var(--glass-shadow-lg);
+  }
+}
+
+/* 系统设了"降低透明度"或"提高对比度"、或者浏览器不认 backdrop-filter：玻璃换成实心的面，模糊关掉。
+   token 里改，几个工具类和 toast、滚动边缘都跟着变 */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root,
+  .dark {
+    --glass-fill: var(--popover);
+    --glass-fill-hover: var(--muted);
+    --glass-fill-thick: var(--popover);
+    --glass-fill-sheet: var(--popover);
+    --glass-sheen: none;
+    --glass-backdrop: none;
+    --glass-backdrop-thick: none;
+  }
+  .scroll-edge::before {
+    background: linear-gradient(to bottom, var(--canvas) 0%, var(--canvas) 70%, transparent 100%);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  /* 内容层里那几块为了透出海报墙做成半透明的面板（任务页、strm 页的表格，空状态）也换回实心 */
+  .bg-card\/60 {
+    background-color: var(--card);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  :root,
+  .dark {
+    --glass-edge: var(--foreground);
+    --glass-rim: transparent;
+    --glass-rim-soft: transparent;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  .dark {
+    --glass-fill: var(--popover);
+    --glass-fill-hover: var(--muted);
+    --glass-fill-thick: var(--popover);
+    --glass-fill-sheet: var(--popover);
+    --glass-sheen: none;
+  }
+  .scroll-edge::before {
+    background: linear-gradient(to bottom, var(--canvas) 0%, var(--canvas) 70%, transparent 100%);
   }
 }
 

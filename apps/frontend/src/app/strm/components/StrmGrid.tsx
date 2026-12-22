@@ -119,7 +119,8 @@ const PosterTile = memo(function PosterTile({ row, checked, selecting, poster, f
           {sub && <p className="truncate text-xs text-muted-foreground tabular-nums">{sub}</p>}
         </div>
       </button>
-      <span className={cn("absolute top-1.5 left-1.5 flex rounded-md bg-background/90 p-1 shadow-xs", REVEAL, (checked || selecting) && "opacity-100")}>
+      {/* 压在海报上的两个小控件是玻璃：勾选框垫一小块，「⋯」是个圆钮 */}
+      <span className={cn("glass absolute top-1.5 left-1.5 flex rounded-[0.625rem] p-1", REVEAL, (checked || selecting) && "opacity-100")}>
         <Checkbox checked={checked} onCheckedChange={(v) => actions.toggle(row, v === true)} aria-label={`选择 ${row.name}`} />
       </span>
       <DirMenu
@@ -127,7 +128,7 @@ const PosterTile = memo(function PosterTile({ row, checked, selecting, poster, f
         actions={actions}
         copyBlocked={copyBlocked}
         triggerClassName={cn(
-          "absolute top-1.5 right-1.5 size-7 bg-background/90 shadow-xs hover:bg-background data-[state=open]:opacity-100 dark:hover:bg-background",
+          "glass absolute top-1.5 right-1.5 size-7 hover:bg-(--glass-fill-hover) data-[state=open]:opacity-100 dark:hover:bg-(--glass-fill-hover)",
           REVEAL,
         )}
       />

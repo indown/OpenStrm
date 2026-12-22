@@ -408,7 +408,7 @@ function StrmContent() {
   return (
     <div className="relative z-0 space-y-6">
       {/* 海报背景。挂在这层 relative z-0 里面、自己是 -z-10：
-          既在内容列的 bg-muted/50 之上（不会被那层底色盖掉），又在面板和文字之下；
+          既在最外层的画布之上（不会被那层底色盖掉），又在面板和文字之下；
           根节点是 z-0 而不是 z-10，是为了让侧栏（fixed z-10）和顶栏（sticky z-20）盖在它上面 */}
       <PosterBackdrop
         mode={b.allScope ? "stream" : backdrop.mode}

@@ -387,7 +387,7 @@ function LibraryContent() {
 
       {/* 页签行在加载中就摆出来：作品墙和来源列表并行拉，墙先出现、页签再把它顶下去一截不好看 */}
       {!searching && (!loaded || entries.length > 0) && (
-        <div role="tablist" aria-label="收藏夹视图" className="inline-flex rounded-lg border p-0.5 text-sm">
+        <div role="tablist" aria-label="收藏夹视图" className="segmented text-sm">
           {(
             [
               ["works", "作品"],
@@ -400,7 +400,7 @@ function LibraryContent() {
               role="tab"
               aria-selected={tab === key}
               onClick={() => switchTab(key)}
-              className={cn("rounded-md px-3 py-1", tab === key ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground")}
+              className="px-3.5 py-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
               {label}
               {key === "shares" && loaded && <span className="ml-1 text-xs tabular-nums text-muted-foreground">{entries.length}</span>}

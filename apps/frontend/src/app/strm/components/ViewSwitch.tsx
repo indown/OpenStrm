@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { LayoutGrid, List } from "lucide-react";
-import { cn } from "@/lib/utils";
 
 export type StrmView = "list" | "grid";
 
@@ -40,13 +39,13 @@ const VIEWS = [
   { key: "grid", label: "网格视图", Icon: LayoutGrid },
 ] as const;
 
-/** 列表 / 网格两格开关：外框和旁边的描边按钮一个样，选中的那格垫一层底色 */
+/** 列表 / 网格两格开关：和旁边的按钮一样高的胶囊轨道，选中的那格垫一块实底（样子在 globals.css 的 .segmented） */
 export function ViewSwitch({ view, onChange }: { view: StrmView; onChange: (view: StrmView) => void }) {
   return (
     <div
       role="radiogroup"
       aria-label="视图"
-      className="inline-flex h-9 shrink-0 items-center rounded-md border bg-background p-0.5 shadow-xs dark:border-input dark:bg-input/30"
+      className="segmented h-9 shrink-0"
     >
       {VIEWS.map(({ key, label, Icon }) => (
         <button
@@ -57,10 +56,7 @@ export function ViewSwitch({ view, onChange }: { view: StrmView; onChange: (view
           aria-label={label}
           title={label}
           onClick={() => onChange(key)}
-          className={cn(
-            "inline-flex h-full w-8 items-center justify-center rounded-[5px] transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-            view === key ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
-          )}
+          className="inline-flex h-full w-9 items-center justify-center outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <Icon className="size-4" />
         </button>

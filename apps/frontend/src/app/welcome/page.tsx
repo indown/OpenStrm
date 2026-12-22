@@ -263,7 +263,7 @@ function Journey({ initial }: { initial: SetupOverview }) {
     return key === current ? "接着做" : undefined;
   };
   return (
-    <div className="min-h-screen bg-muted/50 [--gutter:3.75rem] [--node:2.125rem] sm:[--gutter:6.125rem] sm:[--node:2.375rem] dark:bg-background">
+    <div className="min-h-screen bg-canvas [--gutter:3.75rem] [--node:2.125rem] sm:[--gutter:6.125rem] sm:[--node:2.375rem]">
       <header className="mx-auto flex max-w-[55rem] items-center justify-between gap-3 px-3.5 py-5 sm:px-6">
         <span className="flex items-center gap-2.5 font-semibold">
           <Image src="/logo-128.png" alt="" width={28} height={28} unoptimized priority />

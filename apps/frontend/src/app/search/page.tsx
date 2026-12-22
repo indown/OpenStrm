@@ -490,7 +490,7 @@ function SearchView() {
             <button
               type="button"
               onClick={rs.applyPending}
-              className="sticky top-16 z-10 mx-auto flex items-center gap-1.5 rounded-full border border-brand/30 bg-card px-3 py-1 text-xs text-brand shadow-sm hover:bg-accent"
+              className="glass sticky top-[4.5rem] z-10 mx-auto flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-(--glass-fill-hover)"
             >
               <RefreshCw className="size-3.5" />
               又找到 {rs.pending.items.length - total} 条 · 更新列表
@@ -669,7 +669,7 @@ function SearchView() {
       {picked.size > 0 && (
         // 外面这一整条是透明的：pointer-events-none，别挡住它两边的按钮
         <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex justify-center px-4">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-full border bg-card py-1.5 pr-1.5 pl-4 text-sm shadow-lg">
+          <div className="glass pointer-events-auto flex items-center gap-2 rounded-full py-1.5 pr-1.5 pl-4 text-sm">
             <span className={cn("tabular-nums", tooManyPicked && "text-destructive")}>
               已选 {picked.size} 条{tooManyPicked ? `（一次最多 ${OFFLINE_ADD_MAX} 条）` : ""}
             </span>
