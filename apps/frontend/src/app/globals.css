@@ -671,19 +671,19 @@
       background: color-mix(in oklab, var(--foreground) 24%, transparent) content-box;
     }
   }
+}
 
-  /* toast（sonner 自己注入样式，选择器都包在 :where 里，这里直接盖得住） */
-  [data-sonner-toast][data-styled="true"] {
-    border-radius: 1.125rem;
-    border-color: transparent;
-    -webkit-backdrop-filter: var(--glass-backdrop-thick);
-    backdrop-filter: var(--glass-backdrop-thick);
-    box-shadow:
-      inset 0 1px 0 0 var(--glass-rim),
-      inset 0 0 0 1px var(--glass-rim-soft),
-      0 0 0 0.5px var(--glass-edge),
-      var(--glass-shadow-lg);
-  }
+/* toast 的玻璃：模糊、高光和投影（底色、圆角、边框走 sonner 自己的变量，在 ui/sonner.tsx 里给）。
+   必须写在层外面、选择器还要比它多一截：sonner 把样式塞进 <head> 里的一个 <style>，不带层、
+   选择器是 [data-sonner-toast][data-styled=true]，写在 @layer 里的规则不管多具体都压不过它 */
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  -webkit-backdrop-filter: var(--glass-backdrop-thick);
+  backdrop-filter: var(--glass-backdrop-thick);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-rim-soft),
+    0 0 0 0.5px var(--glass-edge),
+    var(--glass-shadow-lg);
 }
 
 /* 系统设了"降低透明度"或"提高对比度"、或者浏览器不认 backdrop-filter：玻璃换成实心的面，模糊关掉。

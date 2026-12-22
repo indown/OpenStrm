@@ -61,9 +61,10 @@ function SheetContent({
           // 抽屉不贴边：四周留 8px，是一块浮着的厚玻璃，底下的页面从缝里看得见
           "glass-sheet data-[state=open]:animate-in data-[state=closed]:animate-out fixed z-50 flex flex-col gap-4 overflow-hidden rounded-[1.625rem] transition ease-in-out data-[state=closed]:duration-300 data-[state=open]:duration-500",
           side === "right" &&
-            "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right inset-y-2 right-2 w-3/4 sm:max-w-sm",
+            // max-w：调用点写 w-full 的（strm 文件抽屉）在手机上是整屏宽，离边 8px 之后要把两边的缝都留出来
+            "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right inset-y-2 right-2 w-3/4 max-w-[calc(100%-1rem)] sm:max-w-sm",
           side === "left" &&
-            "data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left inset-y-2 left-2 w-3/4 sm:max-w-sm",
+            "data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left inset-y-2 left-2 w-3/4 max-w-[calc(100%-1rem)] sm:max-w-sm",
           side === "top" &&
             "data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top inset-x-2 top-2 h-auto",
           side === "bottom" &&

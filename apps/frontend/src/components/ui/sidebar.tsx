@@ -244,10 +244,12 @@ function Sidebar({
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          // floating：离窗口边 8px 浮着的一整块玻璃，画布和海报墙从它底下透上来。别的形态还是实心的
+          // floating：离窗口边 8px 浮着的一整块玻璃，画布和海报墙从它底下透上来。别的形态还是实心的。
+          // 不加 overflow-hidden：backdrop-filter 让这层成了里面绝对定位元素的参照，边上那条开合用的细条
+          // （SidebarRail）有一半伸在外面，一裁就只剩半条、悬停的线也没了。里面没有贴到圆角的东西，用不着裁
           className={cn(
             "flex h-full w-full flex-col",
-            variant === "floating" ? "glass-panel overflow-hidden rounded-[1.375rem]" : "bg-sidebar"
+            variant === "floating" ? "glass-panel rounded-[1.375rem]" : "bg-sidebar"
           )}
         >
           {children}

@@ -490,7 +490,8 @@ function SearchView() {
             <button
               type="button"
               onClick={rs.applyPending}
-              className="glass sticky top-[4.5rem] z-10 mx-auto flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-(--glass-fill-hover)"
+              // top-24：顶栏底下那层淡出一直伸到 88px，吸在它里面的话上半截会被糊掉
+              className="glass sticky top-24 z-10 mx-auto flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-(--glass-fill-hover)"
             >
               <RefreshCw className="size-3.5" />
               又找到 {rs.pending.items.length - total} 条 · 更新列表

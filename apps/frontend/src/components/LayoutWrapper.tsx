@@ -52,8 +52,8 @@ const isBare = (pathname: string): boolean => BARE_PAGES.has(pathname) || pathna
  * 同一块玻璃上只放图标，不混文字。触屏上每个钮撑到 44×44（组的内边距让出来），手指点得准
  */
 const TOOLBAR_GROUP = "glass flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 pointer-coarse:h-11 pointer-coarse:gap-0 pointer-coarse:p-0";
-/** 组里的图标钮。深色下 ghost 的悬停底是 bg-accent 的一半，放在玻璃上太淡，补回整份 */
-const TOOLBAR_BUTTON = "size-8 dark:hover:bg-accent pointer-coarse:size-11";
+/** 组里的图标钮 */
+const TOOLBAR_BUTTON = "size-8 pointer-coarse:size-11";
 
 /** 顶栏里的输入框：一整条玻璃胶囊，图标、输入、提交都在里面；焦点环画在胶囊上 */
 function ToolbarField({
