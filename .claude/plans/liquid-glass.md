@@ -36,7 +36,7 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 
 | 类 | 用在 | 做法 |
 |---|---|---|
-| `glass` | 顶栏的组、菜单、弹出层、提示、悬浮条、海报格子上的小控件 | 半透明底（浅色白 58%）+ `backdrop-filter: blur(20px) saturate(180%)` + 上沿一道高光 + 一圈很淡的内描边 + 外沿压一圈 + 柔的投影 |
+| `glass` | 顶栏的组、菜单、弹出层、提示、悬浮条 | 半透明底（浅色白 58%）+ `backdrop-filter: blur(20px) saturate(180%)` + 上沿一道高光 + 一圈很淡的内描边 + 外沿压一圈 + 柔的投影 |
 | `glass-panel` | 侧栏 | 同上，底更实（白 74%）、模糊 32px。字多、面积大，底下的东西不能干扰读字 |
 | `glass-sheet` | 弹框、抽屉、登录卡片、toast | 最实（白 86%），投影最深 |
 
@@ -82,12 +82,12 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 
 ### 控件（`components/ui/`）
 
-- `button`：胶囊；按下缩到 0.97；主按钮加一道上沿高光；新增 `variant="glass"` 给功能层用。尺寸和内边距不变，免得把各页的行挤歪。
+- `button`：胶囊；按下缩到 0.97；主按钮加一道上沿高光；新增 `variant="glass"` 给功能层用。尺寸和内边距不变，免得把各页的行挤歪。深色下 ghost 的悬停底用整份 `--accent`（原来减半）。
 - `dropdown-menu` / `select` / `popover` / `menubar` / `command`：`glass`，16px 圆角，内边距 6px，项的高亮改成半透明的（在玻璃上才看得见）。
 - `tooltip`：一小块玻璃，去掉箭头和品牌色底。
 - `dialog` / `alert-dialog`：`glass-sheet`，28px；遮罩从 50% 黑减到浅色 28%（深色还是 50%）；关闭键是个圆钮。
 - `sheet`：四边留 8px 的玻璃板。
-- `sonner`：玻璃底。
+- `sonner`：玻璃底（底色、圆角走它自己的变量，模糊和高光在 `globals.css` 里、写在层外面）。
 - 滚动条：全站细的、轨道透明（标准属性，Mac 的悬浮滚动条不变）。圆角大了以后，常驻显示滚动条的系统上那条白轨道会把弹框的圆角盖成方的。
 - `switch`：轨道 40×22，把手是 24×18 的胶囊，按住时拉长、变透。
 - `checkbox`：圆角 5px。
@@ -140,6 +140,7 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 - [x] 悬浮条、分段开关、登录页
 - [x] 冒烟（开发环境 + 生产构建各一遍）
 - [x] 提交（`22aab14`，在 `v2` 上，没推送）
+- [x] 评审（中等强度）6 条全修（`4a6ae7b`），见下面「评审与修补」
 - [ ] 发版：等用户定
 
 ## 实施记录（2026-12-22，提交 22aab14）
@@ -199,3 +200,20 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 
 收尾：lab 用 `scripts/lab.mjs rm` 删了，3223 / 4100 都没人听了，没起过容器。`apps/frontend/out` 和 `.next` 是这次构建留下的（都不进仓库），
 `out` 里现在是新界面。前后对照的截图在那次会话的临时目录里，没进仓库。
+
+## 评审与修补（2026-12-22）
+
+用户叫的「中度 review」，范围是 `origin/v2..HEAD`（`22aab14` + `5ca4847`）。6 条，逐条在页面上核实过，全部成立，全修（提交 `4a6ae7b`）。
+
+| 发现 | 修法 | 修完怎么验的 |
+|---|---|---|
+| toast 的圆角、高光、投影没生效，只有模糊生效。sonner 2.0.7 把样式塞进 `<head>` 里一个不带层的 `<style>`，选择器是普通的 `[data-sonner-toast][data-styled=true]`（不是我注释里写的 `:where`），写在 `@layer components` 里的规则压不过它 | 圆角走 sonner 自己的 `--border-radius`（`ui/sonner.tsx`）；模糊和高光挪到层外面，选择器前面多带一截 `[data-sonner-toaster]` | 量 toast 的计算样式：圆角 18px、`box-shadow` 里有 inset 高光、`backdrop-filter: blur(32px) saturate(1.8)`、边框透明。开发环境和生产构建各量一次（两边样式注入的先后不一样） |
+| 手机上 strm 文件抽屉左边顶出屏幕 8px。抽屉改成离右边 8px 以后，调用点写的 `w-full` 还是整屏宽 | `ui/sheet.tsx` 左右两种抽屉加 `max-w-[calc(100%-1rem)]` | 390 宽：左 8、右 382；360 宽：左 8、右 352 |
+| 侧栏边上那条开合用的细条（`SidebarRail`）被裁掉一半，悬停的线也没了。`backdrop-filter` 让玻璃那层成了它的定位参照，我加的 `overflow-hidden` 又把伸出去的一半裁了 | 去掉 `overflow-hidden`（侧栏里没有贴到圆角的东西，本来就用不着裁） | `elementFromPoint` 在 x=244 和 x=252 都落在细条上；悬停时那条线有颜色；点一下收起、在图标轨边上再点一下展开 |
+| 资源搜索页那颗吸顶的「又找到 N 条」药丸吸在 72px，上半截落在顶栏淡出带里（淡出带伸到 88px），会被糊掉 | 吸顶位置改到 96px（`top-24`） | 按位置算的。页面上没造出「又找到 N 条」这个状态，没实看 |
+| 深色下玻璃里的 ghost 按钮悬停几乎没反应：玻璃里的 `--accent` 是白 9%，ghost 的 `dark:hover:bg-accent/50` 再减半。我只给顶栏那几个补过 | ghost 这一种去掉深色下的减半，全站用整份 `--accent`；顶栏那处补丁删了 | 深色下保存条里的「放弃更改」悬停底是白 9%（原来 4.5%）。连带的变化：深色下内容层里的 ghost 按钮（表格行里的图标钮）悬停底也从 `--accent` 的一半变成整份，比以前实一点 |
+| strm 网格每格两个带 `backdrop-filter` 的小控件（勾选框的垫片、「⋯」），藏着的时候也算，几百格就是几百层；触屏上还全都常亮。这也违了自己定的「玻璃要省着用」 | 两个都换回接近实心的底（`bg-background/90`），不用玻璃 | 43 格的网格页上带 `backdrop-filter` 的元素只剩 4 个（侧栏和顶栏三组） |
+
+检查：`pnpm build:frontend` 通过；上表除第四条外都在开发环境和生产构建上各量了一遍，数字一样。提交前 `pnpm typecheck`、`pnpm lint`、`scripts/check-hygiene.sh`、`pnpm test` 又整个跑了一遍：后端 2371 条（过 2368、跳过 3、失败 0），前端 135 条全过。
+
+收尾：这轮验证用的 lab 也删了。
