@@ -143,6 +143,7 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 - [x] 评审（中等强度）6 条全修（`4a6ae7b`），见下面「评审与修补」
 - [x] v2.34.0-rc.1 已发（`b62db9c`），见「发布」
 - [x] rc.1 的镜像里抓到的侧栏底部折行，修了（`c31b9b4`），见「发布」里 rc.2 那一节
+- [x] v2.34.0-rc.2 已发（`46b77bd`），见「发布」
 - [ ] 转正 v2.34.0：等用户在 Safari / iOS 上看过
 
 ## 实施记录（2026-12-22，提交 22aab14）
@@ -284,3 +285,23 @@ Applying Liquid Glass to custom views。这些页面讲的都是 SwiftUI / UIKit
 检查：提交前 `pnpm typecheck`、`pnpm lint`、`pnpm test` 整个跑了一遍，都过：后端 2371 条（过 2368、跳过 3、失败 0），前端 135 条全过；`scripts/check-hygiene.sh` 过。
 
 收尾：lab 用 `scripts/lab.mjs rm` 删了，4100 没人听了。`apps/frontend/out` 里现在是按 `2.34.0-rc.2` 构建的（不进仓库）。
+
+**发布**（2026-12-23，14:54 UTC）：
+
+- 发布提交 `46b77bd`（`chore(release): v2.34.0-rc.2`），带注释的 tag `v2.34.0-rc.2`。
+- 比 rc.1 多带的提交：`b3f4d40` docs(plans) rc.1 的发布记录、`c31b9b4` fix(ui) 侧栏底部折行、`0158263` docs(plans)。代码上只多 `app-sidebar.tsx` 一个文件。
+- 没有迁移、没有新设置键、没有新依赖；后端和 `packages/shared` 跟 v2.33.0 比只差版本号。
+- 先只推 `v2`，CI@v2 绿了（14:31 → 14:40 UTC）再推 tag；Release 四个作业全绿（14:40 → 14:54 UTC）。
+- Docker Hub `v2.34.0-rc.2` = `sha256:79863f544213`（amd64 + arm64）；`latest` 没动，还是 `7ccc698c3a92`（v2.33.0）。
+- GitHub Release 标了预发布；说明只有自动生成的对比链接，升级说明的草稿在会话里给了用户，手动贴。
+- `main` 没动，还在 `045861d`（v2.33.0）。
+
+**发后拿镜像验的**（拉 Docker Hub 的 `v2.34.0-rc.2`，arm64，拉下来的摘要和 Docker Hub 上的对得上；全新的 config / data 起一个实例，无头 Chrome）：
+rc.1 那张表里的几项照样都对（起得来、样式规则在、侧栏和顶栏、toast、帮助页、页面和容器日志没有报错），侧栏底下写的是 `v2.34.0-rc.2`。
+这回多量了底下那一行，浅色 / 深色一样：行高 28px、不溢出，「帮助」和版本号各占一行（高 16 / 20px），GitHub 只剩图标，版本号离玻璃右边 16px。截图上看也是一行。
+
+没做「从 v2.33.0 的库升上来再退回」，理由和 rc.1 一样。
+
+收尾：容器、拉下来的镜像、临时目录都删了；Docker Desktop 和里面用户自己的容器没动。
+
+**转正前还要看的**没变：真 Safari / iOS 上的样子。
