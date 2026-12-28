@@ -90,3 +90,5 @@
 ## 发布（2026-12-28）
 
 随 v2.35.0-rc.1 发出（`deb832f` fix(http)，发布提交 `0568a2a`，Docker Hub `640ce30d3b8f`）。发后拿镜像验过：镜像里是 Node v24.24.0（够 24.5），容器带 `HTTPS_PROXY` 启动时日志写了走哪个代理，夸克的请求确实去连代理了（代理端口没人听，回 ECONNREFUSED）。发布记录在 subscribe.md 末尾「发布（v2.35.0-rc.1）」。真的 clash / mihomo 没验，等 issue 里的人拿 rc 试。
+
+随 v2.35.0 正式版发布（2026-12-28，发布提交 `f85887f`，Docker Hub `latest` = `aa6138d2d94f`）。记录在 subscribe.md 末尾「发布（v2.35.0 正式版）」。
