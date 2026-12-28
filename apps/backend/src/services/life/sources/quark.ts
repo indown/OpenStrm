@@ -20,7 +20,7 @@
  */
 import type { LifePullMode } from "@openstrm/shared";
 import { readDriveSnapshot, writeDriveSnapshot } from "../../../db/repositories/life.js";
-import { isAbortError } from "../../../lib/errors.js";
+import { isAbortError, messageOf, networkErrorText } from "../../../lib/errors.js";
 import { moduleLogger } from "../../../lib/logger.js";
 import {
   normalizePath,
@@ -225,8 +225,12 @@ export class QuarkSnapshotSource implements ChangeSource {
       return { ok: true, message: "已连接" };
     } catch (err) {
       if (signal.aborted || isAbortError(err)) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, message: `网盘不可用：${msg}，请检查 cookie`, reason: msg, issue: this.provider.classifyError(err) };
+      const issue = this.provider.classifyError(err);
+      // 连不上、等不到回应是网络的事，不是 cookie 的事：照实说、不告警，监控过一会儿自己会再启动
+      const net = issue ? null : networkErrorText(err, { brief: true });
+      if (net) return { ok: false, message: `网盘不可用：${net}` };
+      const msg = messageOf(err);
+      return { ok: false, message: `网盘不可用：${msg}，请检查 cookie`, reason: msg, issue };
     }
   }
 

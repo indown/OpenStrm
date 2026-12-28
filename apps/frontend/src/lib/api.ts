@@ -333,10 +333,16 @@ export type LifeAccountStatus = {
   backlog: number;
   /** 这个账号里正在同步的任务目录：落在里面的变化先记下，跑完再补 */
   syncing: string[];
+  /** 启动时没起来、等着自己再试的：下一次什么时候（ms）；不在等是 null */
+  retryAt: number | null;
+  /** 单独停掉的：不自动再试，点这个账号的「启动」或者整体重启才再起 */
+  stopped: boolean;
 };
 export type LifeMonitorStatus = {
   /** 至少一个账号在跑 */
   running: boolean;
+  /** 监控开着：启动过、还没停。一个账号都没起来、都在等自动再试的时候 running 是 false，这里还是 true */
+  active: boolean;
   accounts: LifeAccountStatus[];
   interval: number;
   eventModes: LifeEventMode[];
@@ -1171,6 +1177,9 @@ export const api = {
         ),
       ),
     stop: () => data(axiosInstance.delete<{ success: boolean; message: string }>("/api/life/monitor")),
+    /** 只启动（在跑的就是重启）/ 停止一个账号，别的账号不动；监控整体没开着的回 400 */
+    account: (account: string, action: "start" | "stop") =>
+      data(axiosInstance.post<{ success: boolean; message: string; status: LifeMonitorStatus }>("/api/life/monitor/account", { account, action })),
     probe: (limit = 5, account?: string) =>
       data(axiosInstance.post<LifeProbeResult>("/api/life/probe", { limit, account })),
   },

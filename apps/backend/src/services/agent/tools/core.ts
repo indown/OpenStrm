@@ -97,7 +97,8 @@ export const overviewTool = defineTool({
         type: KIND_LABEL[p.kind],
         canShare: p.capabilities.share,
         canOffline: p.kind === "115",
-        ...(mon ? { monitor: mon.running ? "运行中" : "未运行", ...(mon.lastError ? { monitorError: mon.lastError } : {}) } : {}),
+        // 没起来的隔一阵自己会再试；人单独停掉的不会
+        ...(mon ? { monitor: mon.running ? "运行中" : mon.retryAt ? "没起来，隔一阵自己再试" : mon.stopped ? "已单独停掉" : "未运行", ...(mon.lastError ? { monitorError: mon.lastError } : {}) } : {}),
         ...(problem ? { problem } : {}),
       };
     });

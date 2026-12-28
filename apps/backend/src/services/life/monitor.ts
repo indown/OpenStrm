@@ -9,15 +9,19 @@
  * 全量同步在跑的任务目录，监控不动本地：事件照常落库但先记下（deferred），同步一结束（task.finished 插一轮加急）
  * 按原来的先后补上——同步拿着的远端清单可能比监控旧，两边同时改会把对方刚改好的改回去。判断在 deferral.ts。
  *
- * 启停是整体的：startLifeMonitor 把配置里的账号一起拉起来，stopLifeMonitor 全部停掉。
+ * 启停先是整体的：startLifeMonitor 把配置里的账号一起拉起来，stopLifeMonitor 全部停掉。
  * 一次启动共用一个 AbortController（generation）：stop 一掐，正在过门禁的请求被中止、睡着的醒来、
  * 处理中的事件做完这条就退；下一次 start 换一个新的。
- * 某个账号起不来（cookie 失效）不影响其它账号，它会以 running=false + lastError 出现在状态里。
+ * 某个账号起不来（cookie 失效、启动那一刻网络不通）不影响其它账号，它会以 running=false + lastError 出现在状态里，
+ * 隔一阵自己再试（从半分钟起翻倍、封顶十分钟）：以前起不来就一直停着，只能把整个监控重启一遍（2026-12-28 用户：夸克
+ * 「只要重启一下就恢复了，但是一直显示已停止」）。
+ * 监控开着的时候也能单独动一个账号（startLifeMonitorAccount / stopLifeMonitorAccount），别的账号的循环不受影响；
+ * 单独停掉的不自动再试、换了凭据也不自己起来，到整体重启（或者进程重启）才再带上它。
  * 游标按账号各存一份（KEY.lifeCursor(name)）；事件表和 Emby 刷新防抖全局共用。
  */
 import type { AccountInfo, LifeEventMode, LifeMonitorSettings, LifePullMode, TaskDefinition } from "@openstrm/shared";
 import { KEY } from "../../db/keys.js";
-import { isAbortError } from "../../lib/errors.js";
+import { isAbortError, messageOf } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop, type PollingLoop } from "../../lib/polling.js";
 import { issueFromDrive, notify } from "../notify.js";
@@ -72,6 +76,14 @@ const CANCELLED = "启动已取消";
 const MAX_REPLAY_ATTEMPTS = 3;
 /** 同步任务结束后过这么久插一轮加急，把它跑的时候记下的变化补上 */
 const REPLAY_NUDGE_MS = 500;
+/** 启动时没过门禁的账号隔多久自己再试：从半分钟起每次翻倍，封顶十分钟（在跑的循环连着失败也是退避到十分钟） */
+const START_RETRY = { baseMs: 30_000, maxMs: 10 * 60_000 };
+let startRetry = { ...START_RETRY };
+
+/** 仅供测试：把自动再试的间隔调短；不给恢复 */
+export function __test_setStartRetry(o?: { baseMs: number; maxMs: number }): void {
+  startRetry = o ? { ...o } : { ...START_RETRY };
+}
 
 /** 事件表里 type 列的通用编码：故意用负数，避开 115 的 behavior type（115 的事件保留它自己的） */
 export const KIND_CODE: Record<ChangeKind, number> = { create: -1, move: -2, rename: -3, remove: -4, folder: -5 };
@@ -102,11 +114,20 @@ export interface AccountMonitorStatus {
   backlog: number;
   /** 这个账号里正在同步的任务目录（网盘绝对路径）：落在这里面的变化先记下，跑完再补 */
   syncing: string[];
+  /** 启动时没起来、等着自己再试的：下一次什么时候（ms）；不在等是 null */
+  retryAt: number | null;
+  /** 人单独停掉的：不自动再试、换了凭据也不自己起来，点这个账号的「启动」或者整体重启才再起 */
+  stopped: boolean;
 }
 
 export interface MonitorStatus {
   /** 至少有一个账号在跑 */
   running: boolean;
+  /**
+   * 监控开着：启动过、还没停。一个账号都没起来、都在等自动再试的时候 running 是 false，这里还是 true——
+   * 界面靠它给「停止」和单个账号的启停，不然没法让它别再试了
+   */
+  active: boolean;
   /**
    * 配置里要监控的每个账号的运行态。起不来的也在里面，running=false 且 lastError 说明原因；
    * 监控运行期间才加进配置的账号也是 running=false，但没有 lastError——要重启监控才会带上它。
@@ -284,12 +305,26 @@ class AccountMonitor {
   private restarting = false;
   /** 整次停掉 / 被新的一次启动换掉了：晚到的门禁结果不能再把它起起来 */
   private disposed = false;
+  /** 人单独停掉的：不自动再试、换了凭据也不自己起来 */
+  stopped = false;
+  /** 没起来、等着自己再试：下一次什么时候（ms） */
+  retryAt: number | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  /** 连着几次没起来：再试的间隔按它翻倍 */
+  private retryStreak = 0;
+  /** 只停这一个账号时掐它：正在过门禁、正在拉的请求马上放手，不用等整次启动的信号 */
+  private readonly own = new AbortController();
+  /** 正在单独停它（或者已经停完）：连着调两次只办一次 */
+  private halting: Promise<void> | null = null;
+  /** 门禁、睡眠、事件处理都听它：整次启动的信号（stopLifeMonitor 掐）和这个账号自己的，哪个先掐都算 */
+  private readonly signal: AbortSignal;
 
   constructor(
     readonly name: string,
-    /** 整次启动共用的中止信号：门禁、睡眠、事件处理都听它 */
-    private readonly signal: AbortSignal,
+    /** 整次启动共用的中止信号 */
+    generation: AbortSignal,
   ) {
+    this.signal = AbortSignal.any([generation, this.own.signal]);
     this.log = accountLogger(name);
     // 还没起来（或起不来）时显示上次停在哪
     this.cursor = readSavedCursor(name) ?? { ...ZERO_CURSOR };
@@ -307,6 +342,8 @@ class AccountMonitor {
       stats: { ...this.stats },
       backlog: countDeferredLifeEvents(this.name),
       syncing: syncingScopes(listTasks().filter((t) => t.account === this.name)),
+      retryAt: this.retryAt,
+      stopped: this.stopped,
     };
   }
 
@@ -323,13 +360,20 @@ class AccountMonitor {
    * 状态页是按账号分行的，汇总消息由调用方加前缀。
    */
   async start(cfg: LifeMonitorSettings, intervalMs: number): Promise<{ ok: boolean; message: string }> {
-    const fail = (message: string, reason?: string, issue?: AccountIssue | null) => {
+    this.clearRetry();
+    /**
+     * 没起来。retry：过一阵自己再试一次——门禁没过多半是一时的事（启动那一刻网络还没通、网盘接口抖了一下），
+     * cookie 真失效的也照试（十分钟一次、一次一个请求），人在别处把它修好了不用再来点重启
+     */
+    const fail = (message: string, o: { reason?: string; issue?: AccountIssue | null; retry?: boolean } = {}) => {
+      const { reason, issue } = o;
       this.lastError = message;
       // cookie 失效 / 被封控才值得打扰人；认不出的不发，同一原因一小时只发一次
       if (reason) void notify({ type: "account-alert", account: this.name, reason, source: "网盘监控", issue: issueFromDrive(issue) });
       // 账号状态也记一笔（reason 是网盘回的原话，来源没给 issue 的按它认）；起不来的等账户页换了凭据再起一次
       recordAccountIssue(this.name, issue ?? (reason ? accountIssueOfMessage(reason) : null), "monitor", { message: reason ?? message });
       this.watchCredentials(cfg, intervalMs);
+      if (o.retry) this.scheduleRetry(cfg, intervalMs);
       return { ok: false, message };
     };
     const provider = pickProvider(this.name);
@@ -337,11 +381,13 @@ class AccountMonitor {
     const source = provider.changes!;
     try {
       const gate = await source.prepare(this.signal, this.log);
-      if (!gate.ok) return fail(gate.message, gate.reason, gate.issue);
+      // 等门禁的这几秒里被停了（整次、或者只停这一个）：不算没起来，也不用再试
+      if (this.signal.aborted) return { ok: false, message: CANCELLED };
+      if (!gate.ok) return fail(gate.message, { reason: gate.reason, issue: gate.issue, retry: true });
     } catch (err) {
       if (this.signal.aborted || isAbortError(err)) return { ok: false, message: CANCELLED };
-      const msg = err instanceof Error ? err.message : String(err);
-      return fail(`变更来源不可用：${msg}`, msg, accountIssueOf(provider, err));
+      const msg = messageOf(err);
+      return fail(`变更来源不可用：${msg}`, { reason: msg, issue: accountIssueOf(provider, err), retry: true });
     }
     // 过门禁要几秒：这期间整次被停了、或者这个实例被新的一次启动换掉了（换了凭据后的补起和人点启动 / 停止撞在一起），
     // 就别起了——起出来的循环不在 monitors 里，谁也停不掉，还和新的那条抢同一个账号的游标
@@ -354,6 +400,7 @@ class AccountMonitor {
     this.cursor = source.initialCursor(pullMode, readSavedCursor(this.name));
     writeKv(KEY.lifeCursor(this.name), this.cursor);
     this.running = true;
+    this.retryStreak = 0;
     this.startedAt = Date.now();
     this.lastPollAt = null;
     this.lastError = null;
@@ -399,33 +446,61 @@ class AccountMonitor {
         return;
       }
       if (this.restarting) return;
-      void this.restartAfterCredentials(cfg, intervalMs);
+      void this.restart(cfg, intervalMs, "账户页换了凭据，再启动一次");
     });
   }
 
-  private async restartAfterCredentials(cfg: LifeMonitorSettings, intervalMs: number): Promise<void> {
+  /** 没起来的再启动一次：账户页换了凭据、自动再试到点都走这里。还是没起来的，start 里会排下一次 */
+  private async restart(cfg: LifeMonitorSettings, intervalMs: number, why: string): Promise<void> {
     this.restarting = true;
     try {
       // 换成了和另一个在跑的账号一样的 cookie：同一个网盘只监控一次（和整体启动时的规矩一样）
       const twin = runningTwinOf(this.name);
       if (twin) {
+        this.clearRetry();
         this.skip(`cookie 和账号 ${twin} 相同，同一个网盘只监控一次`);
         return;
       }
-      this.log("info", "账户页换了凭据，再启动一次");
+      this.log("info", why);
       const r = await this.start(cfg, intervalMs);
       if (!r.ok && r.message !== CANCELLED) this.log("warn", `还是没起来：${r.message}`);
     } catch (err) {
-      // 门禁之外的同步代码炸了（磁盘满之类）：和整体启动时一样按这个账号起不来记
-      this.lastError = err instanceof Error ? err.message : String(err);
+      // 门禁之外的同步代码炸了（磁盘满之类）：和整体启动时一样按这个账号起不来记，过一阵再试
+      this.lastError = messageOf(err);
+      this.scheduleRetry(cfg, intervalMs);
     } finally {
       this.restarting = false;
     }
   }
 
-  /** 不再听事件：整次停掉、被新的一次启动换掉时调 */
+  /** 排下一次自动再试。整次停了、被换掉了、人单独停了的不排 */
+  private scheduleRetry(cfg: LifeMonitorSettings, intervalMs: number): void {
+    this.clearRetry();
+    if (this.disposed || this.signal.aborted || this.stopped) return;
+    const delay = Math.min(startRetry.baseMs * 2 ** Math.min(this.retryStreak, 10), startRetry.maxMs);
+    this.retryStreak++;
+    this.retryAt = Date.now() + delay;
+    this.log("info", `没起来，${delay >= 60_000 ? `${Math.round(delay / 60_000)} 分钟` : `${Math.round(delay / 1000)} 秒`}后自己再试一次`);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.retryAt = null;
+      if (this.disposed || this.signal.aborted || this.stopped || this.running || this.restarting || monitors.get(this.name) !== this) return;
+      void this.restart(cfg, intervalMs, `自动再启动一次（第 ${this.retryStreak} 次）`);
+    }, delay);
+    // 只剩这个定时器时别拦着进程退出
+    this.retryTimer.unref();
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retryAt = null;
+  }
+
+  /** 不再听事件、不再自己再试：整次停掉、被新的一次启动换掉时调 */
   dispose(): void {
     this.disposed = true;
+    this.clearRetry();
     this.offCredentials?.();
     this.offCredentials = null;
   }
@@ -434,6 +509,21 @@ class AccountMonitor {
   async stop(): Promise<void> {
     this.dispose();
     await this.loop?.stop();
+  }
+
+  /**
+   * 人只停这一个账号：掐它自己的信号（正在过门禁、正在拉的请求马上放手），等循环退干净。
+   * 之后不自动再试、换了凭据也不自己起来；别的账号照常跑
+   */
+  halt(): Promise<void> {
+    this.halting ??= (async () => {
+      this.stopped = true;
+      this.own.abort();
+      await this.stop();
+      await this.loopDone;
+      this.lastError = null;
+    })();
+    return this.halting;
   }
 
   /**
@@ -454,7 +544,7 @@ class AccountMonitor {
       noteAccountOk(this.name, "monitor");
     } catch (err) {
       if (this.signal.aborted) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = messageOf(err);
       this.lastError = msg;
       this.log("error", `轮询失败：${msg}`);
       // 通知和账号状态用同一个判断，和失败分类器也是同一份
@@ -765,6 +855,66 @@ async function doStart(): Promise<StartResult> {
   return { ok: true, message, started, failed };
 }
 
+/** 监控开着：启动过、还没停（哪怕这会儿一个账号都没起来、都在等自动再试） */
+const isActive = (): boolean => generation !== null && !generation.signal.aborted;
+
+/** 正在单独启动的账号：连点两下共用同一次，别起出两条循环 */
+const accountStarts = new Map<string, Promise<{ ok: boolean; message: string }>>();
+
+/**
+ * 只启动（或者重启）一个账号：某个账号启动时没起来、单独停过、监控开着以后才勾进配置的，不用把整个监控重启一遍。
+ * 在跑的先停干净再起（同一个账号两条循环并存会互相覆盖游标）；别的账号的循环不动。
+ * 监控整体没开着的不管：先整体启动
+ */
+export function startLifeMonitorAccount(name: string): Promise<{ ok: boolean; message: string }> {
+  const running = accountStarts.get(name);
+  if (running) return running;
+  const p = doStartAccount(name).finally(() => accountStarts.delete(name));
+  accountStarts.set(name, p);
+  return p;
+}
+
+async function doStartAccount(name: string): Promise<{ ok: boolean; message: string }> {
+  const ctl = generation;
+  if (!ctl || ctl.signal.aborted) return { ok: false, message: "网盘监控没有开着：先点「启动」把监控整体启动" };
+  // 整体启动还在过门禁：这个账号就在里面，等它出结果，别抢着另起一条
+  if (startPromise) await startPromise.catch(() => {});
+  if (generation !== ctl || ctl.signal.aborted) return { ok: false, message: CANCELLED };
+  const cfg = readAppSettings().lifeMonitor ?? {};
+  const names = resolveMonitoredAccountNames(cfg, monitorablePool().map((x) => x.account));
+  if (!names.includes(name)) return { ok: false, message: `账号 ${name} 不在监控的账号里：先在下面的配置里勾上它` };
+  const old = monitors.get(name);
+  if (old) await old.halt();
+  if (generation !== ctl || ctl.signal.aborted) return { ok: false, message: CANCELLED };
+  const m = new AccountMonitor(name, ctl.signal);
+  monitors.set(name, m);
+  const twin = runningTwinOf(name);
+  if (twin) return m.skip(`cookie 和账号 ${twin} 相同，同一个网盘只监控一次`);
+  try {
+    return await m.start(cfg, intervalSeconds(cfg) * 1000);
+  } catch (err) {
+    // 门禁之外的同步代码炸了（磁盘满之类）：按这个账号启动失败记
+    m.lastError = messageOf(err);
+    return { ok: false, message: m.lastError };
+  }
+}
+
+/** 只停一个账号：别的照常跑。停掉的不自动再试、换了凭据也不自己起来，到单独启动、整体重启（或者进程重启）才再起 */
+export async function stopLifeMonitorAccount(name: string): Promise<{ ok: boolean; message: string }> {
+  if (!isActive()) return { ok: false, message: "网盘监控没有开着" };
+  // 正在单独启动它：把正在过门禁的那个先掐掉（不用干等门禁超时），等那一次收尾再停——不然停完它又起来了
+  const starting = accountStarts.get(name);
+  if (starting) {
+    void monitors.get(name)?.halt();
+    await starting.catch(() => {});
+  }
+  const m = monitors.get(name);
+  if (!m) return { ok: false, message: `账号 ${name} 不在这次启动的监控里` };
+  if (m.stopped && !starting) return { ok: true, message: `账号 ${name} 已经停着` };
+  await m.halt();
+  return { ok: true, message: `已停止监控账号 ${name}` };
+}
+
 export async function stopLifeMonitor(): Promise<{ ok: boolean; message: string }> {
   const ctl = generation;
   const active = ctl !== null && !ctl.signal.aborted && (startPromise !== null || runningMonitors().length > 0);
@@ -801,6 +951,8 @@ function idleStatus(name: string): AccountMonitorStatus {
     stats: zeroStats(),
     backlog: countDeferredLifeEvents(name),
     syncing: syncingScopes(listTasks().filter((t) => t.account === name)),
+    retryAt: null,
+    stopped: false,
   };
 }
 
@@ -820,6 +972,7 @@ export function getLifeMonitorStatus(): MonitorStatus {
   }
   return {
     running: running.length > 0,
+    active: isActive(),
     accounts,
     interval: intervalSeconds(cfg),
     eventModes: cfg.eventModes ?? ALL_EVENT_MODES,

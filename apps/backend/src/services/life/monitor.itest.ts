@@ -29,6 +29,7 @@ import { lifeEvents } from "../../db/schema.js";
 import { DATA_DIR } from "../../paths.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import type { ChangeEvent } from "../drive/types.js";
+import { AxiosError } from "axios";
 import { FakeDrive } from "../../test/fake-drive.js";
 import { __test_flushAutoOrganize, __test_resetAutoOrganize, setAutoOrganizeDeps, startAutoOrganize } from "../organize/auto.js";
 import { __test_resetCopy, listCopies } from "../copy/service.js";
@@ -37,7 +38,7 @@ import { flushMountRefresh, setMountRefreshDeps, startMountRefresh, stopMountRef
 import { fakeMountTarget } from "../../test/fake-mount-target.js";
 import { releaseTaskStart, reserveTaskStart } from "../task/registry.js";
 import { QuarkSnapshotSource } from "./sources/quark.js";
-import { getLifeMonitorStatus, probeLifeEvents, startLifeMonitor, stopLifeMonitor } from "./monitor.js";
+import { __test_setStartRetry, getLifeMonitorStatus, probeLifeEvents, startLifeMonitor, startLifeMonitorAccount, stopLifeMonitor, stopLifeMonitorAccount } from "./monitor.js";
 import { accountHealth, resetAccountHealth } from "../drive/account-health.js";
 
 const baseline = { settings: readAppSettings(), accounts: listAccounts(), tasks: listTasks() };
@@ -83,6 +84,8 @@ before(() => {
 
 beforeEach(async () => {
   await stopLifeMonitor();
+  // 没起来的账号自己再试：默认半分钟起，用例里不等。个别用例自己调短
+  __test_setStartRetry({ baseMs: 60_000, maxMs: 60_000 });
   dA = new FakeDrive("115", acctA, { changes: true });
   dQ = new FakeDrive("quark", acctQ, { changes: false });
   // 夸克没有事件流：把快照来源挂到假网盘上，走的就是线上那条路径
@@ -96,6 +99,7 @@ beforeEach(async () => {
 
 after(async () => {
   await stopLifeMonitor();
+  __test_setStartRetry();
   setDriveProviderFactory(null);
   replaceTasks(baseline.tasks);
   replaceAccounts(baseline.accounts);
@@ -760,5 +764,176 @@ test("监控处理过的新增 / 改名 / 删除：新旧路径所在的目录�
     await stopLifeMonitor();
     stopMountRefresh();
     setMountRefreshDeps(null);
+  }
+});
+
+/* ---- 启动时没起来的自己再试；单独启停一个账号（2026-12-28：夸克「网盘不可用：，请检查 cookie」，重启一下就好，但一直显示已停止） ---- */
+
+/** 域名解析出几个地址、一个都连不上：Node 抛的 AggregateError message 是空的，axios 原样带出来 */
+const unreachable = () => new AxiosError("", "ECONNREFUSED");
+
+test("启动那一刻网盘连不上（错误没有 message）：说清是连不上、不赖 cookie、不告警，过一会儿自己再启动，起来了错误就清掉", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = unreachable();
+  __test_setStartRetry({ baseMs: 40, maxMs: 200 });
+  const r = await startLifeMonitor();
+  try {
+    assert.equal(r.ok, false);
+    assert.equal(r.message, "Q：网盘不可用：连不上网盘接口（ECONNREFUSED）", "原来是「网盘不可用：，请检查 cookie」");
+    assert.deepEqual(accountHealth("Q").entries, [], "网络的事不记成账号出了问题");
+    const st = getLifeMonitorStatus();
+    assert.equal(st.running, false);
+    assert.equal(st.active, true, "监控是开着的：在等自动再试");
+    assert.ok((statusOf("Q")?.retryAt ?? 0) > Date.now() - 1000, "状态里有下一次什么时候再试");
+    assert.equal(statusOf("Q")?.stopped, false);
+
+    // 还连不上：接着试，间隔翻倍
+    const calls = dQ.calls.listDir;
+    await waitFor(() => dQ.calls.listDir >= calls + 2, "连不上的时候接着试");
+    assert.equal(statusOf("Q")?.running, false);
+
+    dQ.failWith = null;
+    await waitFor(() => statusOf("Q")?.running === true, "网络好了以后 Q 自己起来");
+    assert.equal(statusOf("Q")?.lastError, null);
+    assert.equal(statusOf("Q")?.retryAt, null);
+    assert.match(getLifeMonitorStatus().logs.join("\n"), /\[Q\] 没起来，0 秒后自己再试一次[\s\S]*\[Q\] 自动再启动一次（第 1 次）/);
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("没起来的在等自动再试时整体按了停：不再试了，也不算开着", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = unreachable();
+  __test_setStartRetry({ baseMs: 60, maxMs: 60 });
+  assert.equal((await startLifeMonitor()).ok, false);
+  await stopLifeMonitor();
+  assert.equal(getLifeMonitorStatus().active, false);
+  assert.equal(statusOf("Q")?.retryAt, null);
+  const calls = dQ.calls.listDir;
+  dQ.failWith = null;
+  await sleep(200);
+  assert.equal(dQ.calls.listDir, calls, "停了以后不再去试");
+  assert.equal(statusOf("Q")?.running, false);
+});
+
+test("cookie 失效起不来的也隔一阵再试：别处把它修好了不用再来点重启", async () => {
+  configure({ accounts: ["Q"] });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = new Error("require login");
+  __test_setStartRetry({ baseMs: 40, maxMs: 80 });
+  const r = await startLifeMonitor();
+  try {
+    assert.match(r.message, /^Q：网盘不可用：require login，请检查 cookie$/);
+    assert.equal(accountHealth("Q").status, "auth");
+    dQ.failWith = null;
+    await waitFor(() => statusOf("Q")?.running === true, "cookie 好了以后 Q 自己起来");
+    assert.equal(accountHealth("Q").status, "ok");
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("单独停一个账号：别的照常跑；停掉的不自动再试、换了凭据也不自己起来；单独启动再起来", async () => {
+  configure({ accounts: ["A", "Q"], pullMode: "latest", intervalSeconds: 5 });
+  dQ.tree.addDir("/kk");
+  __test_setStartRetry({ baseMs: 30, maxMs: 30 });
+  assert.equal((await startLifeMonitor()).ok, true);
+  try {
+    const startedA = statusOf("A")!.startedAt;
+    assert.deepEqual(await stopLifeMonitorAccount("Q"), { ok: true, message: "已停止监控账号 Q" });
+    assert.deepEqual([statusOf("Q")?.running, statusOf("Q")?.stopped, statusOf("Q")?.lastError], [false, true, null]);
+    assert.deepEqual([statusOf("A")?.running, statusOf("A")?.startedAt], [true, startedA], "A 的循环没动");
+    assert.equal(getLifeMonitorStatus().running, true);
+    assert.deepEqual(await stopLifeMonitorAccount("Q"), { ok: true, message: "账号 Q 已经停着" });
+
+    events.emit("account.credentials", { name: "Q" });
+    await sleep(120);
+    assert.equal(statusOf("Q")?.running, false, "人停的：换了凭据、过了再试的时间都不自己起来");
+
+    assert.deepEqual(await startLifeMonitorAccount("Q"), { ok: true, message: "已启动" });
+    assert.deepEqual([statusOf("Q")?.running, statusOf("Q")?.stopped], [true, false]);
+    assert.equal(statusOf("A")?.startedAt, startedA);
+
+    // 在跑的再点一次就是重启：先停干净再起，只有一条循环
+    const before = statusOf("Q")!.startedAt!;
+    await sleep(5);
+    assert.equal((await startLifeMonitorAccount("Q")).ok, true);
+    assert.ok(statusOf("Q")!.startedAt! > before, "换了一条新的循环");
+    assert.match(getLifeMonitorStatus().logs.filter((l) => l.includes("[Q]")).join("\n"), /已退出网盘监控[\s\S]*启动：来源 snapshot/);
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("单独启动：没起来的不用等自动再试、马上试一次；还是不行照样接着自己试；连点两下只起一条", async () => {
+  configure({ accounts: ["A", "Q"], pullMode: "latest", intervalSeconds: 5 });
+  dQ.tree.addDir("/kk");
+  dQ.failWith = unreachable();
+  const r = await startLifeMonitor();
+  try {
+    assert.equal(r.ok, true, "A 起来了");
+    assert.deepEqual(r.failed.map((f) => f.name), ["Q"]);
+    // 默认的再试间隔很长（用例里设成一分钟）：人点了就马上试
+    assert.deepEqual(await startLifeMonitorAccount("Q"), { ok: false, message: "网盘不可用：连不上网盘接口（ECONNREFUSED）" });
+    assert.ok(statusOf("Q")?.retryAt, "还是不行：照样排着下一次");
+    dQ.failWith = null;
+    const [x, y] = await Promise.all([startLifeMonitorAccount("Q"), startLifeMonitorAccount("Q")]);
+    assert.deepEqual([x.ok, y.ok], [true, true]);
+    assert.equal(statusOf("Q")?.running, true);
+    // 日志是整个进程共用的：只数最后一次「没起来」之后的
+    const lines = getLifeMonitorStatus().logs;
+    const since = lines.slice(lines.map((l) => /\[Q\] 没起来/.test(l)).lastIndexOf(true));
+    assert.equal(since.filter((l) => /\[Q\] 启动：来源/.test(l)).length, 1, "连点两下共用同一次启动");
+  } finally {
+    await stopLifeMonitor();
+  }
+});
+
+test("单独启停要监控整体开着；不在监控的账号里的、和在跑的账号同一个 cookie 的说清楚；监控开着以后才勾上的能单独启动", async () => {
+  configure({ accounts: ["A"], pullMode: "latest", intervalSeconds: 5 });
+  dQ.tree.addDir("/kk");
+  assert.deepEqual(await startLifeMonitorAccount("A"), { ok: false, message: "网盘监控没有开着：先点「启动」把监控整体启动" });
+  assert.deepEqual(await stopLifeMonitorAccount("A"), { ok: false, message: "网盘监控没有开着" });
+  assert.equal((await startLifeMonitor()).ok, true);
+  try {
+    assert.deepEqual(await startLifeMonitorAccount("Q"), { ok: false, message: "账号 Q 不在监控的账号里：先在下面的配置里勾上它" });
+    assert.deepEqual(await stopLifeMonitorAccount("Q"), { ok: false, message: "账号 Q 不在这次启动的监控里" });
+    // 监控开着以后才勾上 Q：不用整体重启，单独启动它
+    configure({ accounts: ["A", "Q"], pullMode: "latest", intervalSeconds: 5 });
+    assert.equal(statusOf("Q")?.running, false);
+    assert.equal((await startLifeMonitorAccount("Q")).ok, true);
+    assert.equal(statusOf("Q")?.running, true);
+
+    // 另一个账号名挂着和 A 一样的 cookie：同一个网盘只监控一次
+    const twin: AccountInfo = { accountType: "115", name: "A2", cookie: "cookie-A" };
+    replaceAccounts([acctA, acctQ, twin]);
+    configure({ accounts: ["A", "Q", "A2"], pullMode: "latest", intervalSeconds: 5 });
+    assert.deepEqual(await startLifeMonitorAccount("A2"), { ok: false, message: "cookie 和账号 A 相同，同一个网盘只监控一次" });
+  } finally {
+    await stopLifeMonitor();
+    replaceAccounts([acctA, acctQ]);
+  }
+});
+
+test("正在过门禁的时候单独停它：门禁晚到也不起来", async () => {
+  configure({ accounts: ["A", "Q"], pullMode: "latest", intervalSeconds: 5 });
+  dQ.tree.addDir("/kk");
+  assert.equal((await startLifeMonitor()).ok, true);
+  try {
+    await stopLifeMonitorAccount("Q");
+    const release = holdDrive(dQ);
+    const starting = startLifeMonitorAccount("Q");
+    await sleep(30);
+    const stopping = stopLifeMonitorAccount("Q");
+    release();
+    await Promise.all([starting, stopping]);
+    await sleep(30);
+    assert.deepEqual([statusOf("Q")?.running, statusOf("Q")?.stopped], [false, true]);
+    assert.equal(statusOf("A")?.running, true);
+  } finally {
+    await stopLifeMonitor();
   }
 });

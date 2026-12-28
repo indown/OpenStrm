@@ -12,11 +12,20 @@ export class PermanentError extends Error {
   }
 }
 
-/** 错误的文本：Error 取 message，其它转成字符串 */
-export const messageOf = (err: unknown): string => (err instanceof Error && err.message ? err.message : String(err));
+/**
+ * 错误的文本：Error 取 message，其它转成字符串。
+ * message 是空的也有：域名解析出几个地址（v4 + v6）、一个都连不上时 Node 抛的是 AggregateError，message 是空串，
+ * axios 原样带出来（2026-12-28：监控页上的「网盘不可用：，请检查 cookie」）。这种取错误码（ECONNREFUSED），再没有取名字
+ */
+export function messageOf(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  if (err.message) return err.message;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" && code ? code : err.name || "Error";
+}
 
 /** 连不上的几种：DNS 查不到、被拒、被重置、网络不通。和超时一样是网络层的事，过一会儿多半就好 */
-const CONNECT_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "ENETUNREACH", "EHOSTUNREACH"]);
+const CONNECT_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ERR_NETWORK"]);
 
 /**
  * 网络层的失败换成给人看的话：axios 的原话是英文，「timeout of 30000ms exceeded」原样给用户看不懂。

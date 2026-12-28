@@ -11,7 +11,7 @@
 import type { LifePullMode } from "@openstrm/shared";
 import { KEY } from "../../../db/keys.js";
 import { deletePathCache, dropSubtree, findPathCacheDirId, listPathCacheFiles, readKv, repathSubtree, writeKv } from "../../../db/repositories/life.js";
-import { isAbortError } from "../../../lib/errors.js";
+import { isAbortError, messageOf, networkErrorText } from "../../../lib/errors.js";
 import { listDirEntries, type AccountInfo as Cloud115Account } from "../../cloud-115/client.js";
 import {
   BEHAVIOR_TYPE_TO_NAME,
@@ -171,7 +171,10 @@ export class Cloud115ChangeSource implements ChangeSource {
       return { ok: true, message: "已连接" };
     } catch (err) {
       if (signal.aborted || isAbortError(err)) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
+      // 连不上、等不到回应是网络的事，不是 cookie 的事：照实说、不告警，监控过一会儿自己会再启动
+      const net = networkErrorText(err, { brief: true });
+      if (net) return { ok: false, message: `115 生活事件不可用：${net}` };
+      const msg = messageOf(err);
       return { ok: false, message: `115 生活事件不可用：${msg}，请检查 cookie`, reason: msg };
     }
   }

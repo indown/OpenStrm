@@ -4,7 +4,9 @@ import {
   getLifeMonitorStatus,
   probeLifeEvents,
   startLifeMonitor,
+  startLifeMonitorAccount,
   stopLifeMonitor,
+  stopLifeMonitorAccount,
 } from "../../services/life/monitor.js";
 import { listRecentLifeEvents } from "../../db/repositories/life.js";
 import { BEHAVIOR_TYPE_TO_NAME } from "../../services/cloud-115/life.js";
@@ -17,6 +19,7 @@ import { lifeMonitorSchema } from "../../schemas/entities.js";
 
 const startSchema = z.object({ config: lifeMonitorSchema.optional() });
 const probeSchema = z.object({ limit: z.number().int().positive().optional(), account: z.string().optional() });
+const accountActionSchema = z.object({ account: z.string().min(1).max(200), action: z.enum(["start", "stop"]) });
 const eventsQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(50) });
 
 export default async function (fastify: FastifyInstance) {
@@ -43,6 +46,17 @@ export default async function (fastify: FastifyInstance) {
     const res = await stopLifeMonitor();
     updateAppSetting("lifeMonitor", (current) => ({ ...(current ?? {}), enabled: false }));
     return { success: res.ok, message: res.message };
+  });
+
+  /**
+   * 只启动（在跑的就是重启）/ 停止一个账号：别的账号的循环不动，不改设置里的开关。
+   * 监控整体没开着的不行（先整体启动）；启动没成回 400 带原因，它过一阵会自己再试，状态里看得到
+   */
+  fastify.post("/api/life/monitor/account", { preHandler: [fastify.authenticate] }, async (request) => {
+    const { account, action } = parse(accountActionSchema, request.body);
+    const res = action === "start" ? await startLifeMonitorAccount(account) : await stopLifeMonitorAccount(account);
+    if (!res.ok) throw new HttpError(400, `${account}：${res.message}`, { status: getLifeMonitorStatus() });
+    return { success: true, message: action === "start" ? `已启动监控账号 ${account}` : res.message, status: getLifeMonitorStatus() };
   });
 
   /** 只看不处理，用来确认账号能不能读到变更；不指定账号就把配置里的都测一遍，有一个不通就算失败 */

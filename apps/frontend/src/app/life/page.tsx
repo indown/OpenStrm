@@ -35,6 +35,7 @@ import { usePolling } from "@/hooks/use-polling";
 import { FieldHint } from "@/components/field-hint";
 import { apiErrorMessage } from "@/lib/axios";
 import { accountLabel, isMountLayerKind } from "@/lib/drive";
+import { accountActions, accountNotice, accountRun } from "@/lib/life";
 
 /**
  * 只放配置项，故意不含 enabled。
@@ -122,6 +123,8 @@ export default function LifeMonitorPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
+  /** 正在单独启动 / 停止的那个账号 */
+  const [acting, setActing] = useState<string | null>(null);
 
   const form = useForm<ConfigValues>({
     resolver: zodResolver(configSchema),
@@ -170,8 +173,9 @@ export default function LifeMonitorPage() {
       .finally(() => setLoading(false));
   }, [loadStatus, loadEvents, form]);
 
-  // 运行时每 5s 刷新一次状态，停止时不必轮询
-  usePolling(() => Promise.all([loadStatus(), loadEvents()]), 5000, { enabled: Boolean(status?.running) });
+  // 监控开着（有账号在跑，或者没起来的在等自己再试）每 5s 刷新一次状态，停了不必轮询
+  const on = Boolean(status?.running || status?.active);
+  usePolling(() => Promise.all([loadStatus(), loadEvents()]), 5000, { enabled: on });
 
   const saveConfig = async (values: ConfigValues) => {
     try {
@@ -212,6 +216,21 @@ export default function LifeMonitorPage() {
       toast.error("停止失败");
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** 只动一个账号：启动（在跑的就是重启）或者停止，别的账号照常跑 */
+  const act = async (name: string, action: "start" | "stop") => {
+    setActing(name);
+    try {
+      const r = await api.life.account(name, action);
+      setStatus(r.status);
+      toast.success(r.message);
+    } catch (err: unknown) {
+      toast.error(apiErrorMessage(err, action === "start" ? "启动失败" : "停止失败"));
+      await loadStatus();
+    } finally {
+      setActing(null);
     }
   };
 
@@ -286,9 +305,9 @@ export default function LifeMonitorPage() {
             >
               <RefreshCw className="h-4 w-4" />
             </Button>
-            {status?.running ? (
+            {on ? (
               <>
-                {/* 重启 = 用当前表单配置先停再起：改了账号列表、或某个账号修好 cookie 后重新带上它 */}
+                {/* 重启 = 用当前表单配置先停再起：改了账号列表、拉取模式、间隔之后用它；只想动一个账号的，下面每个账号有自己的启动 / 停止 */}
                 <Button variant="outline" size="sm" onClick={start} disabled={busy}>
                   {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCw className="h-4 w-4" />}
                   重启
@@ -316,7 +335,7 @@ export default function LifeMonitorPage() {
           </h2>
 
           <div className="flex flex-wrap items-center gap-2">
-            {status && <RunBadge running={status.running} />}
+            {status && (status.running || !status.active ? <RunBadge run={status.running ? "running" : "idle"} /> : <StatusBadge tone="warning">没有账号在跑</StatusBadge>)}
             {status && status.accounts.length > 0 && (
               <Badge variant="outline" className="tabular-nums">
                 {runningCount} / {status.accounts.length} 个账号在跑
@@ -336,7 +355,7 @@ export default function LifeMonitorPage() {
               {/* 手机上一账号一张卡：九列的表格横向滚起来什么都看不全 */}
               <div className="space-y-3 md:hidden">
                 {status.accounts.map((a) => {
-                  const notice = accountNotice(a, status.running);
+                  const notice = accountNotice(a, on);
                   return (
                     <div key={a.name} className="rounded-xl border bg-card p-4">
                       <div className="flex items-start justify-between gap-3">
@@ -345,7 +364,7 @@ export default function LifeMonitorPage() {
                           <div className="text-xs text-muted-foreground">来源 {a.source}</div>
                         </div>
                         <div className="shrink-0">
-                          <RunBadge running={a.running} />
+                          <RunBadge run={accountRun(a)} />
                         </div>
                       </div>
                       <div className="mt-3 grid grid-cols-3 gap-x-4 gap-y-2 text-sm">
@@ -361,6 +380,7 @@ export default function LifeMonitorPage() {
                           {notice.text}
                         </div>
                       )}
+                      <AccountButtons account={a} active={on} busy={busy || acting !== null} acting={acting === a.name} onAct={(action) => act(a.name, action)} className="mt-3" wide />
                     </div>
                   );
                 })}
@@ -382,13 +402,15 @@ export default function LifeMonitorPage() {
                   </TableHeader>
                   <TableBody>
                     {status.accounts.map((a) => {
-                      const notice = accountNotice(a, status.running);
+                      const notice = accountNotice(a, on);
+                      // 这个账号的提示和它自己的启停放在下面一行，和上面那行算一组（中间不画线）
+                      const below = notice !== null || accountActions(a, on).length > 0;
                       return (
                       <Fragment key={a.name}>
-                        <TableRow>
+                        <TableRow className={below ? "border-b-0" : undefined}>
                           <TableCell className="font-medium">{a.name}</TableCell>
                           <TableCell>
-                            <RunBadge running={a.running} />
+                            <RunBadge run={accountRun(a)} />
                           </TableCell>
                           <TableCell className="text-xs">{a.source}</TableCell>
                           <TableCell className="text-right tabular-nums">{a.stats.rounds}</TableCell>
@@ -402,13 +424,14 @@ export default function LifeMonitorPage() {
                             {fmtTime(a.cursor.time)}
                           </TableCell>
                         </TableRow>
-                        {notice && (
-                          <TableRow>
-                            <TableCell
-                              colSpan={9}
-                              className={`text-xs break-all whitespace-normal ${notice.tone === "danger" ? "text-destructive" : "text-muted-foreground"}`}
-                            >
-                              {notice.text}
+                        {/* 九列已经把这张表占满了，再加一列按钮会被挤出去 */}
+                        {below && (
+                          <TableRow className="hover:bg-transparent">
+                            <TableCell colSpan={9} className="whitespace-normal pt-0 pb-2.5">
+                              <div className="flex items-center justify-between gap-3">
+                                <span className={`min-w-0 text-xs break-all ${notice?.tone === "danger" ? "text-destructive" : "text-muted-foreground"}`}>{notice?.text}</span>
+                                <AccountButtons account={a} active={on} busy={busy || acting !== null} acting={acting === a.name} onAct={(action) => act(a.name, action)} className="shrink-0" />
+                              </div>
                             </TableCell>
                           </TableRow>
                         )}
@@ -675,34 +698,69 @@ export default function LifeMonitorPage() {
   );
 }
 
-/** 账号的运行状态标签：顶部总状态、状态表和手机卡片共用 */
-function RunBadge({ running }: { running: boolean }) {
-  return running ? (
-    <StatusBadge tone="info" pulse>
-      运行中
-    </StatusBadge>
-  ) : (
-    <StatusBadge tone="neutral">已停止</StatusBadge>
-  );
+/** 账号的运行状态标签：顶部总状态、状态表和手机卡片共用。没起来、等着自己再试的单独一种 */
+function RunBadge({ run }: { run: ReturnType<typeof accountRun> }) {
+  if (run === "running") {
+    return (
+      <StatusBadge tone="info" pulse>
+        运行中
+      </StatusBadge>
+    );
+  }
+  if (run === "retrying") return <StatusBadge tone="warning">等重试</StatusBadge>;
+  return <StatusBadge tone="neutral">已停止</StatusBadge>;
 }
 
-/** 账号行下面那句提示：最近错误优先；监控跑着时才勾上的账号会在列表里但还没被带上 */
-function accountNotice(
-  a: Status["accounts"][number],
-  monitorRunning: boolean,
-): { tone: "danger" | "muted"; text: string } | null {
-  if (a.lastError) return { tone: "danger", text: `最近错误：${a.lastError}` };
-  if (a.backlog > 0) {
-    // 监控停着就没人补；在跑的话要么等同步结束，要么下一轮接着补（上次补失败了）
-    const text = !a.running
-      ? `还有 ${a.backlog} 条同步期间记下的变化没补上，监控启动后补上`
-      : a.syncing.length > 0
-        ? `同步任务在跑（${a.syncing.join("、")}）：这里面的 ${a.backlog} 条变化先记下了，跑完自动补上`
-        : `还有 ${a.backlog} 条同步期间记下的变化没补上，下一轮接着补`;
-    return { tone: "muted", text };
-  }
-  if (monitorRunning && !a.running) return { tone: "muted", text: "启动后才加进配置，重启监控后生效" };
-  return null;
+/**
+ * 只动这一个账号的按钮：在跑的「重启」「停止」，没起来在等自己再试的「启动」（现在就试）「停止」（别再试了），停着的「启动」。
+ * 监控整体没开着的不出现：先点右上角的「启动」。wide：手机卡片里按钮占满一行，手指好点
+ */
+function AccountButtons({
+  account,
+  active,
+  busy,
+  acting,
+  onAct,
+  className,
+  wide,
+}: {
+  account: Status["accounts"][number];
+  active: boolean;
+  /** 别的操作在跑：都先点不了 */
+  busy: boolean;
+  /** 正在动的就是这个账号 */
+  acting: boolean;
+  onAct: (action: "start" | "stop") => void;
+  className?: string;
+  wide?: boolean;
+}) {
+  const actions = accountActions(account, active);
+  if (actions.length === 0) return null;
+  const size = wide ? "h-9 flex-1" : "h-7 px-2 text-xs";
+  return (
+    <div className={`flex gap-1.5 ${className ?? ""}`}>
+      {actions.map((a) =>
+        a === "stop" ? (
+          <Button key={a} size="sm" variant="ghost" className={`${size} border`} disabled={busy} title="只停这一个账号，别的照常跑；之后不会自己再起来" onClick={() => onAct("stop")}>
+            停止
+          </Button>
+        ) : (
+          <Button
+            key={a}
+            size="sm"
+            variant="outline"
+            className={size}
+            disabled={busy}
+            title={a === "restart" ? "只重启这一个账号的监控，别的不动" : "只启动这一个账号的监控，别的不动"}
+            onClick={() => onAct("start")}
+          >
+            {acting && <Loader2 className="animate-spin" />}
+            {a === "restart" ? "重启" : "启动"}
+          </Button>
+        ),
+      )}
+    </div>
+  );
 }
 
 /** 事件处理结果：deferred 是同步任务在跑、先记下等它跑完再补的 */
