@@ -158,3 +158,13 @@
 - 机器人一条消息处理完才取下一条，`say` / `tap` 等到它来取下一条才返回，拿到的就是处理完的样子。放到后台跑的（搜资源、现在找一次）过一会儿再 `show`。
 - lab 后端的 `TELEGRAM_API_BASE` 一律指到本机这个端口，没起假 Telegram 时也碰不到真的。
 
+
+## 用起来发现的（2026-12-28）
+
+做订阅补集、监控单账号启停的冒烟时踩到的，脚本没改：
+
+- **`up --import` 的脚本要写成 `.mts`**。放在仓库外面的 `.ts`（会话临时目录里的）会被 tsx 当成 CommonJS 编：里面 `import` 进来的后端模块（`registry`、`accounts` 这些）是另一份实例，`setDriveProviderFactory` 装的假网盘它看不到，`providerFor` 拿到的是真的 Provider，改了等于没改，也不报错。`.mts` 就是和后端同一份。import 用 `file:///…/apps/backend/src/….ts`。
+- **几个 `--import` 不保证谁先跑完**：`fake-world.ts` 里有顶层 await，后面的脚本可能在它放好账号之前就跑了。要等它的，用定时器轮询到 `providerFor(account) instanceof FakeDrive` 再动手。
+- **假世界里两个账号的 cookie 一样**（都是 `lab`），网盘监控会当成同一个网盘只带一个。要两个都监控的，预加载里给其中一个换个 cookie。假网盘默认也不支持监控（`changes` 没开），要自己挂一个 `FakeChanges`。
+- **`NODE_USE_ENV_PROXY=1` 别设在跑 `scripts/lab.mjs` 的那个终端上**：它对 lab 脚本自己也生效，脚本等后端起来的那些健康检查全绕到代理上去了。只想给后端设的话，目前只能这样带着走；看代理日志时把 `127.0.0.1:4100` 那些滤掉。
+- 假世界现在有三条一集一条的分享（`swlabfanhe06` / `07` / `08`，繁花第 6～8 集）：订「繁花 第 1 季」（一律先问）会找到一包加三条单集，订阅的补集在界面和假 Telegram 上都走得通。
