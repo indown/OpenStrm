@@ -506,6 +506,32 @@ test("找一次（自动）：把握大的直接入库，剧集转成追更，�
   assert.equal(listShareFollows().length, 1);
 });
 
+test("剧集一集一条分享（先问）：点了一条入库，别的不作废——列表里还看得到、说清只补哪几集，再点就补上；都办完才算没事了", async () => {
+  for (const ep of [1, 2]) {
+    drive.share!.define(`ep${ep}`, { title: `繁花 第0${ep}集`, password: PASSWORD, ownerId: "u9" }).addFile(`/繁花.2023.S01E0${ep}.2160p.mkv`, { size: 3 * GB, hash: `he${ep}` });
+  }
+  hits.繁花 = [hit("ep1", "繁花 (2023) 第01集"), hit("ep2", "繁花 (2023) 第02集")];
+  const { subscription } = await ok(tokens.daily, "subscribe_add", { tmdbId: 117552, type: "tv", season: 1, task: "tv", airFrom: "now", dryRun: false });
+  await ok(tokens.daily, "subscribe_check", { subscription: subscription.id });
+  const first = await ok(tokens.daily, "subscribe_pick", { subscription: subscription.id, code: "ep2", action: "accept" });
+  assert.equal(first.subscription.state, "done");
+  assert.match(first.subscription.stateText, /^入库了，转成追更「繁花 第 1 季」接着追；还有 1 条候选里有没存过的集，等用户确认$/);
+  assert.deepEqual(first.subscription.pending.map((c: { code: string; missing: string[]; onAccept: string }) => [c.code, c.missing, c.onAccept]), [["ep1", ["S01E01"], "只补追更没存过的集，存进追更的位置"]]);
+
+  // 入库了，但还有候选等着：默认的列表、pending 里都还在，总览也数着
+  assert.equal((await ok(tokens.read, "subscribe_list")).total, 1);
+  assert.equal((await ok(tokens.read, "subscribe_list", { show: "pending" })).subscriptions[0].pending[0].code, "ep1");
+
+  const second = await ok(tokens.daily, "subscribe_pick", { subscription: subscription.id, code: "ep1", action: "accept" });
+  assert.equal(second.saved, "补上了 1 个文件（繁花.2023.S01E01.2160p.mkv）→ tv/繁花 (2023)/Season 1，生成 1 个 strm（追更「繁花 第 1 季」）");
+  assert.equal(second.subscription.result.files, 2);
+  assert.equal(second.subscription.pending, undefined);
+  assert.ok(drive.tree.get("/tv/繁花 (2023)/Season 1/繁花.2023.S01E01.2160p.mkv"));
+  assert.equal(listShareFollows().length, 1);
+  assert.equal((await ok(tokens.read, "subscribe_list")).total, 0, "都办完了：默认不再列");
+  for (const text of [JSON.stringify(first), JSON.stringify(second)]) assert.equal(text.includes(PASSWORD), false);
+});
+
 test("续到追更：订阅上选了不整理，续之前写到那条追更上，任务开着自动整理这次和以后也不整理；结果里不说交了整理", async () => {
   replaceTasks([movies, { ...shows, organize: { mode: "review", libraryType: "tv" } }]);
   const f = await followJoy();

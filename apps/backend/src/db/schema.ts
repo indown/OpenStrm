@@ -373,6 +373,8 @@ export const shareFollows = sqliteTable(
     examined: text("examined").notNull().default("[]"),
     /** 等人点头的候选（JSON，ShareFollowPending[]） */
     pending: text("pending").notNull().default("[]"),
+    /** 订阅转过来的追更订的是哪一季：这一季从第 1 集起都要（按片名找到的链接里，这一季更早的集不算「订阅之前」）。人建的是 null */
+    fromSeason: integer("from_season"),
     createdAt: integer("created_at").notNull().default(sql`(unixepoch())`),
     updatedAt: integer("updated_at").notNull().default(sql`(unixepoch())`),
   },

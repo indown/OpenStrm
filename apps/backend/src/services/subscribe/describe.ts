@@ -36,7 +36,9 @@ export function stateOf(s: SubscriptionSummary, who: "你" | "用户"): { state:
     const r = s.result;
     if (r && !r.code) return { state: "done", stateText: r.note ?? "已经有了，没有再转存" };
     const follow = r?.followName ? (r.followMode === "continued" ? `，续到了追更「${r.followName}」` : `，转成追更「${r.followName}」接着追`) : "";
-    return { state: "done", stateText: `入库了${follow}` };
+    // 剧集入库以后留着的候选：一季的几集分在几条分享里，这几条里还有追更没存过的集
+    const left = s.pending.length > 0 ? `；还有 ${s.pending.length} 条候选里有没存过的集，等${who}确认` : "";
+    return { state: "done", stateText: `入库了${follow}${left}` };
   }
   if (s.status === "checking") return { state: "checking", stateText: "正在找" };
   if (!s.enabled) return { state: "paused", stateText: s.phase === "timeout" ? `过了 ${SCHEDULE.TIMEOUT_DAYS} 天还没找到，自动停了` : "暂停着" };
@@ -48,9 +50,13 @@ export function stateOf(s: SubscriptionSummary, who: "你" | "用户"): { state:
 
 const RANK: Record<SubscriptionState, number> = { pending: 0, error: 0, checking: 1, searching: 1, waiting: 2, paused: 3, done: 4 };
 
+/** 入库了、还留着候选等人点的（里面有没存过的集）：和没入库、等确认的一样要人管 */
+export const hasLeftoverPicks = (s: Pick<SubscriptionSummary, "status" | "pending">): boolean => s.status === "done" && s.pending.length > 0;
+
+const rankOf = (s: SubscriptionSummary): number => (hasLeftoverPicks(s) ? RANK.pending : RANK[stateOf(s, "你").state]);
+
 /** 要人管的在前：等确认、出错的 → 在找的 → 等上线的（近的在前）→ 停了的 → 入库了的 */
-export const byUrgency = (a: SubscriptionSummary, b: SubscriptionSummary): number =>
-  RANK[stateOf(a, "你").state] - RANK[stateOf(b, "你").state] || a.startAt - b.startAt;
+export const byUrgency = (a: SubscriptionSummary, b: SubscriptionSummary): number => rankOf(a) - rankOf(b) || a.startAt - b.startAt;
 
 /** 本地已经有了的，到时候会怎样：照入库那一步真会做的说（自动存之前才看本地有没有，人点头的、续到追更的不看） */
 export function ownedNote(tv: boolean, mode: SubscriptionMode, continues: boolean): string {

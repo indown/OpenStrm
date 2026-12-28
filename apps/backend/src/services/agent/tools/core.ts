@@ -63,12 +63,14 @@ function accountProblem(name: string): string | null {
   return `${head}：${where} ${fmtTime(top.at)} 报「${top.message}」${more}；${next}`;
 }
 
-/** 订阅（等上线的片）：没入库的有几部、几部有候选等用户确认。一部都没订过就不给 */
+/**
+ * 订阅（等上线的片）：没入库的有几部、几部有候选等用户确认。一部都没订过就不给。
+ * 剧集入库了也可能还留着候选（一季的几集分在几条分享里，里面还有没存过的集）：一样算等确认
+ */
 function subscriptionsOverview(): { subscriptions?: { open: number; pendingConfirm: number } } {
   const { items } = listSubscriptionSummaries();
   if (items.length === 0) return {};
-  const open = items.filter((s) => s.status !== "done");
-  return { subscriptions: { open: open.length, pendingConfirm: open.filter((s) => s.pending.length > 0).length } };
+  return { subscriptions: { open: items.filter((s) => s.status !== "done").length, pendingConfirm: items.filter((s) => s.pending.length > 0).length } };
 }
 
 export const overviewTool = defineTool({

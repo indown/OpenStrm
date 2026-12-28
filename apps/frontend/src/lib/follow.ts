@@ -126,6 +126,7 @@ export const VIA_LABEL: Record<FollowLinkVia, string> = {
   telegram: "Telegram",
   agent: "智能体",
   search: "按片名找到",
+  subscribe: "订阅时补的集",
 };
 
 /**

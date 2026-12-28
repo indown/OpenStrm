@@ -78,3 +78,13 @@ test("带出去的是链接、提取码、帖子标题、时间、频道", () =>
   const [c] = pickCandidates(base({ hits: [hit("swaaaaa3zrk", { publishedAt: "2026-11-20T00:00:00Z", title: "凡人修仙传 更新至 125 集" })] }));
   assert.deepEqual(c, { code: "swaaaaa3zrk", password: "8023", url: "https://115.com/s/swaaaaa3zrk?password=8023", title: "凡人修仙传 更新至 125 集", publishedAt: "2026-11-20T00:00:00Z", source: "chan" });
 });
+
+test("订阅前面有缺的集：标题写着「更新至 N 集」、N 不小于缺的那一集的照看（缺的那一集可能就在里面）；比缺的那一集还小的照旧不看", () => {
+  // 订阅转过来的追更只见过第 2 集（入库时挑中的是最新发的那一集），缺第 1 集：「更新至 02 集」的整包里有它
+  const hits = [hit("swpack23zrk", { tags: ["更新至 2 集"] }), hit("swpack13zrk", { tags: ["更新至 1 集"] })];
+  assert.deepEqual(codes({ hits, maxEpisode: 2 }), [], "没有缺的：不超过见过的最大集数的都不看");
+  assert.deepEqual(codes({ hits, maxEpisode: 2, firstGap: 1 }).sort(), ["swpack13zrk", "swpack23zrk"]);
+  // 见过 1～5、7～9，缺第 6 集：「更新至 5 集」里没有它，不看
+  const more = [hit("swupto53zrk", { tags: ["更新至 5 集"] }), hit("swupto63zrk", { tags: ["更新至 6 集"] }), hit("swupto93zrk", { tags: ["更新至 9 集"] })];
+  assert.deepEqual(codes({ hits: more, maxEpisode: 9, firstGap: 6 }).sort(), ["swupto63zrk", "swupto93zrk"]);
+});

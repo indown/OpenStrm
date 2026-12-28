@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ShareFollowEntry } from "@openstrm/shared";
 import type { ListedEntry } from "./diff.js";
-import { episodeLabel, knownProgress, looseEpisode, nameTitles, pathTitles, planRelink, quickRelation, strictEpisode, videosFirst, type RelinkInput } from "./relink.js";
+import { episodeLabel, knownProgress, looseEpisode, nameTitles, pathTitles, planRelink, planSupplement, quickRelation, strictEpisode, videosFirst, type RelinkInput } from "./relink.js";
 
 const ep = (n: number) => `凡人修仙传 - S01E${String(n).padStart(2, "0")} - 标题${n}`;
 
@@ -99,7 +99,7 @@ test("盯的目录里不止一部剧：见没见过按各自的片名算，B 剧
   const plan = planRelink(base({ known: two, sources: { titles: [], names: [] }, entries, rootIsWatched: true, link: { ownerId: "u-zrk", title: "合集" } }));
   assert.deepEqual(paths(plan.added), ["B剧/B剧 - S01E05.mkv"]);
   assert.equal(plan.skipped.versions, 1);
-  assert.deepEqual(knownProgress(two, { titles: [], names: [] }), { topSeason: null, maxEpisode: 0 }, "不止一部：标题上的集数说不准是哪部的，找新链接时不拿它筛");
+  assert.deepEqual(knownProgress(two, { titles: [], names: [] }), { topSeason: null, maxEpisode: 0, firstGap: null }, "不止一部：标题上的集数说不准是哪部的，找新链接时不拿它筛");
 
   // 订阅里原来只有 A 剧，同一个文件夹里新放进来 B 剧：B 剧的第 5 集是新的（不能因为订阅里只有一部就当成 A 剧的第 5 集）
   const onlyA = two.filter((e) => !e.path.startsWith("B剧"));
@@ -461,4 +461,108 @@ test("订阅开始之前怎么算：比那一季见过的最早一集还早；�
   assert.equal(taken(["某剧 2026-11-20.mkv", "某剧 2026-11-22.mkv"], "某剧 2026-11-21.mkv"), true);
   assert.equal(taken(["某剧 2026-11-20.mkv", "某剧 2026-11-22.mkv"], "某剧 2026-11-19.mkv"), false);
   assert.equal(taken([], "某剧 - S01E01.mkv"), true, "订阅什么都没见过");
+});
+
+test("订阅转过来的追更（fromSeason）：订的那一季里更早的集不算订阅之前，更早的季、特别篇照旧；人建的追更不变", () => {
+  const sources = { titles: [], names: ["某剧"] };
+  const vid = (name: string, i: number): ShareFollowEntry => ({ path: name, isDir: false, id: `K${i}`, sha1: `sha-k${i}` });
+  /** 订阅见过这些文件时，按片名找到的链接根下的这个文件（同一个分享者发的）要不要 */
+  const taken = (knownNames: string[], name: string, fromSeason: number | null): boolean => {
+    const plan = planRelink({ known: knownNames.map(vid), scope: [""], sharerId: "u1", sources, link: { ownerId: "u1", title: "某剧" }, entries: [file(name, "NEW")], rootIsWatched: false, noBackfill: true, fromSeason });
+    assert.equal(plan.added.length + (plan.skipped.older ?? 0) + plan.skipped.versions, 1, `${name}：要、算订阅之前的、见过的，三样占一样`);
+    return plan.added.length === 1;
+  };
+  // 订阅入库时挑中的只是最新发的第 2 集（一集一条分享）：同一个人发的第 1 集后来才搜到
+  const e2 = ["某剧.S01E02.2160p.mkv"];
+  assert.equal(taken(e2, "某剧.S01E01.2160p.mkv", null), false, "人建的追更：订在第 2 集上，第 1 集是订阅之前的");
+  assert.equal(taken(e2, "某剧.S01E01.2160p.mkv", 1), true, "订的是第 1 季：第 1 集照要");
+  assert.equal(taken(e2, "某剧 第01集.mkv", 1), true, "没写季的：订阅只见过这一季，是同一套编号");
+  assert.equal(taken(["某剧 第02集.mkv"], "某剧.S01E01.mkv", 1), true, "订阅的文件没写季也一样");
+  assert.equal(taken(["某剧 第02集.mkv"], "某剧 第01集.mkv", 1), true);
+  assert.equal(taken(e2, "某剧.S01E02.1080p.mkv", 1), false, "见过的集换了版本，不再存一份");
+  // 订第 2 季（续到已有的追更）：第 2 季从头要，第 1 季里订阅之前的照旧不补
+  const s1s2 = ["某剧.S01E05.mkv", "某剧.S01E06.mkv", "某剧.S02E02.mkv"];
+  assert.equal(taken(s1s2, "某剧.S02E01.mkv", null), false);
+  assert.equal(taken(s1s2, "某剧.S02E01.mkv", 2), true);
+  assert.equal(taken(s1s2, "某剧.S01E04.mkv", 2), false, "更早的季照旧比那一季见过的最早一集");
+  assert.equal(taken(["某剧.S02E02.mkv"], "某剧.S01E09.mkv", 2), false, "比订的那一季还早的季");
+  assert.equal(taken(s1s2, "某剧 EP01.mkv", 2), false, "订阅有两季时没写季的说不准是哪一季的，照原来的比");
+  assert.equal(taken([...e2, "某剧.S00E02.mkv"], "某剧.S00E01.mkv", 1), false, "特别篇只和特别篇比");
+});
+
+test("订阅追到哪了：缺的第一集（firstGap）从见过的最早一集数起；订阅转过来的这一季从第 1 集数起", () => {
+  const sources = { titles: [], names: ["某剧"] };
+  const of = (names: string[], fromSeason: number | null = null) => knownProgress(names.map((n, i) => ({ path: n, isDir: false, id: `K${i}` })), sources, fromSeason);
+  assert.deepEqual(of(["某剧.S01E01.mkv", "某剧.S01E02.mkv", "某剧.S01E03.mkv"]), { topSeason: 1, maxEpisode: 3, firstGap: null });
+  assert.deepEqual(of(["某剧.S01E05.mkv", "某剧.S01E07.mkv"]), { topSeason: 1, maxEpisode: 7, firstGap: 6 }, "中间缺的");
+  assert.equal(of(["某剧.S01E02.mkv"]).firstGap, null, "人建的追更：订在第 2 集上，前面的不算缺");
+  assert.equal(of(["某剧.S01E02.mkv"], 1).firstGap, 1, "订的是第 1 季：缺第 1 集");
+  assert.equal(of(["某剧 第03集.mkv", "某剧 第04集.mkv"], 1).firstGap, 1, "没写季的也从第 1 集数");
+  assert.equal(of(["某剧.S01E01.mkv", "某剧.S01E02.mkv"], 1).firstGap, null);
+  assert.equal(of(["某剧.S01E09.mkv", "某剧.S02E02.mkv"], 2).firstGap, 1, "看最后一季");
+  assert.equal(of(["某剧.S01E09.mkv", "某剧.S02E02.mkv"], 1).firstGap, null, "订的不是最后一季：按见过的最早一集数");
+  assert.equal(of([], 1).firstGap, null);
+});
+
+test("订阅补集（planSupplement）：追更没见过的集要，见过的（换了版本的也是）不要；没写季的按订的那一季；附属文件跟着视频；落到这一季最后一集所在的目录", () => {
+  const sources = { titles: ["某剧"], names: [] };
+  const item = (name: string, attachments: string[] = []) => ({ video: file(name, `V-${name}`), attachments: attachments.map((a) => file(a, `A-${a}`, `sha-${a}`, 5000)) });
+  // 订阅入库时存了第 2 集（盯分享根）：别的分享里的第 1 集、第 3 集补进来，第 2 集的另一个版本不要
+  const root: ShareFollowEntry[] = [{ path: "某剧.2026.S01E02.2160p.mkv", isDir: false, id: "K2", sha1: "sha-k2" }];
+  const plan = planSupplement({
+    known: root,
+    sources,
+    season: 1,
+    items: [item("某剧.2026.S01E01.2160p.mkv", ["某剧.2026.S01E01.2160p.chs.ass"]), item("某剧.2026.S01E02.1080p.mkv", ["某剧.2026.S01E02.1080p.chs.ass"]), item("某剧 第03集.mp4"), item("某剧 花絮.mp4")],
+  });
+  assert.deepEqual(paths(plan.added), ["某剧.2026.S01E01.2160p.mkv", "某剧.2026.S01E01.2160p.chs.ass", "某剧 第03集.mp4"]);
+  assert.equal(plan.seen, 1);
+  assert.deepEqual(plan.unknown, ["某剧 花絮.mp4"], "认不出是哪一集的不要");
+  assert.deepEqual([...plan.episodes.values()].map(episodeLabel), ["S01E01", "S01E03"], "没写季的按订的那一季");
+  assert.equal(plan.added[0].id, "V-某剧.2026.S01E01.2160p.mkv", "id 是那条分享里的，转存要用");
+
+  // 一次给的几个文件里同一集有两份：只要头一份
+  const twice = planSupplement({ known: root, sources, season: 1, items: [item("某剧.S01E01.2160p.mkv"), item("某剧.S01E01.1080p.mkv")] });
+  assert.deepEqual(paths(twice.added), ["某剧.S01E01.2160p.mkv"]);
+  assert.equal(twice.seen, 1);
+
+  // 追更的文件没写季（第02集）：写了季的第 2 集也算见过
+  assert.deepEqual(paths(planSupplement({ known: [{ path: "某剧 第02集.mp4", isDir: false, id: "K" }], sources, season: 1, items: [item("某剧.S01E02.mkv"), item("某剧.S01E01.mkv")] }).added), ["某剧.S01E01.mkv"]);
+
+  // 续到已有的追更（第 1 季在 Season 1，第 2 季刚续上一集在 Season 2）：第 2 季的另一集落到 Season 2，第 1 季见过的不动
+  const seasons: ShareFollowEntry[] = [
+    { path: "Season 1", isDir: true, id: "D1" },
+    { path: "Season 1/某剧.S01E01.mkv", isDir: false, id: "A1" },
+    { path: "Season 2", isDir: true, id: "D2" },
+    { path: "Season 2/某剧.S02E02.mkv", isDir: false, id: "B2" },
+  ];
+  const next = planSupplement({ known: seasons, sources, season: 2, items: [item("某剧.S02E01.mkv"), item("某剧.S02E02.mkv"), item("某剧 第03集.mkv")] });
+  assert.deepEqual(paths(next.added), ["Season 2/某剧.S02E01.mkv", "Season 2/某剧 第03集.mkv"]);
+  assert.equal(next.seen, 1);
+
+  // 落点上已经有同名的文件：不再来一份
+  assert.deepEqual(planSupplement({ known: [{ path: "某剧.S01E01.mkv", isDir: false, id: "K" }], sources, season: 1, items: [item("某剧.S01E01.mkv")] }).added, []);
+
+  // 追更里存的是中文名的文件，另一条分享写的是英文名（订阅按 TMDB 的各种写法认的，是同一部）：同一集照样算见过
+  const english = planSupplement({ known: root, sources, season: 1, items: [item("Some.Show.2026.S01E02.2160p.mkv"), item("Some.Show.2026.S01E01.2160p.mkv")] });
+  assert.deepEqual(paths(english.added), ["Some.Show.2026.S01E01.2160p.mkv"]);
+  assert.equal(english.seen, 1, "写着追更不认识的片名，也不会把见过的第 2 集再存一份");
+  // 盯的目录里不止一部的（续到人建的追更）：按片名分，写着追更里没有的片名的算没见过
+  const two: ShareFollowEntry[] = [
+    { path: "某剧.S01E02.mkv", isDir: false, id: "A" },
+    { path: "另一部.S01E05.mkv", isDir: false, id: "B" },
+  ];
+  assert.deepEqual(paths(planSupplement({ known: two, sources, season: 1, items: [item("某剧.S01E02.1080p.mkv"), item("某剧.S01E05.mkv"), item("Some.Show.S01E02.mkv")] }).added), ["某剧.S01E05.mkv", "Some.Show.S01E02.mkv"]);
+
+  // 文件名里没有季集标记（「某剧 01.mp4」）：订阅已经认过片名，最后那个数字就是集数；一个数字都没有的认不出
+  const bare = planSupplement({
+    known: [{ path: "某剧 02.mp4", isDir: false, id: "K" }],
+    sources,
+    season: 1,
+    items: [item("某剧 01.mp4"), item("某剧 02 4K.mp4"), item("某剧 4K 03.2160p.mp4"), item("某剧.mp4"), item("某剧.2026.2160p.WEB-DL.mkv")],
+  });
+  assert.deepEqual(paths(bare.added), ["某剧 01.mp4", "某剧 4K 03.2160p.mp4"]);
+  assert.deepEqual([...bare.episodes.values()].map(episodeLabel), ["S01E01", "S01E03"]);
+  assert.equal(bare.seen, 1);
+  assert.deepEqual(bare.unknown, ["某剧.mp4", "某剧.2026.2160p.WEB-DL.mkv"], "只剩一个年份的不当成第 2026 集");
 });

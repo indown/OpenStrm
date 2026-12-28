@@ -68,8 +68,10 @@ export function useSubscriptions({ onFollowsChanged }: { /** 剧集入库后转�
     }
   };
 
+  /** 入库转成了追更、或者入库以后又往追更里补了集：追更那边跟着变了 */
   const settled = (before: SubscriptionSummary, after: SubscriptionSummary) => {
-    if (before.status !== "done" && after.status === "done" && after.result?.followId) onFollowsChanged();
+    if (after.status !== "done" || !after.result?.followId) return;
+    if (before.status !== "done" || after.result.total !== before.result?.total) onFollowsChanged();
   };
 
   /** 找一次，把结果换上；接口报错照抛 */

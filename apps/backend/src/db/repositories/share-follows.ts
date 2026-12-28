@@ -69,6 +69,7 @@ function deserialize(row: Row): ShareFollow {
     links: parseList<ShareFollowLink>(row.links),
     examined: parseList<ShareFollowExamined>(row.examined),
     pending: parseList<ShareFollowPending>(row.pending),
+    fromSeason: row.fromSeason ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -105,6 +106,7 @@ function columns(f: ShareFollow) {
     links: JSON.stringify(f.links),
     examined: JSON.stringify(f.examined),
     pending: JSON.stringify(f.pending),
+    fromSeason: f.fromSeason,
   };
 }
 

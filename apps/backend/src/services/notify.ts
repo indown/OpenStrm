@@ -80,6 +80,10 @@ export type NotifyEvent =
       note?: string;
       /** 首选那家找不到、存进了备用网盘：那家的名字（「夸克网盘」） */
       fallback?: string;
+      /** 剧集：另外从几条分享里补了集（files / total 是合起来的） */
+      supplements?: number;
+      /** 剧集：还有几条候选里有没存过的集，留着等人确认 */
+      leftover?: number;
     }
   /**
    * 订阅找到一条等人确认的（证据不够强，或订阅设的是一律先问）。title 是帖子标题（第三方写的）；id + code 给「转存」「不是这个」按钮用。
@@ -97,6 +101,8 @@ export type NotifyEvent =
       size: string;
       source?: string;
       fallback?: { drive: string; path: string };
+      /** 订阅入库以后留下的候选：这条里还没存过的集（点「转存」只补这几集）；空数组是说不准哪几集 */
+      missing?: string[];
     }
   /** 过了上线日这么多天还没找到（提醒一次） */
   | { type: "subscribe-missing"; id: string; name: string; days: number }

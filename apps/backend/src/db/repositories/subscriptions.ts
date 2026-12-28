@@ -141,6 +141,20 @@ export function listSubscriptionsOfWork(mediaType: SubscriptionMediaType, tmdbId
 }
 
 /** 到期待找的：开着、没入库、next_check_at 已过；先到期的先来 */
+/**
+ * 转成 / 续到这条追更的订阅里，入库以后还留着等人确认的候选（里面有没存过的集）的分享码。
+ * 追更按片名找新链接时用：它也是「找到先问」的话，这几条订阅那边已经在问了，不再问第二遍
+ */
+export function listLeftoverCodes(followId: string): string[] {
+  if (!followId) return [];
+  return db
+    .select({ pending: subscriptions.pending })
+    .from(subscriptions)
+    .where(and(eq(subscriptions.followId, followId), eq(subscriptions.status, "done")))
+    .all()
+    .flatMap((row) => parseList<SubscriptionCandidate>(row.pending).map((c) => c.code));
+}
+
 export function listDueSubscriptions(now: number): Subscription[] {
   return db
     .select()

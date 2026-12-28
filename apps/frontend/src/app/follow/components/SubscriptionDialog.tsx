@@ -69,7 +69,8 @@ function Detail({ s, busy, originPath, followName, onCheck, onToggle, onEdit, on
   /** 下次什么时候自己去找：等上线的、停了的上面那句已经说了 */
   const later = laterText(s.nextCheckAt);
   const next = done || checking || !s.enabled || waiting ? "" : isFailing(s) ? `${later}会自己再试` : later === "马上" ? "马上会再找一次" : `下次${later}`;
-  const pending = done ? [] : [...s.pending].sort(candidateOrder);
+  // 入库了也可能留着候选：一季的几集分在几条分享里，这几条里还有没存过的集，点了只补那几集
+  const pending = [...s.pending].sort(candidateOrder);
   /** 首选那家找不到时：换到哪、几时起；不换的说原因（设置里没配的不说） */
   const fallback = done ? "" : s.fallbackPlan ? `${fallbackWhen(s.fallbackPlan)}，存进 ${s.fallbackPlan.path}` : fallbackOffText(s.fallbackOff);
   return (
@@ -102,7 +103,7 @@ function Detail({ s, busy, originPath, followName, onCheck, onToggle, onEdit, on
       <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto border-t px-1 pt-4">
         {pending.length > 0 && (
           <div className="@container space-y-4">
-            <h3 className="text-sm font-medium">等你确认的 {pending.length} 条</h3>
+            <h3 className="text-sm font-medium">{done ? `这 ${pending.length} 条里还有没存过的集` : `等你确认的 ${pending.length} 条`}</h3>
             {pending.map((c) => (
               <CandidateRow key={c.code} candidate={candidateOf(c)} disabled={busy} onResolve={(action) => onResolve(s, c, action)} />
             ))}

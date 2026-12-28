@@ -14,6 +14,7 @@
  */
 import type { AppSettings, LibrarySearchResult, OAuthPendingRequest, TaskDefinition, TaskExecutionSummary } from "@openstrm/shared";
 import { readAppSettings } from "../../db/repositories/settings.js";
+import { HttpError } from "../../lib/http-error.js";
 import { listTasks } from "../../db/repositories/tasks.js";
 import { listAccounts } from "../../db/repositories/accounts.js";
 import { getShareFollow } from "../../db/repositories/share-follows.js";
@@ -191,10 +192,16 @@ export interface CommandDeps extends SubscribeBotDeps {
   shareFollow(id: string): { name: string; shareCode: string } | null;
   /** 把一条新链接续到追更订阅上：只转存没见过的，存到订阅原来的位置 */
   relinkFollow(followId: string, link: string): Promise<{ ok: boolean; message: string }>;
-  /** 「找到一条像是新一期的链接」通知上的两个按钮：接受就续上，拒绝就不再提。name 是订阅名（订阅没了是空串） */
-  resolveFollowPending(followId: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string }>;
-  /** 订阅「找到一条，等你确认」通知上的两个按钮：接受就入库，拒绝就不再提。name 是订阅的名字（订阅没了是空串） */
-  resolveSubscribeCandidate(id: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string }>;
+  /**
+   * 「找到一条像是新一期的链接」通知上的两个按钮：接受就续上，拒绝就不再提。name 是订阅名（订阅没了是空串）。
+   * busy：没办成是因为这条追更正忙（正在检查），候选还在，过一会儿再点就行
+   */
+  resolveFollowPending(followId: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string; busy?: boolean }>;
+  /**
+   * 订阅「找到一条，等你确认」通知上的两个按钮：接受就入库，拒绝就不再提。name 是订阅的名字（订阅没了是空串）。
+   * left：办完以后这条订阅还等着人点的候选有几条（入库了也可能留着：里面还有没存过的集）；busy 同上
+   */
+  resolveSubscribeCandidate(id: string, code: string, action: "accept" | "reject"): Promise<{ ok: boolean; name: string; message: string; left?: number; busy?: boolean }>;
 }
 
 /** 后端 startTask 的 message 是固定的英文句式，这里说成人话（和任务页保持一致）；个数用结构化的 total */
@@ -351,7 +358,7 @@ const realDeps: CommandDeps = {
       if (action === "reject" || !r.preview) return { ok: true, name, message: "好，这条链接不再提了" };
       return { name, ...relinkOutcome({ follow: r.follow, preview: r.preview }) };
     } catch (err) {
-      return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, name, message: err instanceof Error ? err.message : String(err), ...busyOf(err) };
     }
   },
   resolveSubscribeCandidate: async (id, code, action) => {
@@ -359,10 +366,11 @@ const realDeps: CommandDeps = {
     const name = s ? subscriptionName(s) : "";
     try {
       const r = await resolveCandidate(id, code, action);
-      if (action === "reject") return { ok: true, name, message: "好，这条不再提了" };
-      return { ok: true, name, message: r.run?.text ?? "入库了" };
+      const left = r.subscription.pending.length;
+      if (action === "reject") return { ok: true, name, message: "好，这条不再提了", left };
+      return { ok: true, name, message: r.run?.text ?? "入库了", left };
     } catch (err) {
-      return { ok: false, name, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, name, message: err instanceof Error ? err.message : String(err), ...busyOf(err) };
     }
   },
   tmdbConfigured: () => Boolean(readAppSettings().tmdb?.apiKey?.trim()),
@@ -374,6 +382,9 @@ const realDeps: CommandDeps = {
   removeSubscription,
   checkSubscription: (id) => checkSubscription(id),
 };
+
+/** 没办成是因为正忙（409：正在找 / 正在检查）：候选还在，按钮别收走，过一会儿还能再点 */
+const busyOf = (err: unknown): { busy?: true } => (err instanceof HttpError && err.status === 409 ? { busy: true } : {});
 
 /** 机器人上续链接只做证据够的三种关系；别的来源要人在追更页看过预览再确认 */
 const STRONG_RELATIONS: Array<"same-folder" | "same-files" | "same-sharer"> = ["same-folder", "same-files", "same-sharer"];
@@ -1275,6 +1286,11 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
         const r = await deps.resolveFollowPending(followId, code, accept ? "accept" : "reject");
         const head = r.name ? `追更「<b>${esc(r.name)}</b>」` : "追更";
+        // 正忙着：那条消息和按钮原样留着（改掉的话候选还在、按钮却没了），另外说一声
+        if (r.busy) {
+          await bot.sendMessage(chatId, clamp(`⏳ ${head}\n${esc(r.message)}。那条消息上的按钮还在，过一会儿再点一次。`));
+          return;
+        }
         await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`));
         return;
       }
@@ -1294,8 +1310,13 @@ async function handleCallback(bot: BotLike, q: TelegramCallbackQuery): Promise<v
         await bot.answerCallback(q.id, accept ? "转存中…" : "好，不再提这一条");
         const r = await deps.resolveSubscribeCandidate(subId, code, accept ? "accept" : "reject");
         const head = r.name ? `订阅「<b>${esc(r.name)}</b>」` : "订阅";
-        // 没办完的留个回去的口子：还有别的候选要看
-        const next = accept && r.ok ? undefined : [[openSubscriptionButton(subId)]];
+        // 正忙着（等了两分钟，前一条还没办完 / 追更还在检查）：那条消息和按钮原样留着，另外说一声
+        if (r.busy) {
+          await bot.sendMessage(chatId, clamp(`⏳ ${head}\n${esc(r.message)}。那条消息上的按钮还在，过一会儿再点一次。`));
+          return;
+        }
+        // 没办完的留个回去的口子：还有别的候选要看（入库了也可能留着几条，里面有没存过的集）
+        const next = accept && r.ok && !r.left ? undefined : [[openSubscriptionButton(subId)]];
         await edit(bot, chatId, messageId, clamp(`${!r.ok ? "❌" : accept ? "✅" : "🚫"} ${head}\n${esc(r.message)}`), next);
         return;
       }

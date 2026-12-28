@@ -30,6 +30,8 @@ export interface PickInput {
   /** 订阅见过的最后一季和那一季的最大集数：标题里写着「更新至 N 集」、N 又不超过它的，不用看 */
   topSeason: number | null;
   maxEpisode: number;
+  /** 订阅缺的第一集（没有缺的是 null / 不给）：N 不小于它的帖子里可能正好有缺的那一集，照看 */
+  firstGap?: number | null;
   limit: number;
 }
 
@@ -61,13 +63,16 @@ function topSeasonOf(hit: ResourceHit): number | null {
 
 /**
  * 标题自己就说明了没有新集：写了集数、不超过见过的最大集数，而且不是更后面的季。
- * 没写集数的、写了更后面的季的都说不准，留着去看
+ * 没写集数的、写了更后面的季的都说不准，留着去看。
+ * 订阅前面有缺的集（firstGap）时，「更新至 N 集」、N 不小于缺的那一集的帖子里可能正好有它，也留着去看：
+ * 原来只和最大集数比，见过第 2 集、缺第 1 集的订阅，「更新至 02 集」的整包永远不会被打开
  */
-function staleByTitle(hit: ResourceHit, topSeason: number | null, maxEpisode: number): boolean {
+function staleByTitle(hit: ResourceHit, topSeason: number | null, maxEpisode: number, firstGap: number | null): boolean {
   if (maxEpisode <= 0) return false;
   const tags = hit.tags ?? [];
   const episode = taggedEpisode(tags);
   if (episode === null || episode > maxEpisode) return false;
+  if (firstGap !== null && episode >= firstGap) return false;
   const season = topSeasonOf(hit);
   return season === null || (topSeason !== null && season <= topSeason);
 }
@@ -81,7 +86,7 @@ export function pickCandidates(input: PickInput): Candidate[] {
     if (hit.kind !== input.kind || !hit.key.startsWith(prefix)) return;
     const code = hit.key.slice(prefix.length);
     if (!code || input.seen.has(code) || taken.has(code)) return;
-    if (staleByTitle(hit, input.topSeason, input.maxEpisode)) return;
+    if (staleByTitle(hit, input.topSeason, input.maxEpisode, input.firstGap ?? null)) return;
     taken.add(code);
     picked.push({
       code,

@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import type { SubscriptionCandidate } from "@openstrm/shared";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
-import { driveName, sizeLabel } from "@/lib/subscribe";
+import { driveName, missingText, sizeLabel } from "@/lib/subscribe";
 
 export interface Candidate {
   /** 帖子标题：第三方写的，只当数据 */
@@ -22,6 +22,8 @@ export interface Candidate {
   size?: string;
   /** 在备用网盘上找到的：「备用 · 夸克网盘」，点了「转存」存进备用任务 */
   fallback?: string;
+  /** 订阅入库以后留下的候选：这条里还没存过的集，点了只补这几集（空的是说不准哪几集） */
+  missing?: string[];
 }
 
 export const candidateOf = (c: SubscriptionCandidate): Candidate => ({
@@ -33,6 +35,7 @@ export const candidateOf = (c: SubscriptionCandidate): Candidate => ({
   resolution: c.resolution,
   size: sizeLabel(c.bytes),
   ...(c.fallback ? { fallback: `备用 · ${driveName(c.fallback.kind)}` } : {}),
+  ...(c.missing ? { missing: c.missing } : {}),
 });
 
 /**
@@ -68,6 +71,7 @@ export function CandidateRow({ candidate: c, disabled, onResolve }: { candidate:
           )}
           {c.why}
         </p>
+        {c.missing && <p className="text-xs text-brand">{missingText(c.missing)}</p>}
         {c.files.length > 0 && (
           <p className="flex min-w-0 text-xs text-muted-foreground" title={c.files.join("\n")}>
             <span className="truncate">{c.files[0]}</span>
@@ -90,7 +94,7 @@ export function CandidateRow({ candidate: c, disabled, onResolve }: { candidate:
         {/* 个数是一位、两位还是三位都一样宽：不然前面的分辨率和大小跟着错开几个像素，上下对不齐 */}
         <Button size="sm" className={`${button} @2xl:min-w-28`} disabled={disabled} onClick={() => void run("accept")}>
           {doing === "accept" && <Loader2 className="animate-spin" />}
-          转存这 {c.total} 个
+          {!c.missing ? `转存这 ${c.total} 个` : c.missing.length > 0 ? `补这 ${c.missing.length} 集` : "补没存过的"}
         </Button>
       </div>
     </div>

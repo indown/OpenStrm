@@ -24,7 +24,7 @@ import { events } from "../events.js";
 import type { FilesLandedEvent } from "../events.js";
 import { FakeDrive } from "../../test/fake-drive.js";
 import type { NotifyEvent } from "../notify.js";
-import { __test_resetFollows, checkFollow, createFollow, deleteFollow, setFollowServiceDeps } from "../follow/service.js";
+import { __test_resetFollows, checkFollow, createFollow, deleteFollow, resolvePending, setFollowServiceDeps } from "../follow/service.js";
 import type { TmdbAirInfo, TmdbDetails, TmdbSearchResult } from "../tmdb.js";
 import {
   __test_resetSubscribe,
@@ -1737,4 +1737,536 @@ test("备用网盘：这部剧在备用那家已经在追：找到的先问、�
   assert.equal(listShareFollows().length, 1);
   assert.match(row.pending[0]?.evidence ?? "", /在备用的夸克网盘已经在追（「繁花夸克」），再存会另建一条追更，同样的集可能存两份$/);
   fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
+});
+
+/* ---- 一下出了几集、一集一条分享（2026-12-28：哈利·波特首播两集只入库了第 2 集；雪中悍刀行四条候选点了一条别的就作废） ---- */
+
+/** 一集一条的分享：根下就是那一集的文件。默认都是同一个人发的 2160p */
+function single(code: string, ep: number, over: { ownerId?: string; res?: string } = {}): void {
+  const nn = String(ep).padStart(2, "0");
+  drive.share!.define(code, { title: `繁花 第${nn}集`, ownerId: over.ownerId ?? "u-one" }).addFile(`/繁花.2023.S01E${nn}.${over.res ?? "2160p"}.WEB-DL.mkv`, { size: 3 * GB, hash: `h-${code}` });
+}
+const SEASON1 = "/tv/繁花 (2023)/Season 1";
+const episodeFile = (ep: number, res = "2160p") => `${SEASON1}/繁花.2023.S01E${String(ep).padStart(2, "0")}.${res}.WEB-DL.mkv`;
+
+test("剧集一下出了几集、一集一条分享：自动入库把这一轮找到的几集都存下来，不是只存最新发的那一集", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  single("ep2b", 2, { ownerId: "u-other", res: "1080p" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [
+    hit("ep1", "繁花 (2023) 第01集 4K", { publishedAt: iso(at(2026, 12, 20, 21)) }),
+    hit("ep2b", "繁花 (2023) 第02集 1080p", { publishedAt: iso(at(2026, 12, 20, 21)) }),
+    hit("ep2", "繁花 (2023) 第02集 4K", { publishedAt: iso(at(2026, 12, 20, 22)) }),
+  ]);
+  await checkSubscription(s.id);
+
+  const done = getSubscription(s.id)!;
+  assert.equal(done.status, "done", done.lastError);
+  assert.ok(drive.tree.get(episodeFile(2)), "最新发的第 2 集");
+  assert.ok(drive.tree.get(episodeFile(1)), "同一轮找到的第 1 集也要存");
+  assert.equal(drive.tree.get(episodeFile(2, "1080p")), undefined, "第 2 集已经有了，另一个版本不再存一份");
+  assert.equal(done.result?.total, 2);
+  assert.equal(done.result?.generated, 2);
+  assert.deepEqual([...(done.result?.files ?? [])].sort(), ["繁花.2023.S01E01.2160p.WEB-DL.mkv", "繁花.2023.S01E02.2160p.WEB-DL.mkv"]);
+  assert.match(done.recent[0].text, /入库了：2 个文件/);
+  const ev = events_("subscribe-done");
+  assert.equal(ev.length, 1, "两集合成一条通知");
+  assert.equal(ev[0].type === "subscribe-done" && ev[0].total, 2);
+  assert.equal(events_("follow-added").length, 0, "补的那一集不另发追更的通知");
+
+  const f = getShareFollow(done.result!.followId!)!;
+  assert.equal(f.shareCode, "ep2");
+  assert.deepEqual(f.known.map((e) => e.path).sort(), ["繁花.2023.S01E01.2160p.WEB-DL.mkv", "繁花.2023.S01E02.2160p.WEB-DL.mkv"]);
+  assert.deepEqual(
+    f.links.map((l) => [l.code, l.via]),
+    [
+      ["ep1", "subscribe"],
+      ["ep2", "origin"],
+    ],
+  );
+  assert.equal(f.sharerId, "u-one", "分享者还是订阅时那条链接的");
+  assert.equal(done.pending.length, 0, "第 2 集的另一个版本没有没存过的集，不留着问");
+
+  assert.equal(f.fromSeason, 1);
+  assert.equal(f.nextCheckAt, now + 6 * HOUR, "这一季没有缺的集：追更照平时的间隔");
+
+  const receives = drive.share!.calls.receive;
+  await checkFollow(f.id);
+  assert.equal(drive.share!.calls.receive, receives, "追更再查一次不重复存");
+});
+
+test("先问我：几条候选各是一集，点了一条以后别的不作废，接着点把没存过的集补上；都存过的那条自己收起", async () => {
+  for (const ep of [1, 2, 3, 4]) single(`ep${ep}`, ep);
+  single("ep2b", 2, { ownerId: "u-other", res: "1080p" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set(
+    "繁花",
+    ["ep1", "ep2", "ep3", "ep4", "ep2b"].map((code, i) => hit(code, `繁花 (2023) ${code}`, { publishedAt: iso(at(2026, 12, 20, 20) + i * 60_000) })),
+  );
+  await checkSubscription(s.id);
+  assert.equal(getSubscription(s.id)!.pending.length, 5);
+
+  const first = await resolveCandidate(s.id, "ep2", "accept");
+  assert.equal(first.subscription.status, "done");
+  assert.ok(drive.tree.get(episodeFile(2)));
+  let row = getSubscription(s.id)!;
+  assert.deepEqual(row.pending.map((p) => p.code).sort(), ["ep1", "ep3", "ep4"], "还有没存过的集的留着；只有第 2 集另一个版本的那条收起");
+  assert.deepEqual(row.pending.find((p) => p.code === "ep1")?.missing, ["S01E01"]);
+  assert.equal(row.examined.find((x) => x.code === "ep2b")?.verdict, "nothing-new");
+
+  const second = await resolveCandidate(s.id, "ep1", "accept");
+  assert.match(second.run?.text ?? "", /补上了 1 个文件/);
+  assert.ok(drive.tree.get(episodeFile(1)));
+  await resolveCandidate(s.id, "ep4", "reject");
+  await resolveCandidate(s.id, "ep3", "accept");
+  assert.ok(drive.tree.get(episodeFile(3)));
+  assert.deepEqual(
+    getSubscription(s.id)!.recent.slice(0, 2).map((x) => x.text.split("→")[0]),
+    ["补上了 1 个文件（繁花.2023.S01E03.2160p.WEB-DL.mkv）", "补上了 1 个文件（繁花.2023.S01E01.2160p.WEB-DL.mkv）"],
+    "连着补的两条在动态里各占一条",
+  );
+  assert.equal(drive.tree.get(episodeFile(4)), undefined, "说了不要的不存");
+
+  row = getSubscription(s.id)!;
+  assert.equal(row.status, "done");
+  assert.deepEqual(row.pending, []);
+  assert.equal(row.result?.total, 3, "结果里是一共存了几个");
+  const f = getShareFollow(row.result!.followId!)!;
+  assert.deepEqual(f.known.map((e) => e.path).sort(), [1, 2, 3].map((ep) => `繁花.2023.S01E0${ep}.2160p.WEB-DL.mkv`));
+  assert.equal(listShareFollows().length, 1, "补集不另建追更");
+  await assert.rejects(resolveCandidate(s.id, "ep3", "accept"), (err: HttpError) => err.status === 404);
+});
+
+test("订阅转成的追更这一季从头要：同一个人更早发的那一集后来才搜到，追更照存；别人发的照旧不自动存", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  drive.share!.define("ep1x", { title: "繁花 第01集", ownerId: "u-other" }).addFile("/繁花.2023.S01E01.1080p.HDTV.mkv", { size: 2 * GB, hash: "h-ep1x" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  // 这一轮只搜到最新发的第 2 集
+  hitsByKeyword.set("繁花", [hit("ep2", "繁花 (2023) 第02集 4K")]);
+  await checkSubscription(s.id);
+  const done = getSubscription(s.id)!;
+  assert.equal(done.result?.total, 1);
+  const f0 = getShareFollow(done.result!.followId!)!;
+  assert.equal(f0.fromSeason, 1, "记下订的是哪一季");
+  assert.equal(f0.nextCheckAt, now + 10 * 60_000, "这一季前面还缺第 1 集：追更头一次检查提前到 10 分钟后");
+
+  // 第 1 集的两条后来才搜到：别人发的、同一个人发的
+  hitsByKeyword.set("繁花", [hit("ep2", "繁花 (2023) 第02集 4K"), hit("ep1x", "繁花 (2023) 第01集 HDTV"), hit("ep1", "繁花 (2023) 第01集 4K")]);
+  now += 10 * 60_000;
+  await checkFollow(f0.id);
+  assert.ok(drive.tree.get(episodeFile(1)), "同一个人发的第 1 集：不算订阅之前的，存");
+  assert.equal(drive.tree.get(`${SEASON1}/繁花.2023.S01E01.1080p.HDTV.mkv`), undefined);
+  const f = getShareFollow(f0.id)!;
+  assert.deepEqual(
+    f.links.map((l) => [l.code, l.via, l.relation]),
+    [
+      ["ep1", "search", "same-sharer"],
+      ["ep2", "origin", "origin"],
+    ],
+  );
+  assert.equal(f.examined.find((x) => x.code === "ep1x")?.verdict, "other-source", "别的来源照旧只记下、不存");
+});
+
+test("人建的追更不变：订在第 2 集的分享上，同一个人更早发的第 1 集算订阅之前的，不存", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  const f = await createFollow({ shareCode: "ep2", taskId: "tt", subPath: "繁花", name: "繁花", keyword: "繁花", find: "auto" });
+  assert.equal(getShareFollow(f.id)!.fromSeason, null);
+  hitsByKeyword.set("繁花", [hit("ep1", "繁花 (2023) 第01集 4K")]);
+  await checkFollow(f.id);
+  assert.equal(drive.share!.calls.receive, 0);
+  assert.equal(getShareFollow(f.id)!.examined.find((x) => x.code === "ep1")?.verdict, "older");
+});
+
+test("续到已有的 115 追更（下一季）、新一季一集一条分享：这一轮找到的几集都续上，更早发的那一集不算订阅之前的", async () => {
+  const f = await createFollow({ shareCode: "joy1", watchCid: "JOY", watchPath: "庆余年 (2019)", scope: [""], taskId: "tt", subPath: "庆余年 (2019)", name: "庆余年" });
+  for (const ep of [1, 2]) {
+    drive.share!.define(`j2e${ep}`, { title: `庆余年 第二季 第0${ep}集`, ownerId: "u-joy" }).addFile(`/庆余年.S02E0${ep}.2024.2160p.mkv`, { size: 3 * GB, hash: `h-j2e${ep}` });
+  }
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 94427, season: 2, taskId: "tt", followId: f.id });
+  hitsByKeyword.set("庆余年", [
+    hit("j2e1", "庆余年 第二季 (2024) 第01集", { publishedAt: iso(at(2026, 12, 20, 20)) }),
+    hit("j2e2", "庆余年 第二季 (2024) 第02集", { publishedAt: iso(at(2026, 12, 20, 21)) }),
+  ]);
+  await checkSubscription(s.id);
+  const done = getSubscription(s.id)!;
+  assert.equal(done.status, "done", done.lastError);
+  assert.equal(done.result?.followMode, "continued");
+  assert.equal(done.result?.total, 2);
+  assert.equal(listShareFollows().length, 1);
+  const after = getShareFollow(f.id)!;
+  assert.equal(after.fromSeason, 2);
+  const s2 = after.known.filter((e) => /S02E0\d/.test(e.path)).map((e) => e.path).sort();
+  assert.equal(s2.length, 2, "第 2 季的两集都在快照里");
+  assert.equal(new Set(s2.map((p) => p.slice(0, p.lastIndexOf("/")))).size, 1, "补的那一集和续上的那一集落在同一个目录");
+  for (const p of s2) assert.ok(drive.tree.get(`/tv/庆余年 (2019)/${p}`), p);
+  assert.deepEqual(after.links.map((l) => [l.code, l.via]).slice(0, 2), [
+    ["j2e1", "subscribe"],
+    ["j2e2", "search"],
+  ]);
+});
+
+test("自动补集的时候有一条没存成：入库照算，那一条留成等确认的候选、说清原因，追更不记成出错；再点能补上", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("ep1", "繁花 (2023) 第01集 4K", { publishedAt: iso(at(2026, 12, 20, 20)) }), hit("ep2", "繁花 (2023) 第02集 4K", { publishedAt: iso(at(2026, 12, 20, 21)) })]);
+  const share = drive.share!;
+  const real = share.receive.bind(share);
+  let calls = 0;
+  share.receive = async (...args) => {
+    if (++calls === 2) throw new Error("空间不足");
+    return real(...args);
+  };
+  await checkSubscription(s.id);
+  share.receive = real;
+
+  let row = getSubscription(s.id)!;
+  assert.equal(row.status, "done");
+  assert.equal(row.result?.total, 1);
+  assert.equal(row.result?.supplements, undefined);
+  assert.deepEqual(
+    row.pending.map((p) => [p.code, p.missing]),
+    [["ep1", ["S01E01"]]],
+  );
+  assert.match(row.pending[0].evidence, /自动补的时候没存成：.*空间不足/);
+  const asked = events_("subscribe-candidate");
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].type === "subscribe-candidate" && asked[0].missing, ["S01E01"]);
+  const done = events_("subscribe-done")[0];
+  assert.equal(done.type === "subscribe-done" && done.leftover, 1);
+  const f = getShareFollow(row.result!.followId!)!;
+  assert.equal(f.status, "idle");
+  assert.deepEqual(
+    f.links.map((l) => l.code),
+    ["ep2"],
+    "没存成的不算用过",
+  );
+
+  const r = await resolveCandidate(s.id, "ep1", "accept");
+  assert.equal(r.run?.text, "补上了 1 个文件（繁花.2023.S01E01.2160p.WEB-DL.mkv）→ tv/繁花 (2023)/Season 1，生成 1 个 strm（追更「繁花 第 1 季」）");
+  assert.ok(drive.tree.get(episodeFile(1)));
+  assert.ok(strmExists("tv/繁花 (2023)/Season 1/繁花.2023.S01E01.2160p.WEB-DL.strm"));
+  row = getSubscription(s.id)!;
+  assert.deepEqual(row.pending, []);
+  assert.equal(row.result?.total, 2);
+  assert.equal(row.result?.supplements, 1);
+  assert.equal(events_("follow-added").length, 1, "人点的补集发一条追更的新增通知");
+});
+
+test("自动入库的那一轮还找到拿不准的：里面有没存过的集就留着问、发通知，点了补上；这一集已经存了的不问", async () => {
+  single("ep2", 2);
+  // 文件名里没写片名，只有帖子标题对得上：弱证据
+  drive.share!.define("weak1", { title: "繁花 第01集", ownerId: "u-w" }).addFile("/S01E01.2160p.mkv", { size: 3 * GB, hash: "h-w1" });
+  drive.share!.define("weak2", { title: "繁花 第02集", ownerId: "u-w" }).addFile("/S01E02.2160p.mkv", { size: 3 * GB, hash: "h-w2" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("weak1", "繁花 (2023) 第01集"), hit("weak2", "繁花 (2023) 第02集"), hit("ep2", "繁花 (2023) 第02集 4K")]);
+  const r = await checkSubscription(s.id);
+  assert.match(r.run?.text ?? "", /入库了：1 个文件 → .*；还有 1 条候选里有没存过的集，等你确认$/);
+  let row = getSubscription(s.id)!;
+  assert.equal(row.status, "done");
+  assert.deepEqual(
+    row.pending.map((p) => [p.code, p.strong, p.missing]),
+    [["weak1", false, ["S01E01"]]],
+  );
+  assert.equal(row.examined.find((x) => x.code === "weak2")?.verdict, "nothing-new");
+  assert.deepEqual(
+    events_("subscribe-candidate").map((e) => e.type === "subscribe-candidate" && e.code),
+    ["weak1"],
+  );
+  assert.equal(r.subscription.pending.length, 1, "给界面的那份里也带着");
+
+  await resolveCandidate(s.id, "weak1", "accept");
+  assert.ok(drive.tree.get(`${SEASON1}/S01E01.2160p.mkv`));
+  row = getSubscription(s.id)!;
+  assert.deepEqual(row.pending, []);
+  assert.deepEqual(landed.at(-1)?.hints?.map((h) => [h.path, h.tmdbId, h.seasonFallback, h.origin]), [["繁花 (2023)/Season 1/S01E01.2160p.mkv", 117552, 1, "subscribe"]], "补的那一集交给整理时也带着订的是哪一部");
+});
+
+test("留下的候选：别处已经补上的再点就收起；过了有效期的不给看；追更删了的点了收起", async () => {
+  for (const ep of [1, 2, 4]) single(`ep${ep}`, ep);
+  single("ep1b", 1, { ownerId: "u-other", res: "1080p" });
+  drive.share!.define("ep3", { title: "繁花 第03集", ownerId: "u-one", expiresAt: T0 + DAY }).addFile("/繁花.2023.S01E03.2160p.WEB-DL.mkv", { size: 3 * GB, hash: "h-ep3" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set(
+    "繁花",
+    ["ep2", "ep1b", "ep3", "ep4"].map((code) => hit(code, `繁花 (2023) ${code}`)),
+  );
+  await checkSubscription(s.id);
+  await resolveCandidate(s.id, "ep2", "accept");
+  const f = getShareFollow(getSubscription(s.id)!.result!.followId!)!;
+  assert.equal(f.find, "ask", "一律先问的订阅，转成的追更也是找到先问");
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code).sort(), ["ep1b", "ep3", "ep4"]);
+
+  // 第 1 集追更自己找到了（同一个人发的，点了接受）：订阅留着的那条别人发的第 1 集再点，一集都不用补
+  hitsByKeyword.set("繁花", [hit("ep1", "繁花 (2023) 第01集 4K")]);
+  now += 10 * 60_000;
+  await checkFollow(f.id);
+  assert.deepEqual(getShareFollow(f.id)!.pending.map((p) => p.code), ["ep1"], "追更这边：这一季更早的集不算订阅之前的，拿来问");
+  await resolvePending(f.id, "ep1", "accept");
+  assert.ok(drive.tree.get(episodeFile(1)));
+  const receives = drive.share!.calls.receive;
+  await assert.rejects(resolveCandidate(s.id, "ep1b", "accept"), (err: HttpError) => err.status === 400 && /都已经有了.*已经收起/.test(err.message));
+  assert.equal(drive.share!.calls.receive, receives);
+  assert.equal(getSubscription(s.id)!.examined.find((x) => x.code === "ep1b")?.verdict, "nothing-new");
+
+  // 过了有效期的：库里还在（没有循环替入库了的订阅收），给界面的那份里不带
+  now = T0 + 2 * DAY;
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code).sort(), ["ep3", "ep4"]);
+  assert.deepEqual(
+    listSubscriptionSummaries().items.find((x) => x.id === s.id)!.pending.map((p) => p.code),
+    ["ep4"],
+  );
+
+  deleteFollow(f.id);
+  await assert.rejects(resolveCandidate(s.id, "ep4", "accept"), (err: HttpError) => err.status === 400 && /追更已经不在了/.test(err.message));
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code), ["ep3"]);
+});
+
+test("和追更不在同一家网盘的候选不留（存不到一处）；电影入库以后候选照旧都收起", async () => {
+  const qshows: TaskDefinition = { id: "tqt", account: "q", accountType: "quark", originPath: "qtv", targetPath: "qtv", strmPrefix: "/mnt" };
+  replaceTasks([movies, shows, qmovies, qshows]);
+  qdrive.tree.addDir("/qtv");
+  qdrive.share!.define("qe1", { title: "繁花 第01集" }).addFile("/繁花.2023.S01E01.1080p.mkv", { size: 2 * GB });
+  single("ep1", 1);
+  single("ep2", 2);
+  useFallback({ tv: { taskId: "tqt" }, afterHours: 0 });
+  // 首选那家只有拿不准的（一律先问），所以夸克的也拿来问：三条都等确认
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  drive.share!.define("weak1", { title: "繁花 第01集", ownerId: "u-w" }).addFile("/S01E01.2160p.mkv", { size: 3 * GB, hash: "h-w1" });
+  hitsByKeyword.set("繁花", [hit("weak1", "繁花 (2023) 第01集"), qhit("qe1", "繁花 (2023) 第01集 1080p")]);
+  await checkSubscription(s.id);
+  hitsByKeyword.set("繁花", [hit("ep2", "繁花 (2023) 第02集 4K")]);
+  updateSubscription(s.id, { nextCheckAt: now });
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code).sort(), ["qe1", "weak1"]);
+  // 往待确认里再放一条首选那家的第 2 集，点它入库
+  await checkSubscription(s.id);
+  try {
+    assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code).sort(), ["ep2", "qe1", "weak1"]);
+    await resolveCandidate(s.id, "ep2", "accept");
+    const row = getSubscription(s.id)!;
+    assert.deepEqual(
+      row.pending.map((p) => [p.code, p.fallback]),
+      [["weak1", undefined]],
+      "夸克的那条和 115 上的追更存不到一处，不留",
+    );
+
+    // 电影：一部只要一条，入库以后别的都收起
+    const m = await subscribeDune({ mode: "ask" });
+    hitsByKeyword.set("沙丘2", [hit("duneweak", "沙丘2"), hit("dune", "沙丘2 (2024) 4K")]);
+    await checkSubscription(m.id);
+    await resolveCandidate(m.id, "dune", "accept");
+    assert.deepEqual(getSubscription(m.id)!.pending, []);
+    await assert.rejects(resolveCandidate(m.id, "duneweak", "accept"), (err: HttpError) => err.status === 404);
+  } finally {
+    fs.rmSync(LOCAL("qtv"), { recursive: true, force: true });
+  }
+});
+
+test("留下的候选里认不出是哪一集的（文件名里没有集数）：补不了，入库时就收起、照实记", async () => {
+  single("ep2", 2);
+  drive.share!.define("noep", { title: "繁花", ownerId: "u-n" }).addFile("/繁花.2023.2160p.WEB-DL.mkv", { size: 3 * GB, hash: "h-noep" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set("繁花", [hit("ep2", "繁花 (2023) 第02集 4K"), hit("noep", "繁花 (2023) 4K")]);
+  await checkSubscription(s.id);
+  assert.equal(getSubscription(s.id)!.pending.length, 2);
+  await resolveCandidate(s.id, "ep2", "accept");
+  const row = getSubscription(s.id)!;
+  assert.deepEqual(row.pending, []);
+  assert.deepEqual(
+    row.examined.filter((x) => x.code === "noep").map((x) => [x.verdict, x.note]),
+    [["nothing-new", "认不出是哪几集，没法补"]],
+  );
+});
+
+test("补集的时候落点里已经有同名的文件（人手动存过、上次补到一半进程没了）：不再存一份，照样记进追更的快照", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  drive.tree.addDir("/tv/繁花 (2023)");
+  drive.tree.addDir(SEASON1);
+  drive.tree.addFile(episodeFile(1), { size: 3 * GB, hash: "h-mine" });
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("ep1", "繁花 (2023) 第01集 4K", { publishedAt: iso(at(2026, 12, 20, 20)) }), hit("ep2", "繁花 (2023) 第02集 4K", { publishedAt: iso(at(2026, 12, 20, 21)) })]);
+  await checkSubscription(s.id);
+  const done = getSubscription(s.id)!;
+  assert.equal(done.status, "done", done.lastError);
+  assert.equal(drive.share!.calls.receive, 1, "只存了第 2 集：第 1 集落点里已经有了");
+  assert.equal(done.result?.total, 1);
+  assert.deepEqual(done.pending, [], "没什么要问的");
+  const f = getShareFollow(done.result!.followId!)!;
+  assert.deepEqual(f.known.map((e) => e.path).sort(), ["繁花.2023.S01E01.2160p.WEB-DL.mkv", "繁花.2023.S01E02.2160p.WEB-DL.mkv"], "第 1 集也算见过：之后不会再存一份");
+  assert.ok(f.links.some((l) => l.code === "ep1" && l.added === 0), "那条链接记成用过");
+  assert.equal(f.nextCheckAt, now + 6 * HOUR, "没有缺的集");
+});
+
+/* ---- 评审（2026-12-28，中等强度）三条 ---- */
+
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("订阅留着问人的那几条分享，转成的追更（找到先问）不再问第二遍；说了「不是这个」的追更也不再提（评审）", async () => {
+  for (const ep of [1, 2, 3]) single(`ep${ep}`, ep);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set(
+    "繁花",
+    ["ep1", "ep2", "ep3"].map((code) => hit(code, `繁花 (2023) ${code}`)),
+  );
+  await checkSubscription(s.id);
+  await resolveCandidate(s.id, "ep2", "accept");
+  const f = getShareFollow(getSubscription(s.id)!.result!.followId!)!;
+  assert.equal(f.find, "ask");
+
+  // 追更十分钟后自己找一轮：同一个人发的第 1、3 集它本来会拿来问，订阅那边已经在问了
+  notified = [];
+  now += 10 * 60_000;
+  await checkFollow(f.id);
+  assert.deepEqual(getShareFollow(f.id)!.pending, [], "同一条分享不问两遍");
+  assert.equal(events_("follow-candidate").length, 0);
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code).sort(), ["ep1", "ep3"], "订阅那边照旧等着");
+
+  // 订阅那边说了不是：追更下一轮也不再拿它来问
+  await resolveCandidate(s.id, "ep3", "reject");
+  assert.equal(getShareFollow(f.id)!.examined.find((x) => x.code === "ep3")?.verdict, "rejected");
+  now += 6 * HOUR;
+  await checkFollow(f.id);
+  assert.deepEqual(getShareFollow(f.id)!.pending, []);
+  assert.equal(events_("follow-candidate").length, 0);
+
+  await resolveCandidate(s.id, "ep1", "accept");
+  assert.ok(drive.tree.get(episodeFile(1)));
+  assert.equal(drive.tree.get(episodeFile(3)), undefined);
+});
+
+test("追更自己把那几集续上了（找到就续上）：订阅留着的候选不再给人看，点到旧按钮只是收起（评审）", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  const posts = [hit("ep1", "繁花 (2023) 第01集 4K", { publishedAt: iso(at(2026, 12, 20, 20)) }), hit("ep2", "繁花 (2023) 第02集 4K", { publishedAt: iso(at(2026, 12, 20, 21)) })];
+  hitsByKeyword.set("繁花", posts);
+  // 自动补第 1 集那一下没存成：留成候选等人点
+  const share = drive.share!;
+  const real = share.receive.bind(share);
+  let calls = 0;
+  share.receive = async (...args) => {
+    if (++calls === 2) throw new Error("空间不足");
+    return real(...args);
+  };
+  await checkSubscription(s.id);
+  share.receive = real;
+  assert.deepEqual(getSubscription(s.id)!.pending.map((p) => p.code), ["ep1"]);
+  const f = getShareFollow(getSubscription(s.id)!.result!.followId!)!;
+  assert.equal(f.find, "auto");
+
+  // 追更十分钟后自己找：同一个人发的第 1 集，这一季从头要，它自己续上了
+  now += 10 * 60_000;
+  await checkFollow(f.id);
+  assert.ok(drive.tree.get(episodeFile(1)));
+  assert.ok(getShareFollow(f.id)!.links.some((l) => l.code === "ep1" && l.via === "search"));
+  const view = listSubscriptionSummaries().items.find((x) => x.id === s.id)!;
+  assert.deepEqual(view.pending, [], "那一集已经有了：不再说还没存过");
+  assert.match(view.recent[0].text, /^入库了：1 个文件/);
+  const receives = drive.share!.calls.receive;
+  await assert.rejects(resolveCandidate(s.id, "ep1", "accept"), (err: HttpError) => err.status === 400 && /都已经有了/.test(err.message));
+  assert.equal(drive.share!.calls.receive, receives, "旧消息上的按钮点了不会再存一份");
+  assert.deepEqual(getSubscription(s.id)!.pending, []);
+});
+
+test("几条候选连着点：前一条还在转存，后一条排着等它办完，不报「正在找」；追更正在检查时点也是等（评审）", async () => {
+  for (const ep of [1, 2, 3, 4]) single(`ep${ep}`, ep);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set(
+    "繁花",
+    ["ep1", "ep2", "ep3", "ep4"].map((code) => hit(code, `繁花 (2023) ${code}`)),
+  );
+  await checkSubscription(s.id);
+  // Telegram 里四条提示、网页上一排按钮：三条一口气点下去
+  const done = await Promise.all(["ep2", "ep1", "ep3"].map((code) => resolveCandidate(s.id, code, "accept")));
+  assert.deepEqual(
+    done.map((r) => (r.run?.text ?? "").slice(0, 3)),
+    ["入库了", "补上了", "补上了"],
+  );
+  for (const ep of [1, 2, 3]) assert.ok(drive.tree.get(episodeFile(ep)), `第 ${ep} 集`);
+  assert.equal(getSubscription(s.id)!.result?.total, 3);
+  assert.equal(listShareFollows().length, 1);
+
+  // 追更正在检查（卡在搜索上）的时候点留下的第 4 集：等它查完再补，不让人回头重点
+  const f = getShareFollow(getSubscription(s.id)!.result!.followId!)!;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  onSearch = () => gate;
+  const checkingFollow = checkFollow(f.id);
+  await tick(20);
+  const accepting = resolveCandidate(s.id, "ep4", "accept");
+  await tick(50);
+  assert.equal(drive.tree.get(episodeFile(4)), undefined, "还在等追更查完");
+  release();
+  onSearch = null;
+  await checkingFollow;
+  assert.match((await accepting).run?.text ?? "", /^补上了 1 个文件/);
+  assert.ok(drive.tree.get(episodeFile(4)));
+});
+
+test("自动入库以后正在补集时进程没了：重启不会把已经入库的那一批收回去重来（评审）", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt" });
+  hitsByKeyword.set("繁花", [hit("ep1", "繁花 (2023) 第01集 4K", { publishedAt: iso(at(2026, 12, 20, 20)) }), hit("ep2", "繁花 (2023) 第02集 4K", { publishedAt: iso(at(2026, 12, 20, 21)) })]);
+  const share = drive.share!;
+  const real = share.receive.bind(share);
+  let calls = 0;
+  let midway: { status: string; follows: number; inflight: unknown; recovered: string[] } | null = null;
+  share.receive = async (...args) => {
+    // 第二次转存就是补集：这时候看库里记成了什么，再照启动时那样收一遍「转存到一半」的
+    if (++calls === 2) {
+      midway = { status: getSubscription(s.id)!.status, follows: listShareFollows().length, inflight: readKv(KEY.subscribeInflight), recovered: recoverInterruptedSubscriptions() };
+    }
+    return real(...args);
+  };
+  await checkSubscription(s.id);
+  share.receive = real;
+  assert.deepEqual(midway, { status: "done", follows: 1, inflight: {}, recovered: [] }, "补集之前就已经记成入库、划掉了「转存到一半」");
+  assert.equal(listShareFollows().length, 1, "追更没被收回");
+  const row = getSubscription(s.id)!;
+  assert.equal(row.status, "done");
+  assert.equal(row.result?.total, 2);
+  assert.ok(drive.tree.get(episodeFile(1)) && drive.tree.get(episodeFile(2)));
+});
+
+/* ---- 真机（2026-12-28，115 `/lab1228`）抓到的 ---- */
+
+test("落点的目录列表是缓存里的旧样子（115 的目录内容在进程里缓存 5 分钟，转存不清它）：看同名文件绕开缓存，不会再存一份（真机）", async () => {
+  single("ep1", 1);
+  single("ep2", 2);
+  const s = await createSubscription({ mediaType: "tv", tmdbId: 117552, season: 1, taskId: "tt", mode: "ask" });
+  hitsByKeyword.set(
+    "繁花",
+    ["ep1", "ep2"].map((code) => hit(code, `繁花 (2023) ${code}`)),
+  );
+  await checkSubscription(s.id);
+  await resolveCandidate(s.id, "ep2", "accept");
+
+  // 照真机上 115 的脾气给假网盘套一层目录缓存：不带 fresh 的拿到的是上一次列的结果
+  const real = drive.listDir.bind(drive);
+  const cached = new Map<string, Awaited<ReturnType<typeof real>>>();
+  drive.listDir = async (id, signal, opts) => {
+    const hitList = opts?.fresh ? undefined : cached.get(id);
+    if (hitList) return hitList;
+    const list = await real(id, signal, opts);
+    cached.set(id, list);
+    return list;
+  };
+  try {
+    const season = await drive.resolvePath(SEASON1.slice(1));
+    assert.deepEqual((await drive.listDir(season!.id)).map((e) => e.name), ["繁花.2023.S01E02.2160p.WEB-DL.mkv"], "缓存记下的是只有第 2 集的时候");
+    // 第 1 集是别的途径刚存进来的（人在分享页手动存的）：追更的快照不知道，缓存里也还没有
+    drive.tree.addFile(episodeFile(1), { size: 3 * GB, hash: "h-mine" });
+    const receives = drive.share!.calls.receive;
+    await assert.rejects(resolveCandidate(s.id, "ep1", "accept"), (err: HttpError) => err.status === 400 && /都已经有了，没有再转存/.test(err.message));
+    assert.equal(drive.share!.calls.receive, receives, "落点里已经有同名的：没有再存一份");
+    const f = getShareFollow(getSubscription(s.id)!.result!.followId!)!;
+    assert.deepEqual(f.known.map((e) => e.path).sort(), ["繁花.2023.S01E01.2160p.WEB-DL.mkv", "繁花.2023.S01E02.2160p.WEB-DL.mkv"], "第 1 集记进快照");
+  } finally {
+    drive.listDir = real;
+  }
 });

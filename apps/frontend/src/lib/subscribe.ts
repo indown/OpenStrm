@@ -76,8 +76,10 @@ export function phaseView(s: SubscriptionSummary, now = Date.now()): PhaseView {
     const r = s.result;
     // 没转存就结束的：本地 strm 目录里认得出、或者落点里已经有同名的视频
     if (r && !r.code) return { label: "已经有了", tone: "neutral", detail: r.note ?? "已经有了，没有再转存" };
-    if (r?.followMode === "created") return { label: "已转成追更", tone: "success", detail: `之后的集由追更「${r.followName ?? ""}」接着追` };
-    if (r?.followMode === "continued") return { label: "已续到追更", tone: "success", detail: `新的一季续到了追更「${r.followName ?? ""}」` };
+    // 入库了还留着候选：一季的几集分在几条分享里，这几条里还有没存过的集
+    const more = s.pending.length > 0 ? `；还有 ${s.pending.length} 条候选里有没存过的集，等你确认` : "";
+    if (r?.followMode === "created") return { label: "已转成追更", tone: "success", detail: `之后的集由追更「${r.followName ?? ""}」接着追${more}` };
+    if (r?.followMode === "continued") return { label: "已续到追更", tone: "success", detail: `新的一季续到了追更「${r.followName ?? ""}」${more}` };
     return { label: "已入库", tone: "success", detail: r ? `${r.total} 个文件 → ${r.target}` : "" };
   }
   if (s.status === "checking") return { label: "在找", tone: "brand", detail: "正在搜、打开分享看" };
@@ -235,9 +237,21 @@ export const isFailing = (s: SubscriptionSummary): boolean => s.enabled && s.sta
 /** 入库了，但有一步没成：strm 没生成好、有几集没转存成。一个都没存的（落点里本来就有）那句只是说明，不算 */
 export const hasLeftover = (s: SubscriptionSummary): boolean => s.status === "done" && Boolean(s.result?.code && s.result.note) && (s.result?.total ?? 0) > 0;
 
+/**
+ * 剧集入库了、还留着候选等人点：一季的几集常分在几条分享里（一集一条），入库了一条，别的里面还有没存过的集的不作废。
+ * 点「转存」只补没存过的那几集，存进追更的位置
+ */
+export const hasLeftoverPicks = (s: Pick<SubscriptionSummary, "status" | "pending">): boolean => s.status === "done" && s.pending.length > 0;
+
+/** 留下的候选会补哪几集：「没存过的：S01E01、S01E03」；说不准是哪几集的（文件太多、名字没记全）只说会补 */
+export function missingText(missing: readonly string[]): string {
+  if (missing.length === 0) return "只补没存过的集";
+  return `没存过的：${missing.slice(0, 6).join("、")}${missing.length > 6 ? ` 等 ${missing.length} 集` : ""}`;
+}
+
 /** 一件等人处理的事 */
 export type Attention =
-  /** 订阅找到了拿不准的（或者设了一律先问）：挑一条 */
+  /** 订阅找到了拿不准的（或者设了一律先问）：挑一条。入库了还留着候选的（hasLeftoverPicks）也是它 */
   | { kind: "pick"; key: string; sub: SubscriptionSummary }
   /** 追更按片名找到的新链接 */
   | { kind: "link"; key: string; follow: ShareFollowSummary }
@@ -251,7 +265,9 @@ export type Attention =
  * 先后用不会变的日子排，不用候选是什么时候找到的：拒掉一条，这一部就换了位置，接着点的那一下会落到别的片上
  */
 export function attentionOf(subs: readonly SubscriptionSummary[], follows: readonly ShareFollowSummary[] = []): Attention[] {
-  const picks = subs.filter((s) => s.enabled && s.status !== "done" && s.pending.length > 0).sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt);
+  const picks = subs
+    .filter((s) => (s.enabled && s.status !== "done" && s.pending.length > 0) || hasLeftoverPicks(s))
+    .sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt);
   const links = follows.filter((f) => f.pending.length > 0).sort((a, b) => a.createdAt - b.createdAt);
   const leftovers = subs.filter(hasLeftover).sort((a, b) => a.result!.at - b.result!.at);
   const failing = new Map<string, SubscriptionSummary[]>();
@@ -303,6 +319,7 @@ export function tileLine(s: SubscriptionSummary, now = Date.now()): { line: stri
   if (s.status === "checking") return say("正在找…");
   if (s.status === "done") {
     if (hasLeftover(s)) return say("有一步没成", true);
+    if (hasLeftoverPicks(s)) return say(`${s.pending.length} 条等你确认`, true);
     if (!s.result) return say("已入库");
     if (!s.result.code) return say("本来就有");
     if (s.result.followMode) return say(s.result.followMode === "created" ? "转成追更了" : "续到追更了");

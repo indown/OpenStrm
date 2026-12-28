@@ -17,11 +17,13 @@ import {
   gbLimit,
   gbLimitOk,
   hasLeftover,
+  hasLeftoverPicks,
   intervalText,
   isFailing,
   landingText,
   laterText,
   matchesTitle,
+  missingText,
   ownedNote,
   phaseView,
   shelfGroups,
@@ -407,4 +409,22 @@ test("候选的先后：首选那家的在前，同一家里证据强的在前�
   assert.equal(allAsk(sub({ pending: [weak, held] })), true);
   assert.equal(allAsk(sub({ mode: "ask", pending: [weak] })), true);
   assert.match(phaseView(sub({ pending: [weak, held] }), NOW).detail, /^找到 2 条，等你确认$/);
+});
+
+test("入库了还留着候选（一季的几集分在几条分享里）：照样进「等你处理」，说清是补没存过的集；电影、没留候选的不算", () => {
+  const left = done({ followMode: "created", followName: "繁花 第 1 季" }, { id: "more", mediaType: "tv", season: 1, title: "繁花", pending: [{ ...cand(), missing: ["S01E01"] }, { ...cand(), code: "c2", missing: [] }] });
+  assert.equal(hasLeftoverPicks(left), true);
+  assert.equal(hasLeftoverPicks(done({ followMode: "created" })), false);
+  assert.equal(hasLeftoverPicks(sub({ pending: [cand()] })), false, "还没入库的是普通的等确认");
+  assert.deepEqual(
+    attentionOf([left, done({}, { id: "fine" }), sub({ id: "ask", pending: [cand()], startAt: 1 })]).map((x) => x.key),
+    ["pick:ask", "pick:more"],
+  );
+  // 入库了的那一格里也照旧在；海报下那一句和弹框里都说还有候选
+  assert.deepEqual(shelfViews([left]).done.map((x) => x.id), ["more"]);
+  assert.deepEqual(tileLine(left, NOW), { line: "2 条等你确认", warn: true });
+  assert.equal(phaseView(left, NOW).detail, "之后的集由追更「繁花 第 1 季」接着追；还有 2 条候选里有没存过的集，等你确认");
+  assert.equal(missingText(["S01E01", "S01E03"]), "没存过的：S01E01、S01E03");
+  assert.equal(missingText(["E1", "E2", "E3", "E4", "E5", "E6", "E7"]), "没存过的：E1、E2、E3、E4、E5、E6 等 7 集");
+  assert.equal(missingText([]), "只补没存过的集", "文件太多、名字没记全：说不准是哪几集");
 });

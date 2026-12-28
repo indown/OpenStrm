@@ -21,8 +21,8 @@ export type ShareFollowFind = "off" | "auto" | "ask";
  */
 export type FollowLinkRelation = "same-folder" | "same-files" | "same-sharer" | "other-source" | "unrelated";
 
-/** 链接是从哪个入口来的 */
-export type FollowLinkVia = "origin" | "manual" | "share" | "telegram" | "agent" | "search";
+/** 链接是从哪个入口来的。subscribe：订阅入库时从别的分享里补的集（一季的几集分在几条分享里） */
+export type FollowLinkVia = "origin" | "manual" | "share" | "telegram" | "agent" | "search" | "subscribe";
 
 /** 订阅用过的一条链接 */
 export interface ShareFollowLink {
@@ -192,6 +192,11 @@ export interface ShareFollow {
   examined: ShareFollowExamined[];
   /** 找到了、等人点头的候选（find 是 ask 时才有）：攒满 10 条先不找新的，人处理掉几条再接着找 */
   pending: ShareFollowPending[];
+  /**
+   * 订阅转过来的追更：订的是哪一季。这一季从第 1 集起都要——按片名找到的链接里，这一季里比见过的最早一集还早的
+   * 不算「订阅之前」（订阅入库时挑中的可能只是最新发的那一集）；更早的季照旧不回头补。人建的追更是 null
+   */
+  fromSeason: number | null;
   /** unix 秒 */
   createdAt: number;
   updatedAt: number;

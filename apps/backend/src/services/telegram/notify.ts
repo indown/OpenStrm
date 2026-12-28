@@ -159,13 +159,21 @@ function render(event: NotifyEvent): string {
         event.followMode === "created" ? `\n已转成追更「${esc(event.follow ?? "")}」，之后的集接着追` : event.followMode === "continued" ? `\n已续到追更「${esc(event.follow ?? "")}」` : "";
       const note = event.note ? `\n⚠️ ${esc(event.note)}` : "";
       const via = event.fallback ? `（存进了备用的${esc(event.fallback)}）` : "";
-      return `🎬 <b>订阅入库了</b>${via}\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm\n来自：${esc(event.link)}${follow}${note}`;
+      // 一季的几集分在几条分享里：别的几条里补的集也算在这一次里；还有没存过的集、要人点头的另有带按钮的消息
+      const links = event.supplements ? `，另外 ${event.supplements} 条分享里补了集` : "";
+      const left = event.leftover ? `\n🔎 还有 ${event.leftover} 条候选里有没存过的集，等你确认` : "";
+      return `🎬 <b>订阅入库了</b>${via}\n${esc(event.name)}\n${shown}${more}\n→ ${esc(event.target)}，已生成 ${event.generated} 个 strm\n来自：${esc(event.link)}${links}${follow}${note}${left}`;
     }
     case "subscribe-candidate": {
       const shown = event.files.map(esc).join("、");
       const more = event.total > event.files.length ? ` 等 ${event.total} 个` : "";
       const from = event.source ? `（${esc(event.source)}）` : "";
       const where = event.fallback ? `\n在备用的${esc(event.fallback.drive)}上找到的，存进 ${esc(event.fallback.path)}` : "";
+      // 入库以后留下的候选：这一季别的集已经存了，这条里还有没存过的
+      if (event.missing) {
+        const which = event.missing.length > 0 ? `没存过的：${event.missing.slice(0, 8).map(esc).join("、")}${event.missing.length > 8 ? ` 等 ${event.missing.length} 集` : ""}\n` : "";
+        return `🔎 <b>订阅：这条里还有没存过的集</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}\n${which}要补上吗？只存没存过的集，存到追更的位置。`;
+      }
       return `🔎 <b>订阅：找到一条，等你确认</b>\n${esc(event.name)}\n${esc(event.title)}${from}\n${esc(event.evidence)}\n${event.total} 个文件，${esc(event.size)}：${shown}${more}${where}\n要转存吗？`;
     }
     case "subscribe-missing":
@@ -411,9 +419,10 @@ export async function telegramNotify(event: NotifyEvent): Promise<boolean> {
         const data = `${event.id}:${event.code}`;
         // 回调数据最多 64 字节：订阅 id（uuid）加分享码放得下；放不下的只发文字，让人去追更页点
         if (data.length + 4 > 64) break;
+        const accept = !event.missing ? `✅ 转存这 ${event.total} 个` : event.missing.length > 0 ? `✅ 补这 ${event.missing.length} 集` : "✅ 补没存过的集";
         await buttonSender(telegram.chatId, text, [
           [
-            { text: `✅ 转存这 ${event.total} 个`, callback_data: `${SUBSCRIBE_ACCEPT_ACTION}:${data}` },
+            { text: accept, callback_data: `${SUBSCRIBE_ACCEPT_ACTION}:${data}` },
             { text: "不是这个", callback_data: `${SUBSCRIBE_REJECT_ACTION}:${data}` },
           ],
         ]);

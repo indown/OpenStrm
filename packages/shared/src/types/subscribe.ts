@@ -83,6 +83,11 @@ export interface SubscriptionCandidate {
    * 人看到的就是会存的地方，之后改了设置也不跟着变。首选那家的没有
    */
   fallback?: { taskId: string; subPath: string; kind: AccountInfo["accountType"] };
+  /**
+   * 剧集入库以后留下的候选才有：这条里追更还没存过的集（S01E01 …）。一季的几集常分在几条分享里（一集一条），
+   * 入库了一条，别的不作废：点「转存」只补这几集、存进追更的位置。空数组是文件太多、名字没记全，说不准是哪几集
+   */
+  missing?: string[];
 }
 
 /** 入库的结果 */
@@ -107,6 +112,8 @@ export interface SubscriptionResult {
   note?: string;
   /** 首选那家找不到、存进了备用网盘的任务 */
   fallback?: { taskId: string; kind: AccountInfo["accountType"] };
+  /** 剧集：另外从几条分享里补了集（一季的几集分在几条分享里）。files / total / generated 是合起来的 */
+  supplements?: number;
 }
 
 /** 一次有动静的检查（看了几条、为什么都不行、入库了什么、出了什么错），给人看的一句 */

@@ -6,6 +6,8 @@
  *     认片、挑版本（evaluate.ts）→ 证据强的自动入库（auto 订阅），弱的进待确认、发通知；
  *   - 入库：电影存进「片名 (年份)」，剧集存进「片名 (年份)/Season N」并转成追更——先建追更再转存：整理第一批时追更已经在了，
  *     记得下整理结果（learnFollowOrganized 按快照认）。选了续到已有 115 追更的（下一季），走那条追更的换链接，只存它没见过的；
+ *   - 剧集的一季常常分在几条分享里（一集一条）：挑中的那条入库以后，这一轮别的强证据候选里追更没见过的集也存下来；
+ *     等人确认的候选里还有没存过的集的不作废，点了照补（supplementCandidate）；
  *   - 状态全在 subscriptions 表里，重启接着跑。
  *
  * 网盘的差异全在 DriveProvider 里：订阅不存网盘类型，任务的账号是哪家就只看哪家的分享。
@@ -55,14 +57,25 @@ import { readKv, writeKv } from "../../db/repositories/life.js";
 import { accountIssueOf, driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../drive/errors.js";
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
-import { ShareGoneError, splitPath, type DriveProvider, type ShareProvider, type ShareRef } from "../drive/types.js";
-import { ensureSaveDir, saveSelectionToTask } from "../share/receive.js";
+import { ShareGoneError, type DriveProvider, type ShareProvider, type ShareRef } from "../drive/types.js";
+import { ensureSaveDir, fileNamesAt, saveSelectionToTask } from "../share/receive.js";
 import { scheduleEmbyRefresh } from "../media-server.js";
 import { normalizeSubPath } from "../strm/naming.js";
 import { issueFromDrive, notify, type NotifyEvent } from "../notify.js";
 import { baseName, type ListedEntry } from "../follow/diff.js";
 import { FollowTooLargeError, listAll, walkEntries, type Budget, type ShareMeta } from "../follow/listing.js";
-import { applyRelink, createFollow, deleteFollow, updateFollow } from "../follow/service.js";
+import {
+  applyRelink,
+  createFollow,
+  deleteFollow,
+  dismissFollowLink,
+  hurryFollowForGaps,
+  supplementFollow,
+  supplementPreview,
+  updateFollow,
+  type FollowSupplementResult,
+} from "../follow/service.js";
+import type { SupplementItem } from "../follow/relink.js";
 import { isVideoName } from "../library/search-text.js";
 import { localOwned, ownedOfWork, type LocalOwned } from "../library/owned.js";
 import { pansouConn, searchSettled } from "../pansou/search.js";
@@ -107,6 +120,10 @@ export const SUBSCRIBE = {
   TITLES_MAX: 40,
   /** 找之前按 TMDB 刷新认片用的片名和年份，一个进程里一条订阅多久最多一次（电影改档、新一季定了日子要跟上） */
   META_REFRESH_MS: 12 * 3600_000,
+  /** 剧集入库后这一季前面还缺集的：转成的追更头一次检查提前到这么久以后（平时要等满一个间隔，6 小时） */
+  GAP_HURRY_MS: 10 * 60_000,
+  /** 点候选时这条订阅正忙（另一条候选还在转存、循环正在找）：最多等这么久，等不到再说忙 */
+  ACCEPT_WAIT_MS: 120_000,
 } as const;
 
 /* ------------------------------- 依赖注入 ------------------------------- */
@@ -386,6 +403,9 @@ export function present(s: Subscription, ctx: PresentCtx = presentCtx()): Subscr
   const active = s.enabled && status !== "done";
   return {
     ...rest,
+    // 入库以后留着的候选：没有循环替它收拾，给人看之前按追更现在的快照现算一遍——追更自己续上了那几集的（找到就续上、人贴了链接）、
+    // 过了有效期的不给人看，还缺哪几集也跟着变。库里那份不动，点到已经没用的会当场收起
+    ...(status === "done" && rest.pending.length > 0 ? { pending: leftoversOf(s, s.result?.followId, rest.pending, now).keep } : {}),
     status,
     examinedCount: examined.length,
     phase,
@@ -984,6 +1004,8 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
   // 这一轮的这段时间里订阅可能被界面动过（拒了一条候选、改了日期）：按库里现在的算
   const s = getSubscription(s0.id);
   if (!s) return null;
+  // 已经入库了（入库记下以后、补集的时候出了意外）：不能把它改回「没找到 / 出错」接着找，那会再入库一遍
+  if (s.status === "done") return null;
   const phase = phaseAt(s, now);
   const failed = Boolean(o.error);
   // 还没到上线时间、人点了「立即找一次」没找成的：下一次本来就排在上线那天，不记成这条订阅出错。
@@ -1014,24 +1036,7 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
     ...(run ? { recent: pushRecent(s.recent, run) } : {}),
   });
   const name = nameOf(s);
-  for (const c of found) {
-    log.info(`订阅「${name}」找到一条等人确认的：${c.code}（${c.total} 个文件，${c.evidence}）`);
-    void deps
-      .notify({
-        type: "subscribe-candidate",
-        id: s.id,
-        name,
-        code: c.code,
-        title: c.title || c.shareTitle,
-        total: c.total,
-        files: c.files.slice(0, 8),
-        evidence: c.evidence,
-        size: formatBytes(c.bytes),
-        ...(c.source ? { source: c.source } : {}),
-        ...(c.fallback ? { fallback: { drive: driveLabel(c.fallback.kind), path: fallbackPathOf(s, c.fallback) } } : {}),
-      })
-      .catch(() => {});
-  }
+  for (const c of found) notifyCandidate(s, c);
   if (missing) void deps.notify({ type: "subscribe-missing", id: s.id, name, days: SCHEDULE.MISSING_DAYS }).catch(() => {});
   if (timeout) {
     log.info(`订阅「${name}」${SCHEDULE.TIMEOUT_DAYS} 天没找到，停下`);
@@ -1044,26 +1049,127 @@ function settle(s0: Subscription, o: SettleOpts): SubscriptionRun | null {
   return run;
 }
 
-/** 入库了：电影到此结束；剧集记下建出来的 / 续上的追更 */
-function finishDone(s: Subscription, result: SubscriptionResult, verdicts: SubscriptionExamined[] = []): SubscriptionRun {
+/** 找到一条等人确认的：记日志、发通知（带「转存」「不是这个」两个按钮） */
+function notifyCandidate(s: Subscription, c: SubscriptionCandidate): void {
+  const name = nameOf(s);
+  log.info(`订阅「${name}」找到一条等人确认的：${c.code}（${c.total} 个文件，${c.evidence}）`);
+  void deps
+    .notify({
+      type: "subscribe-candidate",
+      id: s.id,
+      name,
+      code: c.code,
+      title: c.title || c.shareTitle,
+      total: c.total,
+      files: c.files.slice(0, 8),
+      evidence: c.evidence,
+      size: formatBytes(c.bytes),
+      ...(c.source ? { source: c.source } : {}),
+      ...(c.fallback ? { fallback: { drive: driveLabel(c.fallback.kind), path: fallbackPathOf(s, c.fallback) } } : {}),
+      ...(c.missing ? { missing: c.missing } : {}),
+    })
+    .catch(() => {});
+}
+
+/**
+ * 剧集入库以后，等人确认的候选里哪些留着：一季的几集常常分在几条分享里（一集一条），入库了一条，别的里面还有追更没存过的集的
+ * 不作废，记下是哪几集（missing），人点了照补。只凭候选上记着的文件名看，不打开分享：
+ *   - 追更已经用过的链接、过了有效期的、和追更不在同一家网盘的（存不到一处）不留；
+ *   - 记着的集追更都见过了的收起、记成「没有新的」；文件太多名字没记全的（超过 FILES_SHOWN 个）说不准，留着。
+ * 电影、没有追更的（本地已经有了）一条都不留
+ */
+function leftoversOf(s: Subscription, followId: string | undefined, list: readonly SubscriptionCandidate[], now: number): { keep: SubscriptionCandidate[]; dropped: SubscriptionExamined[] } {
+  const keep: SubscriptionCandidate[] = [];
+  const dropped: SubscriptionExamined[] = [];
+  const f = s.mediaType === "tv" && followId ? getShareFollow(followId) : null;
+  if (!f) return { keep, dropped };
+  let home: Place;
+  try {
+    home = { ...resolveTarget(f.taskId), subPath: "", fallback: false };
+  } catch {
+    return { keep, dropped };
+  }
+  const done = new Set([f.shareCode, ...f.links.map((l) => l.code)]);
+  for (const c of list) {
+    if (done.has(c.code)) continue;
+    done.add(c.code);
+    if (keep.length >= SUBSCRIBE.PENDING_KEEP) break;
+    if (c.expiresAt !== undefined && c.expiresAt < now) {
+      dropped.push({ code: c.code, verdict: "gone", at: now, note: "过了有效期" });
+      continue;
+    }
+    if (!linkAt(home, c.url)) continue;
+    const { missing, unknown } = supplementPreview(f, c.files.filter(isVideoName), s.season);
+    if (missing.length === 0 && c.total <= c.files.length) {
+      // 文件名里一个数字都没有的认不出是哪一集：没法知道存没存过，补不了，照实记
+      dropped.push({ code: c.code, verdict: "nothing-new", at: now, note: unknown > 0 ? "认不出是哪几集，没法补" : `追更「${f.name}」已经有这几集了` });
+      continue;
+    }
+    // 落点是追更的位置：找到时记的备用落点不再作数
+    const { fallback: _fallback, ...rest } = c;
+    keep.push({ ...rest, missing });
+  }
+  return { keep, dropped };
+}
+
+/** 文件名合到一起给人看：视频在前，最多 FILES_SHOWN 个 */
+function mergeNames(old: readonly string[], more: readonly string[]): string[] {
+  const names = [...old, ...more.filter((n) => !old.includes(n))];
+  return [...names.filter(isVideoName), ...names.filter((n) => !isVideoName(n))].slice(0, SUBSCRIBE.FILES_SHOWN);
+}
+
+/**
+ * 入库成了、还要接着从别的分享里补集的：先把「入库了」记下来、划掉「转存到一半」那一笔，再去补。
+ * 补集是好几次转存，这期间进程没了（容器重启）的话，没划掉的那一笔会让启动时把追更收回、整条订阅重新找
+ * （recoverInterruptedSubscriptions）——已经入库的那一批要是被整理挪走了，落点里看不到同名的，就会再存一遍（评审）。
+ * 等确认的候选、动态、通知都留给补完以后的 finishDone
+ */
+function commitIngest(s: Subscription, result: SubscriptionResult, verdicts: SubscriptionExamined[]): void {
+  const latest = getSubscription(s.id) ?? s;
+  updateSubscription(s.id, {
+    status: "done",
+    result,
+    lastError: "",
+    errorStreak: 0,
+    lastCheckedAt: deps.now(),
+    examined: mergeExamined(verdicts, latest.examined),
+    ...(result.followId ? { followId: result.followId } : {}),
+  });
+  setInflight(s.id, null);
+}
+
+/**
+ * 入库了：电影到此结束；剧集记下建出来的 / 续上的追更。
+ * found 是这一轮找到、还没问过人的候选：剧集的和原来等着的一起看，还有没存过的集的留着问（leftoversOf）
+ */
+function finishDone(s: Subscription, result: SubscriptionResult, verdicts: SubscriptionExamined[] = [], found: readonly SubscriptionCandidate[] = []): SubscriptionRun {
   const now = deps.now();
   const latest = getSubscription(s.id) ?? s;
+  const left = leftoversOf(latest, result.followId, [...found, ...latest.pending], now);
   const follow = result.followMode === "created" ? `，转成追更「${result.followName}」` : result.followMode === "continued" ? `，续到追更「${result.followName}」` : "";
   const via = result.fallback ? `（备用的${driveLabel(result.fallback.kind)}）` : "";
-  const text = result.code ? `入库了${via}：${result.total} 个文件 → ${result.target}，生成 ${result.generated} 个 strm${follow}` : (result.note ?? "本地已经有了，没有再转存");
+  const more = result.supplements ? `（有从另外 ${result.supplements} 条分享里补的集）` : "";
+  const waiting = left.keep.length > 0 ? `；还有 ${left.keep.length} 条候选里有没存过的集，等你确认` : "";
+  const text = result.code
+    ? `入库了${via}：${result.total} 个文件${more} → ${result.target}，生成 ${result.generated} 个 strm${follow}${waiting}`
+    : (result.note ?? "本地已经有了，没有再转存");
   const run: SubscriptionRun = { at: now, text };
   updateSubscription(s.id, {
     status: "done",
     result,
-    pending: [],
+    pending: left.keep,
     lastError: "",
     errorStreak: 0,
     lastCheckedAt: now,
-    examined: mergeExamined(verdicts, latest.examined),
+    examined: mergeExamined([...verdicts, ...left.dropped], latest.examined),
     ...(result.followId ? { followId: result.followId } : {}),
     recent: pushRecent(latest.recent, run),
   });
   setInflight(s.id, null);
+  // 订的是一季、挑中的可能只是最新发的那一集：前面还缺的，转成的追更早点去找（同一个分享者刚发的另外几条）
+  if (result.followId && hurryFollowForGaps(result.followId, SUBSCRIBE.GAP_HURRY_MS)) {
+    log.info(`订阅「${nameOf(s)}」这一季前面还缺集，追更「${result.followName}」${SUBSCRIBE.GAP_HURRY_MS / 60_000} 分钟后先找一次`);
+  }
   const name = nameOf(s);
   log.info(`订阅「${name}」${text}`);
   void deps
@@ -1080,8 +1186,12 @@ function finishDone(s: Subscription, result: SubscriptionResult, verdicts: Subsc
       ...(result.followMode ? { followMode: result.followMode } : {}),
       ...(result.note ? { note: result.note } : {}),
       ...(result.fallback ? { fallback: driveLabel(result.fallback.kind) } : {}),
+      ...(result.supplements ? { supplements: result.supplements } : {}),
+      ...(left.keep.length > 0 ? { leftover: left.keep.length } : {}),
     })
     .catch(() => {});
+  // 这一轮才找到、还没问过人的：照等确认的通知发（带按钮）；原来就等着的当时已经发过
+  for (const c of left.keep) if (!latest.pending.some((p) => p.code === c.code)) notifyCandidate(latest, c);
   return run;
 }
 
@@ -1137,15 +1247,92 @@ function namesOf(files: ListedEntry[]): string[] {
   return [...names.filter(isVideoName), ...names.filter((n) => !isVideoName(n))].slice(0, SUBSCRIBE.FILES_SHOWN);
 }
 
-/** 网盘上这个目录里已经有的文件名；目录不在、列不出来都当没有（不挡转存） */
-async function namesAt(provider: DriveProvider, path: string): Promise<Set<string>> {
-  try {
-    const node = await provider.resolvePath(splitPath(path).join("/"));
-    if (!node?.isDir) return new Set();
-    return new Set((await provider.listDir(node.id)).filter((e) => !e.isDir).map((e) => e.name));
-  } catch {
-    return new Set();
+/** 转存来的视频交给整理时带的提示：订的是哪一部（剧集给季兜底），整理直接按它认。path 相对任务目录 */
+function hintFor(s: Subscription, path: string): OrganizeHint {
+  return {
+    path,
+    mediaType: s.mediaType,
+    tmdbId: s.tmdbId,
+    season: null,
+    episodeOffset: 0,
+    seasonFallback: s.mediaType === "tv" ? s.season : null,
+    titles: [],
+    label: s.title,
+    origin: "subscribe",
+  };
+}
+
+/** 一组里的视频，和各自带着的附属文件（字幕这些归名字对得上的那个视频，和入库时一个口径） */
+function supplementItems(group: EvalGroup): SupplementItem[] {
+  const videos = group.files.filter((e) => isVideoName(baseName(e.path)));
+  const names = videos.map((e) => baseName(e.path));
+  return videos.map((video) => ({
+    video,
+    attachments: group.files.filter((e) => {
+      const name = baseName(e.path);
+      return isAttachmentName(name) && ownerOf(name, names) === baseName(video.path);
+    }),
+  }));
+}
+
+/** 从一条认过的分享里给追更补它没见过的集（存进追更的位置、记进它的快照）。quiet：不另发追更的「新增」通知 */
+function supplementFrom(s: Subscription, followId: string, o: Opened, quiet: boolean): Promise<FollowSupplementResult> {
+  return supplementFollow(followId, {
+    ref: o.ref,
+    meta: o.meta,
+    dirId: o.group.dirId,
+    season: s.season,
+    items: supplementItems(o.group),
+    hint: (path) => hintFor(s, path),
+    quiet,
+  });
+}
+
+/**
+ * 剧集挑中的那条入库以后：这一轮剩下的强证据候选（已经打开、认过）按分从高到低挨个看，追更没见过的集也存下来。
+ * 一季的几集常常一集一条分享，几条的分一样，只存头一条的话入库的就只有最新发的那一集（2026-12-28 用户：哈利·波特只入库了第 2 集）。
+ * 补进来的并进同一次入库的结果里；没存成的留成等确认的候选（found），人可以再点。停服务时不再往下补：追更之后会接着找
+ */
+async function supplementRest(
+  s: Subscription,
+  place: Place,
+  result: SubscriptionResult,
+  rest: readonly Opened[],
+  found: SubscriptionCandidate[],
+  cap: number,
+  signal?: AbortSignal,
+): Promise<SubscriptionResult> {
+  const followId = result.followId;
+  if (s.mediaType !== "tv" || !followId) return result;
+  let out = result;
+  for (const o of rest) {
+    if (signal?.aborted) break;
+    if (deps.gapMs > 0) await sleep(deps.gapMs, undefined, { signal }).catch(() => {});
+    if (signal?.aborted) break;
+    let r: FollowSupplementResult;
+    try {
+      r = await supplementFrom(s, followId, o, true);
+    } catch (err) {
+      r = { added: [], generated: 0, seen: 0, target: result.target, error: errMsg(err) };
+    }
+    if (r.added.length > 0) {
+      out = {
+        ...out,
+        files: mergeNames(out.files, r.added.map(baseName)),
+        total: out.total + r.added.length,
+        generated: out.generated + r.generated,
+        supplements: (out.supplements ?? 0) + 1,
+      };
+    }
+    if (r.error) {
+      log.warn(`订阅「${nameOf(s)}」从 ${o.ref.code} 补集没存成：${r.error}`);
+      if (found.length < cap && !found.some((c) => c.code === o.ref.code)) {
+        const c = candidateOf(o, deps.now(), place);
+        found.push({ ...c, evidence: `${c.evidence}；自动补的时候没存成：${r.error}` });
+      }
+    }
   }
+  return out;
 }
 
 /**
@@ -1178,6 +1365,8 @@ async function ingest(s: Subscription, place: Place, o: Opened, settings: AppSet
     if (f) {
       // 订阅上明说了整不整理：续上的这条追更也照这个来（这次续进来的和以后的新集都走追更）。没说的不动它
       if (s.organize !== null && f.organize !== s.organize) updateFollow(f.id, { organize: s.organize });
+      // 订的这一季从第 1 集起都要：挑中的可能只是这一季最新发的那一集，更早的几集不能被追更当成「订阅之前」
+      if (f.fromSeason !== s.season) updateFollow(f.id, { fromSeason: s.season });
       try {
         const r = await applyRelink(f.id, ref.url, { via: "search", hintTitle: cand.title });
         const run = r.preview.run;
@@ -1219,7 +1408,7 @@ async function ingest(s: Subscription, place: Place, o: Opened, settings: AppSet
 
   // 落点里已经有同名的了（删了订阅又订一次、早先手动存过；没整理过的本地目录认不出是哪一部）：已有的不再存，
   // 网盘会照样再复制一份。视频已有的，它的字幕这些也不带
-  const there = await namesAt(provider, base);
+  const there = await fileNamesAt(provider, base);
   const groupVideos = group.files.map((e) => baseName(e.path)).filter(isVideoName);
   const files = group.files.filter((e) => {
     const name = baseName(e.path);
@@ -1270,6 +1459,8 @@ async function ingest(s: Subscription, place: Place, o: Opened, settings: AppSet
         ...(share.frozen ? { find: s.mode === "ask" ? ("ask" as const) : ("auto" as const) } : {}),
         // 订阅上的「转存后整理」也管之后追更来的新集
         organize: s.organize,
+        // 订的是这一季：更早的几集后来才搜到的（同一个人发的），追更照要
+        fromSeason: s.season,
       });
     } catch (err) {
       return failed("建追更没成", err);
@@ -1308,19 +1499,7 @@ async function ingest(s: Subscription, place: Place, o: Opened, settings: AppSet
     dropFollow();
     return failed("建保存目录没成", err);
   }
-  const hints: OrganizeHint[] = files
-    .filter((e) => isVideoName(baseName(e.path)))
-    .map((e) => ({
-      path: `${landing}/${baseName(e.path)}`,
-      mediaType: s.mediaType,
-      tmdbId: s.tmdbId,
-      season: null,
-      episodeOffset: 0,
-      seasonFallback: tv ? s.season : null,
-      titles: [],
-      label: s.title,
-      origin: "subscribe",
-    }));
+  const hints: OrganizeHint[] = files.filter((e) => isVideoName(baseName(e.path))).map((e) => hintFor(s, `${landing}/${baseName(e.path)}`));
   let generated = 0;
   let note = "";
   try {
@@ -1420,7 +1599,20 @@ async function tryAccepted(
       continue;
     }
     const out = await ingest(cur, here, o, settings);
-    if (out.kind === "done") return { kind: "done", run: finishDone(s, out.result, verdicts) };
+    if (out.kind === "done") {
+      const rest = accepted.slice(accepted.indexOf(o) + 1);
+      let result = out.result;
+      if (cur.mediaType === "tv" && result.followId && rest.length > 0) {
+        commitIngest(s, result, verdicts);
+        try {
+          result = await supplementRest(cur, here, result, rest, found, cap, signal);
+        } catch (err) {
+          // 补集出了意料之外的错：入库的那一批照算，别把整轮当成没找成
+          log.warn({ err, id: s.id }, `订阅「${nameOf(s)}」入库以后补集时意外出错`);
+        }
+      }
+      return { kind: "done", run: finishDone(s, result, verdicts, found) };
+    }
     if (out.kind === "skip") {
       verdicts.push({ code: o.ref.code, verdict: out.verdict, at: deps.now(), note: out.note });
       continue;
@@ -1657,43 +1849,113 @@ function placeOfCandidate(s: Subscription, c: SubscriptionCandidate): { place: P
 }
 
 /**
+ * 接受一条候选之前：重新打开、整棵列出来、重新认一遍（拿新的 id / token；强弱不再看，人看过了）。
+ * 不合格了（过期、没了、东西换了）收起并说原因
+ */
+async function reopen(s: Subscription, place: Place, parsed: ShareRef, c: SubscriptionCandidate): Promise<Opened> {
+  const ref = withPassword(parsed, c.password);
+  let listed: { meta: ShareMeta; entries: ListedEntry[] };
+  try {
+    listed = await openAndList(place.share, ref);
+    if (listed.meta.forbidden) throw new ShareGoneError(listed.meta.forbidden);
+  } catch (err) {
+    if (err instanceof ShareGoneError || accountIssueOf(place.provider, err) === "gone") {
+      dropCandidate(s, c.code, "gone", errMsg(err));
+      throw new HttpError(400, `分享不可用：${errMsg(err)}`, { code: "SHARE_GONE" }, { cause: err });
+    }
+    throw driveErrorToHttp(err, "打开分享失败");
+  }
+  const ev = evaluateShare({ spec: specOf(s), prefs: prefsOf(readAppSettings()), entries: listed.entries, shareTitle: listed.meta.title ?? "", postTitle: c.title });
+  if (!ev.ok) {
+    dropCandidate(s, c.code, ev.verdict, ev.note);
+    throw new HttpError(400, `这条分享现在不合格了：${ev.note || VERDICT_LABEL[ev.verdict]}，已经收起`);
+  }
+  const cand: PickCandidate = { code: c.code, password: c.password, url: c.url, title: c.title, ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}), ...(c.source ? { source: c.source } : {}) };
+  return { cand, ref, meta: listed.meta, group: ev.group };
+}
+
+/**
+ * 剧集入库以后留下的候选点了「转存」：重新打开、认一遍，把追更没存过的集补进它的位置（追更的快照、用过的链接里都记上）。
+ * 订阅还是「已入库」，结果里的个数往上加；剩下的候选重新看一遍还有没有没存过的集。
+ * 一集都不用补的（别处已经补上了）收起；补的时候没存成的这条留着，还能再点
+ */
+async function supplementCandidate(s: Subscription, c: SubscriptionCandidate): Promise<{ subscription: SubscriptionSummary; run?: SubscriptionRun }> {
+  const followId = s.result?.followId ?? "";
+  const f = s.mediaType === "tv" && followId ? getShareFollow(followId) : null;
+  if (!f) {
+    dropCandidate(s, c.code, "nothing-new", "订阅已经入库了");
+    throw new HttpError(400, s.mediaType === "tv" && followId ? "这条订阅转成的追更已经不在了，这条候选用不上，已经收起" : "这条订阅已经入库了，这条候选用不上，已经收起");
+  }
+  const home: Place = { ...resolveTarget(f.taskId), subPath: "", fallback: false };
+  const parsed = linkAt(home, c.url);
+  if (!parsed) {
+    dropCandidate(s, c.code, "unrelated", "和追更不在同一家网盘");
+    throw new HttpError(400, `这条分享和追更「${f.name}」不在同一家网盘，存不到一处，已经收起`);
+  }
+  const opened = await reopen(s, home, parsed, c);
+  const r = await supplementFrom(s, f.id, opened, false);
+  if (r.added.length === 0) {
+    if (r.error) throw upstreamError(`补集没成：${r.error}`);
+    dropCandidate(s, c.code, "nothing-new", `追更「${f.name}」已经有这几集了`);
+    throw new HttpError(400, `这条里的集追更「${f.name}」都已经有了，没有再转存，已经收起`);
+  }
+  const now = deps.now();
+  const latest = getSubscription(s.id) ?? s;
+  const result: SubscriptionResult | null = latest.result && {
+    ...latest.result,
+    files: mergeNames(latest.result.files, r.added.map(baseName)),
+    total: latest.result.total + r.added.length,
+    generated: latest.result.generated + r.generated,
+    supplements: (latest.result.supplements ?? 0) + 1,
+  };
+  // 有一部分没存成的：这条不算用过，和别的一起重新看还缺哪几集
+  const left = leftoversOf(latest, f.id, r.error ? latest.pending : latest.pending.filter((p) => p.code !== c.code), now);
+  // 说出补的是哪个文件：连着补两条时两句话不一样，动态里各占一条（一样的话后一条只会更新前一条的时间）
+  const which = `${baseName(r.added[0])}${r.added.length > 1 ? " 等" : ""}`;
+  const text = `补上了 ${r.added.length} 个文件（${which}）→ ${r.target}，生成 ${r.generated} 个 strm（追更「${f.name}」）${r.error ? `；有没存成的：${r.error}` : ""}`;
+  const run: SubscriptionRun = { at: now, text, ...(r.error ? { error: true } : {}) };
+  const updated = updateSubscription(s.id, {
+    ...(result ? { result } : {}),
+    pending: left.keep,
+    examined: mergeExamined(left.dropped, latest.examined),
+    recent: pushRecent(latest.recent, run),
+  });
+  log.info(`订阅「${nameOf(s)}」${text}`);
+  return { subscription: present(updated ?? latest), run };
+}
+
+/**
  * 等人点头的候选：拒绝就记成看过、不再提；接受就重新打开、重新认一遍（拿新的 id / token；强弱不再看，人看过了），
- * 照它入库。不合格了（过期、没了、东西换了）收起并说原因
+ * 照它入库。不合格了（过期、没了、东西换了）收起并说原因。
+ * 剧集入库以后留下的候选（里面还有没存过的集）接受就是补集，见 supplementCandidate
  */
 export async function resolveCandidate(
   id: string,
   code: string,
   action: "accept" | "reject",
 ): Promise<{ subscription: SubscriptionSummary; run?: SubscriptionRun }> {
-  const s = getSubscription(id);
-  if (!s) throw new HttpError(404, "订阅不存在");
-  const c = s.pending.find((p) => p.code === code);
-  if (!c) throw new HttpError(404, "这条候选已经处理过了");
-  if (action === "reject") return { subscription: present(dropCandidate(s, code, "rejected")) };
-  if (s.status === "done") throw new HttpError(400, "这条订阅已经入库了");
+  const s0 = getSubscription(id);
+  if (!s0) throw new HttpError(404, "订阅不存在");
+  const c0 = s0.pending.find((p) => p.code === code);
+  if (!c0) throw new HttpError(404, "这条候选已经处理过了");
+  if (action === "reject") {
+    // 入库以后留着的候选说了不是：转成的追更按片名找时也别再提这条分享
+    if (s0.status === "done" && s0.result?.followId) dismissFollowLink(s0.result.followId, code);
+    return { subscription: present(dropCandidate(s0, code, "rejected")) };
+  }
+  // 几条候选是一条条点的（Telegram 里四条提示、网页上一排按钮）：前一条还在转存就等它办完再办这一条，不让人回头重点
+  for (const until = Date.now() + SUBSCRIBE.ACCEPT_WAIT_MS; checking.has(id) && Date.now() < until; ) await sleep(200);
   if (checking.has(id)) throw new HttpError(409, "正在找，稍后再试");
   checking.add(id);
   try {
+    // 等的这段时间里前一条可能已经把它入库了、这条也可能被收起了：按库里现在的算
+    const s = getSubscription(id);
+    if (!s) throw new HttpError(404, "订阅不存在");
+    const c = s.pending.find((p) => p.code === code);
+    if (!c) throw new HttpError(404, "这条候选已经处理过了");
+    if (s.status === "done") return await supplementCandidate(s, c);
     const { place, parsed } = placeOfCandidate(s, c);
-    const ref = withPassword(parsed, c.password);
-    let listed: { meta: ShareMeta; entries: ListedEntry[] };
-    try {
-      listed = await openAndList(place.share, ref);
-      if (listed.meta.forbidden) throw new ShareGoneError(listed.meta.forbidden);
-    } catch (err) {
-      if (err instanceof ShareGoneError || accountIssueOf(place.provider, err) === "gone") {
-        dropCandidate(s, code, "gone", errMsg(err));
-        throw new HttpError(400, `分享不可用：${errMsg(err)}`, { code: "SHARE_GONE" }, { cause: err });
-      }
-      throw driveErrorToHttp(err, "打开分享失败");
-    }
-    const ev = evaluateShare({ spec: specOf(s), prefs: prefsOf(readAppSettings()), entries: listed.entries, shareTitle: listed.meta.title ?? "", postTitle: c.title });
-    if (!ev.ok) {
-      dropCandidate(s, code, ev.verdict, ev.note);
-      throw new HttpError(400, `这条分享现在不合格了：${ev.note || VERDICT_LABEL[ev.verdict]}，已经收起`);
-    }
-    const cand: PickCandidate = { code, password: c.password, url: c.url, title: c.title, ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}), ...(c.source ? { source: c.source } : {}) };
-    const out = await ingest(s, place, { cand, ref, meta: listed.meta, group: ev.group }, readAppSettings(), { confirmed: true });
+    const out = await ingest(s, place, await reopen(s, place, parsed, c), readAppSettings(), { confirmed: true });
     if (out.kind === "done") {
       const run = finishDone(s, out.result);
       return { subscription: present(getSubscription(id) ?? s), run };

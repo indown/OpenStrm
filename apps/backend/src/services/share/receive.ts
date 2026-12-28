@@ -120,6 +120,22 @@ export class SaveDirError extends Error {
  * 智能体转存、追更用它，回的那层交给 saveSelectionToTask 的 createdDir。
  * 任务目录本身不在不建：任务配错了、或者在网盘上被挪走了，建出来的也不是用户要的地方
  */
+/**
+ * 网盘上这个目录里已经有的文件名；目录不在、列不出来都当没有（不挡转存）。
+ * 转存之前看一眼：落点里已经有同名的就不再存一份（网盘会照样再复制一份出来）。
+ * 绕开目录缓存问网盘：115 的目录内容在进程里缓存 5 分钟，转存不清它（真机 2026-12-28：刚转存完列出来还是旧的），
+ * 拿缓存里的旧样子来判断，刚存进去的那份就看不到
+ */
+export async function fileNamesAt(provider: DriveProvider, path: string): Promise<Set<string>> {
+  try {
+    const node = await provider.resolvePath(splitPath(path).join("/"));
+    if (!node?.isDir) return new Set();
+    return new Set((await provider.listDir(node.id, undefined, { fresh: true })).filter((e) => !e.isDir).map((e) => e.name));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function ensureSaveDir(provider: DriveProvider, originPath: string, subPath: string, signal?: AbortSignal): Promise<string> {
   const rel = (p: string) => splitPath(p).join("/");
   const full = rel(`${originPath}/${subPath}`);

@@ -142,8 +142,14 @@ const deps: Partial<CommandDeps> = {
     subs = subs.filter((s) => s.id !== id);
   },
   checkSubscription: (id) => (calls.push(["check", id]), checkResult(id)),
-  resolveSubscribeCandidate: async (id, code, action) => (calls.push(["pick", [id, code, action]]), { ok: action === "reject" || code === "good", name: "沙丘3", message: action === "reject" ? "好，这条不再提了" : code === "good" ? "入库了" : "这条分享现在不合格了，已经收起" }),
+  resolveSubscribeCandidate: async (id, code, action) => {
+    calls.push(["pick", [id, code, action]]);
+    if (code === "busy") return { ok: false, name: "沙丘3", message: "正在找，稍后再试", busy: true };
+    return { ok: action === "reject" || code === "good", name: "沙丘3", message: action === "reject" ? "好，这条不再提了" : code === "good" ? "入库了" : "这条分享现在不合格了，已经收起", left: leftAfterPick };
+  },
 };
+/** 点完一条候选以后，这条订阅还等着人点的有几条 */
+let leftAfterPick = 0;
 const called = (name: string): unknown[] => calls.filter(([n]) => n === name).map(([, args]) => args);
 
 const DUNE3: WorkCandidate = { mediaType: "movie", tmdbId: 1170608, title: "沙丘3", originalTitle: "Dune: Part Three", year: "2026" };
@@ -620,6 +626,45 @@ test("候选：存成了就完事；没存成、说不是的，留个按钮回�
   assert.equal(dataOf("打开这条订阅"), `sub:${ID}`);
   await press(`spr:${ID}:c2`);
   assert.equal(dataOf("打开这条订阅"), `sub:${ID}`);
+});
+
+test("剧集入库了还留着候选（一季的几集分在几条分享里）：列表里算在等、排在前面；卡片上列出来、说只补哪几集；点完还有剩的留个按钮回去", async () => {
+  const result = { at: 1, code: "c", url: "", title: "繁花 第02集", files: ["E02.mkv"], total: 1, target: "tv/繁花 (2023)/Season 1", generated: 1, followId: "f1", followName: "繁花 第 1 季", followMode: "created" as const };
+  subs = [
+    sub({ id: "busy", title: "在找的" }),
+    sub({ id: "fine", title: "入库了的", status: "done", result }),
+    sub({ id: ID, mediaType: "tv", season: 1, title: "繁花", year: "2023", status: "done", result, pending: [candidate("good", { missing: ["S01E01"] }), candidate("c2", { missing: [] })] }),
+  ];
+  await say("/sub");
+  assert.match(last().text, /在等的订阅（2 条）/);
+  assert.match(last().text, /1\. 繁花 第 1 季\n\s+入库了，转成追更「繁花 第 1 季」接着追；还有 2 条候选里有没存过的集，等你确认\n2\. 在找的/);
+  assert.match(last().text, /入库了的 1 条到网页「追更」页看/);
+
+  await press(`sub:${ID}`);
+  assert.match(last().text, /这几条里还有没存过的集：\n1\. 帖子 <good>（频道）\n\s+10 个文件 · 90\.0 GB · 2160p\n\s+片名和年份都对得上\n\s+只补没存过的：S01E01\n2\. [\s\S]*\n\s+只补没存过的集/);
+  assert.deepEqual(labels(), ["✅ 补第 1 条", "第 1 条不是", "✅ 补第 2 条", "第 2 条不是", "🗑 删除", "↩️ 全部订阅"], "入库了的没有「现在找一次」「暂停」");
+  assert.equal(dataOf("✅ 补第 1 条"), `spa:${ID}:good`);
+
+  // 补完一条还有剩的：留个按钮回到这条订阅；都办完了就完事
+  leftAfterPick = 1;
+  await press(`spa:${ID}:good`);
+  assert.equal(dataOf("打开这条订阅"), `sub:${ID}`);
+  leftAfterPick = 0;
+  await press(`spa:${ID}:good`);
+  assert.deepEqual(labels(), []);
+
+  // 删的时候说清楚候选也一起没了
+  await press(`sbx:${ID}:del`);
+  assert.match(last().text, /等你确认的 2 条也一起没了/);
+});
+
+test("点候选时正忙（等了两分钟前一条还没办完）：那条消息和按钮原样留着，另外说一声（评审）", async () => {
+  subs = [sub({ id: ID })];
+  const before = shown.length;
+  await press(`spa:${ID}:busy`);
+  assert.equal(shown.length, before + 1);
+  assert.equal(last().edited, false, "没去改原来那条消息：候选还在，按钮不能收走");
+  assert.match(last().text, /^⏳ 订阅「沙丘3」\n正在找，稍后再试。那条消息上的按钮还在，过一会儿再点一次。$/);
 });
 
 test("暂停不用开关，别的都要；继续、先问 / 自动改完卡片跟着变", async () => {

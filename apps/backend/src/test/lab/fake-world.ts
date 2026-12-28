@@ -120,6 +120,8 @@ share(cloud115, "swlabdune2k4", "沙丘2 (2024) 4K", [
 share(cloud115, "swlabdune2hd", "沙丘2", [["/沙丘2.1080p.mkv", 3]]); // 没写年份：证据弱，会先问
 share(cloud115, "swlabdune2ts", "沙丘2 抢先版", [["/沙丘2.2024.HDCAM.1080p.mkv", 2]]); // 枪版：订阅不要
 share(cloud115, "swlabfanhua1", "繁花 4K 更新至05集", ["01", "02", "03", "04", "05"].map((e): [string, number] => [`/繁花 (2023)/繁花.S01E${e}.2160p.WEB-DL.mkv`, 3]));
+// 一集一条的分享（115 上在播的剧常见的发法）：订阅入库了上面那一包，这几条里还有没存过的集，留着能接着补
+for (const e of ["06", "07", "08"]) share(cloud115, `swlabfanhe${e}`, `繁花 第${e}集`, [[`/繁花.2023.S01E${e}.2160p.WEB-DL.mkv`, 3]]);
 share(quark, "labchangye01", "长夜将明 更新至06集", ["01", "02", "03", "04", "05", "06"].map((e): [string, number] => [`/长夜将明/长夜将明.S01E${e}.1080p.mkv`, 1.5]));
 
 setDriveProviderFactory((account) => ({ lab115: cloud115, labquark: quark })[account.name] ?? null);
@@ -136,6 +138,7 @@ const POSTS = [
   post("115", "https://115.com/s/swlabdune2k4?password=8023", "沙丘2 (2024) 4K WEB-DL 杜比视界 内封简繁", 5),
   post("magnet", "magnet:?xt=urn:btih:B1CAF2A9C5CABC705B056C06DC5365F1EAF4C098&dn=Dune.Part.Two.2024.1080p", "沙丘2 Dune.Part.Two.2024.1080p.WEBRip[1.6G]", 30),
   post("115", "https://115.com/s/swlabfanhua1?password=8023", "繁花 (2023) 4K 更新至05集", 1),
+  ...["06", "07", "08"].map((e, i) => post("115", `https://115.com/s/swlabfanhe${e}?password=8023`, `繁花 (2023) 4K 第${e}集`, 8 - i)),
   post("quark", "https://pan.quark.cn/s/labchangye01?pwd=8023", "长夜将明 1080p 更新至06集", 1),
 ];
 const pansou = await new FakePansou().start();

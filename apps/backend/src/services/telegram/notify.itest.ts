@@ -249,6 +249,35 @@ test("订阅：备用网盘上找到的候选、存进备用网盘的入库，�
   assert.match(sent.at(-1)!.text, /订阅入库了<\/b>（存进了备用的夸克网盘）\n沙丘2\n/);
 });
 
+test("订阅：一季的几集分在几条分享里——入库的通知说另外几条里补了集、还有几条等确认；留下的候选说清只补哪几集，按钮跟着变", async () => {
+  const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
+  setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));
+  try {
+    const id = "0b9d3c1e-7a52-4f0e-9c1d-2f6a8b4e5d13";
+    assert.equal(
+      await notify({ type: "subscribe-done", id, name: "繁花 第 1 季", files: ["E02.mkv", "E01.mkv"], total: 2, target: "tv/繁花 (2023)/Season 1", generated: 2, link: "繁花 第02集", follow: "繁花 第 1 季", followMode: "created", supplements: 1, leftover: 2 }),
+      true,
+    );
+    assert.match(sent.at(-1)!.text, /已生成 2 个 strm\n来自：繁花 第02集，另外 1 条分享里补了集\n已转成追更「繁花 第 1 季」，之后的集接着追\n🔎 还有 2 条候选里有没存过的集，等你确认$/);
+
+    const base = { type: "subscribe-candidate" as const, id, name: "繁花 第 1 季", title: "繁花 第03集 <4K>", total: 2, files: ["E03.mkv", "E03.ass"], evidence: "片名和年份都对得上，第 1 季", size: "3.0 GB" };
+    assert.equal(await notify({ ...base, code: "ep3", missing: ["S01E03"] }), true);
+    assert.match(withButtons[0].text, /订阅：这条里还有没存过的集<\/b>\n繁花 第 1 季\n繁花 第03集 &lt;4K&gt;\n片名和年份都对得上，第 1 季\n2 个文件，3\.0 GB：E03\.mkv、E03\.ass\n没存过的：S01E03\n要补上吗？只存没存过的集，存到追更的位置。$/);
+    assert.deepEqual(withButtons[0].buttons, [
+      [
+        { text: "✅ 补这 1 集", callback_data: `spa:${id}:ep3` },
+        { text: "不是这个", callback_data: `spr:${id}:ep3` },
+      ],
+    ]);
+    // 文件太多、名字没记全的说不准是哪几集
+    assert.equal(await notify({ ...base, code: "pack", missing: [] }), true);
+    assert.match(withButtons[1].text, /3\.0 GB：E03\.mkv、E03\.ass\n要补上吗？只存没存过的集/);
+    assert.equal(withButtons[1].buttons[0][0].text, "✅ 补没存过的集");
+  } finally {
+    setButtonSender(null);
+  }
+});
+
 test("追更失效 / 停更：配了资源搜索就带「搜替代资源」按钮，没配就是普通通知", async () => {
   const withButtons: Array<{ text: string; buttons: InlineKeyboard }> = [];
   setButtonSender(async (_chatId, text, buttons) => void withButtons.push({ text, buttons }));

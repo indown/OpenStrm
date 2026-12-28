@@ -318,14 +318,29 @@ export function maxKnownEpisode(slots: EpisodeSlots): number {
 
 /**
  * 订阅追到哪了：见过的最后一季（都没写季是 null）和最大集数。按片名找新链接时，标题上写着更早的集数的不用看。
+ * firstGap：这一套编号里缺的第一集（没有缺的是 null）——从见过的最早一集数起；订阅转过来的追更（fromSeason）
+ * 这一季从第 1 集数起。有缺的集时，标题写着「更新至 N 集」、N 不小于它的帖子里可能正好有，不能凭标题跳过。
  * 盯的目录里不止一部的：标题上的集数说不准是哪部的，不拿它筛（最大集数回 0）
  */
-export function knownProgress(known: readonly ShareFollowEntry[], sources: FollowTitleSources): { topSeason: number | null; maxEpisode: number } {
+export function knownProgress(
+  known: readonly ShareFollowEntry[],
+  sources: FollowTitleSources,
+  fromSeason: number | null = null,
+): { topSeason: number | null; maxEpisode: number; firstGap: number | null } {
   const idx = buildKnownIndex(known, sources);
-  if (idx.works.length > 1) return { topSeason: null, maxEpisode: 0 };
+  if (idx.works.length > 1) return { topSeason: null, maxEpisode: 0, firstGap: null };
   const slots = mergeSlots([...idx.works.map((w) => w.slots), ...idx.untitled.values()]);
   const real = realSeasons(slots);
-  return { topSeason: real.length ? Math.max(...real) : null, maxEpisode: maxKnownEpisode(slots) };
+  const topSeason = real.length ? Math.max(...real) : null;
+  const maxEpisode = maxKnownEpisode(slots);
+  // 和 maxKnownEpisode 同一套：没写季的，加上最后一季的
+  const seen = new Set([...slots.abs.keys(), ...(topSeason !== null ? slots.seasons.get(topSeason)!.keys() : [])]);
+  let firstGap: number | null = null;
+  if (seen.size > 0) {
+    const start = fromSeason !== null && (topSeason === null || topSeason === fromSeason) ? 1 : Math.min(...seen);
+    for (let n = Math.max(1, start); n < maxEpisode && firstGap === null; n++) if (!seen.has(n)) firstGap = n;
+  }
+  return { topSeason, maxEpisode, firstGap };
 }
 
 /**
@@ -336,9 +351,13 @@ export function knownProgress(known: readonly ShareFollowEntry[], sources: Follo
  *     更早的季算，更后面的季不算；
  *   - 订阅有好几季：写了季的和那一季比，那一季没见过就看它是不是比最早一季还早；没写季的和没写季的比，都写了季就和最早一季比；
  *   - 特别篇（第 0 季）只和特别篇比；按日期播的比日期。
- * 一个文件好几集的，有一集不早于最早那一集就不算。没东西可比的（订阅什么都没见过）说不准，不算
+ * 一个文件好几集的，有一集不早于最早那一集就不算。没东西可比的（订阅什么都没见过）说不准，不算。
+ *
+ * fromSeason：订阅转过来的追更订的是哪一季（人建的追更是 null）。订的是一季，入库时挑中的却可能只是最新发的那一集
+ * （一集一条分享），这一季里更早的集不是「订阅之前」：写着这一季的不算；没写季的，订阅只见过这一季（或者都没写季）时
+ * 和它是同一套编号，也不算。更早的季、特别篇、按日期播的照上面的来
  */
-export function beforeCoverage(ep: Episode, slots: EpisodeSlots, linkSeasons: ReadonlySet<number>): boolean {
+export function beforeCoverage(ep: Episode, slots: EpisodeSlots, linkSeasons: ReadonlySet<number>, fromSeason: number | null = null): boolean {
   if (ep.date) {
     const earliest = [...slots.dates.keys()].sort()[0];
     return earliest !== undefined && ep.date < earliest;
@@ -350,6 +369,7 @@ export function beforeCoverage(ep: Episode, slots: EpisodeSlots, linkSeasons: Re
   const earlier = (min: number | null): boolean => min !== null && ep.to < min;
   if (ep.season === 0) return earlier(minOf(slots.seasons.get(0)));
   const real = realSeasons(slots);
+  if (fromSeason !== null && (ep.season === fromSeason || (ep.season === null && real.every((s) => s === fromSeason)))) return false;
   if (real.length <= 1) {
     const only = real[0];
     // 新链接写着别的季：比订阅这一季早的算；更后面的不算。订阅都没写季时，新链接只有一季才当同一套编号
@@ -403,6 +423,8 @@ export interface RelinkInput {
    * 没人看过预览，不能把以前的旧集整包搬进来；人给的链接不设，想补哪一集是人的事
    */
   noBackfill?: boolean;
+  /** 订阅转过来的追更订的是哪一季：不回头补时，这一季里更早的集照要（见 beforeCoverage） */
+  fromSeason?: number | null;
 }
 
 export interface RelinkPlan {
@@ -500,7 +522,7 @@ export function planRelink(input: RelinkInput): RelinkPlan {
   const isBefore = (e: ListedEntry, ep: Episode, dir?: string): boolean => {
     if (!input.noBackfill) return false;
     const slots = slotsOf(e, dir);
-    return slots !== null && beforeCoverage(ep, slots, linkSeasons);
+    return slots !== null && beforeCoverage(ep, slots, linkSeasons, input.fromSeason ?? null);
   };
 
   /* ---- 落点：新链接里的目录对应订阅里的哪个目录 ---- */
@@ -710,6 +732,90 @@ export function planRelink(input: RelinkInput): RelinkPlan {
     episodes,
     skipped,
   };
+}
+
+/* ------------------------------- 订阅补集 ------------------------------- */
+
+/** 订阅认过的一个视频，和跟着它的附属文件（字幕、nfo、图） */
+export interface SupplementItem {
+  video: ListedEntry;
+  attachments: readonly ListedEntry[];
+}
+
+export interface SupplementInput {
+  known: readonly ShareFollowEntry[];
+  sources: FollowTitleSources;
+  /** 订阅订的那一季：文件名没写季的当成它 */
+  season: number;
+  /** 路径相对那条分享的根；id / token 是那条分享里的 */
+  items: readonly SupplementItem[];
+}
+
+export interface SupplementPlan {
+  /** 要转存的。path 是落到订阅里的位置，id / token 是那条分享里的；视频后面跟着它的附属文件 */
+  added: ListedEntry[];
+  /** added 里每个视频认出的季集 */
+  episodes: Map<string, Episode>;
+  /** 订阅见过的集（没再要）有几个 */
+  seen: number;
+  /** 认不出是哪一集的文件名：没法知道见没见过，不要 */
+  unknown: string[];
+}
+
+/**
+ * 订阅入库时从别的分享里补集（.claude/plans/subscribe.md「一季的几集分在几条分享里」）：一季的几集常常一集一条分享，
+ * 订阅挑中一条入库以后，别的几条里追更没见过的集也要。
+ * 这些文件订阅那边已经认过（是这部剧、订的那一季、版本挑好了），是不是同一个来源、片名对不对得上这里都不再看，只按季集对：
+ * 见过这一集的不再存一份（换了版本的也是），没见过的落到这一季最后一集所在的目录。
+ * 文件名里没有季集标记的（`繁花 01.mp4`）拿最后一个数字当集数：订阅已经认过片名，剩下的数字就是集数，和记快照时一个认法
+ * （换链接那边不这么猜，是因为那边还说不准是不是这部剧）。一个数字都没有的、只剩一个年份的（`繁花.2023.2160p.mkv`）认不出，不要。
+ * 一次给的几个文件里同一集有两份的只要头一份
+ */
+export function planSupplement(input: SupplementInput): SupplementPlan {
+  const idx = buildKnownIndex(input.known, input.sources);
+  const everything = mergeSlots([...idx.works.map((w) => w.slots), ...idx.untitled.values()]);
+  const linkSeasons = new Set([input.season]);
+  const added = new Map<string, ListedEntry>();
+  const episodes = new Map<string, Episode>();
+  const taken = new Set<string>();
+  const unknown: string[] = [];
+  let seen = 0;
+  for (const item of input.items) {
+    const name = baseName(item.video.path);
+    const loose = looseEpisode(name);
+    // 名字里只有一个数字时 looseEpisode 连年份也当集数：这里不认
+    const found = strictEpisode(name) ?? (loose && !(loose.from >= 1900 && loose.from <= 2099) ? loose : null);
+    if (!found) {
+      if (unknown.length < UNKNOWN_KEEP && !unknown.includes(name)) unknown.push(name);
+      continue;
+    }
+    const ep: Episode = found.date || found.season !== null ? found : { season: input.season, from: found.from, to: found.to };
+    // 算哪部作品见过的集。追更里就这一部（订阅转过来的都是）：见过的集都是它的，不看片名——订阅认片用的是 TMDB 的各种写法，
+    // 一条分享写中文名、另一条写英文名是常事，按片名分的话同一集会被当成没见过、多存一份。
+    // 盯的目录里不止一部的（续到人建的追更）才按文件名里的片名分；写着追更里没有的片名的，就是都没见过
+    const own = pathTitles(name);
+    const slots = idx.works.length <= 1 ? everything : episodesFor(idx, own, titleVerdict(own, idx.titles));
+    const keys = ep.date ? [`d:${ep.date}`] : Array.from({ length: ep.to - ep.from + 1 }, (_, i) => `${ep.season}:${ep.from + i}`);
+    if ((slots && knownEpisodeDir(ep, slots, linkSeasons) !== null) || keys.every((k) => taken.has(k))) {
+      seen++;
+      continue;
+    }
+    const dir = latestEpisodeDir(ep.season, slots ?? everything);
+    const path = joinPath(dir, name);
+    // 落点上已经有同名的：不再来一份
+    if (idx.byPath.has(path) || added.has(path)) {
+      seen++;
+      continue;
+    }
+    for (const k of keys) taken.add(k);
+    added.set(path, { ...item.video, path });
+    episodes.set(path, ep);
+    for (const a of item.attachments) {
+      const to = joinPath(dir, baseName(a.path));
+      if (!idx.byPath.has(to) && !added.has(to)) added.set(to, { ...a, path: to });
+    }
+  }
+  return { added: [...added.values()], episodes, seen, unknown };
 }
 
 /**

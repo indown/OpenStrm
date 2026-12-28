@@ -49,6 +49,7 @@ import {
   toSummary,
   updateShareFollow,
 } from "../../db/repositories/share-follows.js";
+import { listLeftoverCodes } from "../../db/repositories/subscriptions.js";
 import { HttpError } from "../../lib/http-error.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { createPollingLoop } from "../../lib/polling.js";
@@ -56,7 +57,7 @@ import { accountIssueOf, driveErrorToHttp, SHARE_PASSWORD_PROBLEM } from "../dri
 import { noteAccountOk, recordAccountIssue } from "../drive/account-health.js";
 import { assertSameKind, KIND_LABEL, parseShareRef, providerForTask, withPassword } from "../drive/registry.js";
 import { ShareGoneError, type DriveProvider, type ShareEntry, type ShareListPage, type ShareProvider, type ShareRef, type ShareSession, type ShareUpdateSignal, type DriveKind } from "../drive/types.js";
-import { ensureSaveDir, forcedOrganizeMode, saveSelectionToTask } from "../share/receive.js";
+import { ensureSaveDir, fileNamesAt, forcedOrganizeMode, saveSelectionToTask } from "../share/receive.js";
 import { effectiveAutoMode } from "../organize/auto.js";
 import { taskAutoMode } from "../organize/settings.js";
 import { withAfterCopy, type CopyOutcome } from "../copy/service.js";
@@ -65,7 +66,7 @@ import { normalizeSubPath } from "../strm/naming.js";
 import { issueFromDrive, notify, type NotifyEvent } from "../notify.js";
 import { baseName, diffShareListing, groupByParent, mergeKnown, parentOf, scopeIsWhole, type ListedEntry } from "./diff.js";
 import { FollowTooLargeError, LISTING, listAll, toEntry, walk, walkEntries, type Budget, type ShareMeta } from "./listing.js";
-import { episodeLabel, knownProgress, planRelink, quickPlan, quickRelation, videosFirst, type FollowTitleSources, type RelinkPlan } from "./relink.js";
+import { episodeLabel, knownProgress, planRelink, planSupplement, quickPlan, quickRelation, videosFirst, type FollowTitleSources, type RelinkPlan, type SupplementItem } from "./relink.js";
 import { pickCandidates } from "./discover.js";
 import { isVideoName } from "../library/search-text.js";
 import { keywordFromName } from "../pansou/normalize.js";
@@ -228,6 +229,8 @@ export interface CreateFollowInput {
   find?: ShareFollowFind;
   /** 新集整不整理（见 ShareFollow.organize）：转存时勾了「转存后整理」、订阅选了整理的带过来；不给是 null（跟任务） */
   organize?: boolean | null;
+  /** 订阅转过来的：订的是哪一季，这一季从第 1 集起都要（见 ShareFollow.fromSeason）；不给是 null */
+  fromSeason?: number | null;
 }
 
 export async function createFollow(input: CreateFollowInput): Promise<ShareFollowSummary> {
@@ -283,6 +286,7 @@ export async function createFollow(input: CreateFollowInput): Promise<ShareFollo
     links: [],
     examined: [],
     pending: [],
+    fromSeason: input.fromSeason ?? null,
     createdAt: sec,
     updatedAt: sec,
   };
@@ -334,6 +338,8 @@ export interface UpdateFollowInput {
   find?: ShareFollowFind;
   /** 新集整不整理：null 跟任务、true 整理、false 不整理 */
   organize?: boolean | null;
+  /** 订阅续到这条追更时带过来：订的是哪一季（见 ShareFollow.fromSeason）。接口不收，只有订阅那边给 */
+  fromSeason?: number | null;
 }
 
 export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowSummary {
@@ -358,6 +364,7 @@ export function updateFollow(id: string, input: UpdateFollowInput): ShareFollowS
   if (input.clearOrganized) patch.organized = [];
   // 换任务也留着：这是人对这部剧的意思，和存在哪个任务里无关
   if (input.organize !== undefined) patch.organize = input.organize;
+  if (input.fromSeason !== undefined) patch.fromSeason = input.fromSeason;
   if (input.keyword !== undefined) patch.keyword = input.keyword.trim().slice(0, 100);
   // 片名的来源变了（关键词、订阅的名字）：之前因为片名对不上记成「无关」的结论作废，下一轮重看
   if ((patch.keyword !== undefined && patch.keyword !== f.keyword) || (patch.name !== undefined && patch.name !== f.name)) {
@@ -574,12 +581,29 @@ interface TransferOutcome {
   generated: number;
 }
 
+interface TransferOpts {
+  /** 这批条目所在的目录在分享里的 id（都在同一个目录里时给）：夸克转存按它换新的 token */
+  parentId?: string;
+  /** 这个落点追更自己还没记下整理成什么时，视频带的整理提示（订阅补集：订的是哪一部）。按落点路径（相对任务目录）给 */
+  hint?: (path: string) => OrganizeHint;
+  /** 复制队列、整理记录里记成哪种来源；不给是追更 */
+  trigger?: "follow" | "subscribe";
+}
+
 /**
- * 把挑出来的条目按落点分组转存、生成 strm、交给整理和复制：定时检查和换链接共用。
+ * 把挑出来的条目按落点分组转存、生成 strm、交给整理和复制：定时检查、换链接、订阅补集共用。
  * added 的路径是落到订阅里的位置（相对被盯目录），id / token 是 ref 那个分享里的；
  * under 是同一口径路径的全部条目：目录项下面有哪些文件靠它知道
  */
-async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, added: ListedEntry[], under: ListedEntry[], settings: AppSettings): Promise<TransferOutcome> {
+async function transferAdded(
+  f: ShareFollow,
+  target: Target,
+  ref: ShareRef,
+  added: ListedEntry[],
+  under: ListedEntry[],
+  settings: AppSettings,
+  opts: TransferOpts = {},
+): Promise<TransferOutcome> {
   const { task, provider } = target;
   const out: TransferOutcome = { received: [], failed: [], errors: [], copies: [], generated: 0 };
   /** 这一轮为转存建出来的目录：后面的组落在它里面的，交给整理时也交它（前面那组的整理可能已经跑完，留下它这个空壳） */
@@ -596,20 +620,27 @@ async function transferAdded(f: ShareFollow, target: Target, ref: ShareRef, adde
       const createdDir = createdInRound.find((d) => subPath === d || subPath.startsWith(`${d}/`));
       // 这个目录上次整理成了什么：新文件（不含目录）带着交给整理，照着认、季和集偏移照着套
       const done = f.organized.find((o) => o.dir === group.parent);
-      const organizeHints = done ? group.items.filter((i) => !i.isDir).map((i) => hintOf(done, subPath ? `${subPath}/${baseName(i.path)}` : baseName(i.path), f.name)) : [];
-      // 这条追更自己的「新集整理」：组里混着新目录的（新一季之类）没有提示，整组按待确认来
-      const organize = groupOrganize(f, organizeHints.length > 0 && group.items.every((i) => !i.isDir));
+      const landed = (i: ListedEntry) => (subPath ? `${subPath}/${baseName(i.path)}` : baseName(i.path));
+      // 还没记下的（订阅刚入库、第一批还没整理完就来补集）：用调用方给的提示，只给视频（和订阅入库时一样）
+      const organizeHints = done
+        ? group.items.filter((i) => !i.isDir).map((i) => hintOf(done, landed(i), f.name))
+        : opts.hint
+          ? group.items.filter((i) => !i.isDir && isVideoName(baseName(i.path))).map((i) => opts.hint!(landed(i)))
+          : [];
+      // 这条追更自己的「新集整理」：组里混着新目录的（新一季之类）没有提示，整组按待确认来。
+      // 直接执行只给照着上次整理结果来的：调用方给的提示没人确认过，至少出待确认清单
+      const organize = groupOrganize(f, Boolean(done) && organizeHints.length > 0 && group.items.every((i) => !i.isDir));
       const r = await saveSelectionToTask({
         task,
         provider,
         ref,
-        items: group.items.map((i) => ({ id: i.id, name: baseName(i.path), isDir: i.isDir, token: i.token })),
+        items: group.items.map((i) => ({ id: i.id, name: baseName(i.path), isDir: i.isDir, token: i.token, ...(opts.parentId ? { parentId: opts.parentId } : {}) })),
         subPath,
         mode: "sync",
         // 复制按任务上的开关，转存完马上登记：网盘监控随后按文件报上来的，被整条目包着就不再单独登记
-        copyTrigger: "follow",
+        copyTrigger: opts.trigger ?? "follow",
         // 交给整理也在这里（每组转存完、strm 生成好就交），整理记录里记成「追更」
-        organizeTrigger: "follow",
+        organizeTrigger: opts.trigger ?? "follow",
         ...(createdDir ? { createdDir } : {}),
         ...(organizeHints.length ? { organizeHints } : {}),
         ...(organize !== undefined ? { organize } : {}),
@@ -757,13 +788,16 @@ interface ExamineOutcome {
 async function examineCandidates(f0: ShareFollow, target: Target, hits: ResourceHit[], sink: CheckSink, signal?: AbortSignal): Promise<ExamineOutcome> {
   const { share, provider } = target;
   let f = f0;
-  const seen = new Set([f.shareCode, ...f.links.map((l) => l.code), ...f.examined.map((x) => x.code), ...f.pending.map((x) => x.code)]);
+  // 订阅入库以后留着问人的那几条分享（里面有没存过的集）：这条追更也是「找到先问」的就不再提——同一条分享不问两遍，
+  // 人在订阅那边点了「转存」就是补到这条追更上。「找到就续上」的照续：续上以后订阅那边的候选自己收起（subscribe 的 leftoversOf）
+  const asked = f.find === "ask" ? listLeftoverCodes(f.id) : [];
+  const seen = new Set([f.shareCode, ...f.links.map((l) => l.code), ...f.examined.map((x) => x.code), ...f.pending.map((x) => x.code), ...asked]);
   const candidates = pickCandidates({
     hits,
     kind: provider.kind,
     seen,
     lastCode: f.links[0]?.code ?? f.shareCode,
-    ...knownProgress(f.known, titleSourcesOf(f)),
+    ...knownProgress(f.known, titleSourcesOf(f), f.fromSeason),
     limit: DISCOVER.MAX_PER_ROUND,
   });
   const out: ExamineOutcome = { run: null, errors: [] };
@@ -1115,7 +1149,7 @@ async function inspectLink(
     entries,
     rootIsWatched,
     watchId: watchIdOf(f),
-    ...(opts.noBackfill ? { noBackfill: true } : {}),
+    ...(opts.noBackfill ? { noBackfill: true, fromSeason: f.fromSeason } : {}),
   });
   return { ref, meta, plan };
 }
@@ -1303,6 +1337,166 @@ export async function resolvePending(
     examined: [{ code, verdict: "rejected" as const, at: deps.now() }, ...f.examined.filter((x) => x.code !== code)].slice(0, DISCOVER.EXAMINED_KEEP),
   });
   return { follow: present(toSummary(updated ?? f)) };
+}
+
+/* ------------------------------- 订阅补集 ------------------------------- */
+
+export interface FollowSupplement {
+  ref: ShareRef;
+  /** 那条分享的标题、分享者（列目录时顺路拿到的） */
+  meta: ShareMeta;
+  /** 这组文件所在的目录在那条分享里的 id：夸克转存按它换新的 token */
+  dirId: string;
+  /** 订阅订的那一季：文件名没写季的当成它 */
+  season: number;
+  /** 订阅认过的文件：是这部剧、这一季，版本挑好了 */
+  items: SupplementItem[];
+  /** 交给整理时带的提示（订的是哪一部）：这条追更自己还没记下整理结果时用 */
+  hint?: (path: string) => OrganizeHint;
+  /** 不发追更的「新增」通知：订阅入库的那条通知里一起说了 */
+  quiet?: boolean;
+}
+
+export interface FollowSupplementResult {
+  /** 转存成了的（落到订阅里的路径，视频在前）；没有没见过的集是空的 */
+  added: string[];
+  generated: number;
+  /** 这条追更见过、没再存的集数 */
+  seen: number;
+  /** 存到哪（完整的网盘路径） */
+  target: string;
+  /** 有没转存成的：原因 */
+  error?: string;
+  copy?: CopyOutcome;
+}
+
+/** 补集时这条追更正在检查（按片名找一轮要搜、要开几条分享）：最多等这么久，等不到再说忙 */
+const SUPPLEMENT_WAIT_MS = 120_000;
+
+/** 等这条追更手上的检查办完；到点还没完就不等了 */
+async function whenFree(id: string, maxMs: number): Promise<void> {
+  for (const until = Date.now() + maxMs; checking.has(id) && Date.now() < until; ) await sleep(200);
+}
+
+/**
+ * 订阅那边人说了「不是这个」的分享：这条追更按片名找时也别再提它（不然订阅刚拒掉，追更下一轮又拿来问一遍）。
+ * 已经续过的、追更不在了的不管
+ */
+export function dismissFollowLink(id: string, code: string): void {
+  const f = getShareFollow(id);
+  if (!f || linkUsed(f, code)) return;
+  updateShareFollow(id, {
+    pending: f.pending.filter((x) => x.code !== code),
+    examined: [{ code, verdict: "rejected" as const, at: deps.now() }, ...f.examined.filter((x) => x.code !== code)].slice(0, DISCOVER.EXAMINED_KEEP),
+  });
+}
+
+/**
+ * 订阅入库时从别的分享里补集（方案 .claude/plans/subscribe.md「一季的几集分在几条分享里」）：一季的几集常常一集一条分享，
+ * 订阅挑中一条入库、转成追更以后，别的几条里这条追更没见过的集存进同一个位置。
+ * 和换链接不一样的地方：文件是订阅那边认过的（是这部剧、这一季），不看是不是同一个来源，也不受「不回头补」的限；
+ * 这条追更的分享者不跟着换（之后找新链接还是认订阅时那条链接的人），没存成也不把这条追更记成出错（回给订阅去说）
+ */
+export async function supplementFollow(id: string, input: FollowSupplement): Promise<FollowSupplementResult> {
+  // 这条追更正在检查的话等它办完再补：人是一条条点「转存」的，正撞上它自己那一轮就让人重点一次不合适
+  await whenFree(id, SUPPLEMENT_WAIT_MS);
+  // 等的这段时间里它可能续上了别的链接：按现在的快照算
+  const f = getShareFollow(id);
+  if (!f) throw new HttpError(404, "追更订阅不存在");
+  const target = resolveTask(f.taskId);
+  assertSameKind(input.ref, target.provider);
+  if (checking.has(id)) throw new HttpError(409, "这条追更正在检查，稍后再试");
+  checking.add(id);
+  try {
+    const { ref, meta } = input;
+    const where = `${target.task.originPath}${f.subPath ? `/${f.subPath}` : ""}`;
+    const plan = planSupplement({ known: f.known, sources: titleSourcesOf(f), season: input.season, items: input.items });
+    if (plan.added.length === 0) return { added: [], generated: 0, seen: plan.seen, target: where };
+    // 落点里已经有同名的（上次补到一半进程就没了、人手动存过）：不再存一份——网盘会照样再复制一份出来——只记进快照
+    const there = new Map<string, Set<string>>();
+    const fresh: ListedEntry[] = [];
+    for (const e of plan.added) {
+      const dir = parentOf(e.path);
+      let names = there.get(dir);
+      if (!names) there.set(dir, (names = await fileNamesAt(target.provider, dir ? `${where}/${dir}` : where)));
+      if (!names.has(baseName(e.path))) fresh.push(e);
+    }
+    const out: TransferOutcome = fresh.length
+      ? await transferAdded(f, target, ref, fresh, fresh, readAppSettings(), { parentId: input.dirId, trigger: "subscribe", ...(input.hint ? { hint: input.hint } : {}) })
+      : { received: [], failed: [], errors: [], copies: [], generated: 0 };
+    const { received, failed, errors, generated } = out;
+    const had = plan.added.length - fresh.length;
+    const now = deps.now();
+    const shown = videosFirst(received, (p) => p);
+    const error = errors.join("；");
+    const skipped = had > 0 ? [`${had} 个文件落点里已经有同名的，没有再转存`] : [];
+    const run: ShareFollowRun | null = received.length || errors.length ? { at: now, added: shown, skipped, generated, ...(error ? { error } : {}) } : null;
+    // 转存的这段时间里订阅可能被别处动过：列表按库里现在的算。有没转存成的不算用过，还能再补一次
+    const latest = getShareFollow(f.id) ?? f;
+    const firstUse = failed.length === 0 && !linkUsed(latest, ref.code);
+    const used: ShareFollowLink = {
+      code: ref.code,
+      password: ref.password,
+      url: ref.url,
+      title: meta.title ?? "",
+      ownerId: meta.ownerId ?? "",
+      relation: sharerKnown(f.sharerId) && meta.ownerId === f.sharerId ? "same-sharer" : "other-source",
+      via: "subscribe",
+      at: now,
+      added: received.length,
+    };
+    updateShareFollow(f.id, {
+      known: mergeKnown(latest.known, plan.added, failed),
+      ...(firstUse ? { links: [used, ...latest.links].slice(0, LINKS_KEEP) } : {}),
+      examined: latest.examined.filter((x) => x.code !== ref.code),
+      pending: latest.pending.filter((x) => x.code !== ref.code),
+      ...(run ? { recent: pushRecent(latest.recent, run) } : {}),
+      ...(received.length ? { lastChangeAt: now } : {}),
+    });
+    if (received.length) {
+      log.info(`追更「${f.name}」从订阅找到的另一条分享 ${ref.code} 补上 ${received.length} 项 → ${where}，生成 ${generated} 个 strm`);
+      if (generated > 0) scheduleEmbyRefresh();
+      if (!input.quiet) {
+        void deps.notify({ type: "follow-added", name: f.name, added: shown.map(baseName), generated, target: where, link: meta.title || ref.code }).catch(() => {});
+      }
+    }
+    if (error) log.warn(`追更「${f.name}」从分享 ${ref.code} 补集的时候有条目转存失败：${error}`);
+    const copy = mergeCopyOutcomes(out.copies);
+    // 落点里本来就有的那几个算见过的（视频才数）
+    const hadVideos = plan.added.filter((e) => !fresh.includes(e) && isVideoName(baseName(e.path))).length;
+    return { added: shown, generated, seen: plan.seen + hadVideos, target: where, ...(error ? { error } : {}), ...(copy ? { copy } : {}) };
+  } finally {
+    checking.delete(id);
+    inFlight.delete(id);
+  }
+}
+
+/**
+ * 只凭文件名看：这几个视频里这条追更还没见过哪几集（S01E01 …），认不出是哪一集的有几个。
+ * 订阅入库后留着的候选靠它决定还留不留、给人看缺的是哪几集，不打开分享
+ */
+export function supplementPreview(f: ShareFollow, videoNames: readonly string[], season: number): { missing: string[]; unknown: number } {
+  const plan = planSupplement({
+    known: f.known,
+    sources: titleSourcesOf(f),
+    season,
+    items: videoNames.map((name) => ({ video: { path: name, isDir: false, id: "" }, attachments: [] })),
+  });
+  return { missing: [...plan.episodes.values()].map(episodeLabel), unknown: plan.unknown.length };
+}
+
+/**
+ * 订阅入库以后：这一季前面还缺集的，头一次检查提前到 withinMs 以后（默认要等满一个间隔）。
+ * 缺的那几集多半就在同一个分享者刚发的另外几条里，这一轮没轮到打开而已。没开「找新链接」、没有缺的不动
+ */
+export function hurryFollowForGaps(id: string, withinMs: number): boolean {
+  const f = getShareFollow(id);
+  if (!f || !f.enabled || f.find === "off") return false;
+  if (knownProgress(f.known, titleSourcesOf(f), f.fromSeason).firstGap === null) return false;
+  const at = deps.now() + withinMs;
+  if (f.nextCheckAt > at) updateShareFollow(id, { nextCheckAt: at });
+  startFollowWatcher();
+  return true;
 }
 
 export interface ContinuedFollow {

@@ -14,7 +14,7 @@ import type { DriveKind } from "../drive/types.js";
 import { notifyPrefs } from "../notify.js";
 import { normalizeTitle, parseMediaName, trailingNumber } from "../organize/parse-name.js";
 import { splitSeason } from "../pansou/tags.js";
-import { airText, byUrgency, fallbackPreviewText, fallbackStatusText, ownedNote, startText, stateOf } from "../subscribe/describe.js";
+import { airText, byUrgency, fallbackPreviewText, fallbackStatusText, hasLeftoverPicks, ownedNote, startText, stateOf } from "../subscribe/describe.js";
 import { phaseAt, timingOf } from "../subscribe/schedule.js";
 import {
   formatBytes,
@@ -382,7 +382,8 @@ const LIST_PAGE = 8;
 
 function listCard(t: Talk, page: number): Card {
   const all = t.deps.listSubscriptions();
-  const open = all.filter((s) => s.status !== "done").sort(byUrgency);
+  // 入库了、还留着候选等人点的（里面有没存过的集）也算在等
+  const open = all.filter((s) => s.status !== "done" || hasLeftoverPicks(s)).sort(byUrgency);
   const done = all.length - open.length;
   const doneLine = done > 0 ? [`入库了的 ${done} 条到网页「追更」页看。`] : [];
   if (open.length === 0) {
@@ -416,6 +417,12 @@ export async function sendSubscriptions(t: Talk): Promise<void> {
 /** 一张卡片上最多列几条候选：再多按钮就太长了，处理完前面的后面的会顶上来 */
 const CANDIDATES_SHOWN = 4;
 
+/** 入库以后留下的候选会补哪几集：「只补没存过的：S01E01、S01E03」；说不准是哪几集的（文件太多、名字没记全）只说会补 */
+export function missingText(missing: readonly string[]): string {
+  if (missing.length === 0) return "只补没存过的集";
+  return `只补没存过的：${missing.slice(0, 6).join("、")}${missing.length > 6 ? ` 等 ${missing.length} 集` : ""}`;
+}
+
 /** 一条已有的订阅。lead 是放在最上面的一句（刚才那一下的结果） */
 function subscriptionCard(t: Talk, s: SubscriptionSummary, lead = ""): Card {
   const { state, stateText } = stateOf(s, "你");
@@ -440,16 +447,18 @@ function subscriptionCard(t: Talk, s: SubscriptionSummary, lead = ""): Card {
   }
 
   const buttons: InlineKeyboard = [];
-  const shown = state === "done" ? [] : s.pending.slice(0, CANDIDATES_SHOWN);
-  if (shown.length > 0) lines.push("", "<b>等你确认的：</b>");
+  // 入库了还留着的候选：一季的几集分在几条分享里，这几条里还有没存过的集，点了只补那几集
+  const shown = s.pending.slice(0, CANDIDATES_SHOWN);
+  if (shown.length > 0) lines.push("", state === "done" ? "<b>这几条里还有没存过的集：</b>" : "<b>等你确认的：</b>");
   shown.forEach((c, i) => {
     const about = [`${c.total} 个文件`, formatBytes(c.bytes), ...(c.resolution ? [c.resolution] : []), ...(c.fallback ? [`备用的${KIND_LABEL[c.fallback.kind]}`] : [])].join(" · ");
     lines.push(`${i + 1}. ${esc(shortName(c.title || c.shareTitle, 80))}${c.source ? `（${esc(shortName(c.source, 24))}）` : ""}`, `   ${about}`, `   <i>${esc(shortName(c.evidence, 120))}</i>`);
+    if (c.missing) lines.push(`   ${esc(missingText(c.missing))}`);
     const data = `${s.id}:${c.code}`;
     // 回调数据最多 64 字节：放不下的只列出来，到网页点
     if (data.length + 4 > 64) return;
     buttons.push([
-      { text: `✅ 存第 ${i + 1} 条`, callback_data: `${SUBSCRIBE_ACCEPT_ACTION}:${data}` },
+      { text: c.missing ? `✅ 补第 ${i + 1} 条` : `✅ 存第 ${i + 1} 条`, callback_data: `${SUBSCRIBE_ACCEPT_ACTION}:${data}` },
       { text: `第 ${i + 1} 条不是`, callback_data: `${SUBSCRIBE_REJECT_ACTION}:${data}` },
     ]);
   });
@@ -467,7 +476,7 @@ function subscriptionCard(t: Talk, s: SubscriptionSummary, lead = ""): Card {
 }
 
 function deleteCard(s: SubscriptionSummary): Card {
-  const lost = s.pending.length > 0 && s.status !== "done" ? `，等你确认的 ${s.pending.length} 条也一起没了` : "";
+  const lost = s.pending.length > 0 ? `，等你确认的 ${s.pending.length} 条也一起没了` : "";
   return {
     text: `🗑 删掉「<b>${esc(nameOf(s))}</b>」的订阅？\n之后不再找这一部${lost}。已经存进网盘的、转成的追更都不动。`,
     buttons: [[{ text: "🗑 确定删除", callback_data: `sbx:${s.id}:rm` }, openSubscriptionButton(s.id, "↩️ 不删")]],
