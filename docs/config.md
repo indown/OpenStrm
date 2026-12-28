@@ -56,7 +56,7 @@ docker exec openstrm reset-password
 | `PLAYER_PORT` | 同 `PROXY_PORT` | 容器的 8091 在宿主机上映射成了别的端口时，把映射后的端口写在这里：页面上给播放器的地址、代理告诉播放器的端口都按它写。映射本身还是在 `ports` 里改；连 Emby 一起装的那份 compose 已经带上了 |
 | `TRUST_PROXY` | 关 | 放在反代 / Cloudflare Tunnel 后面时设，见[来源地址](#来源地址) |
 | `FRAME_ANCESTORS` | 只许同源 | 管理界面防点击劫持：默认只许同源页面把它嵌进去。想用 iframe 把 OpenStrm 嵌在导航页、仪表盘里的，写允许嵌入它的地址（空格或逗号分隔，比如 `https://home.example.com`）；写 `*` 不限制，只写 `'none'` 谁都不许嵌。写错的项启动日志里有警告、会被跳过 |
-| `HTTPS_PROXY` / `NO_PROXY` | 不设 | 后端访问外网 https 地址（GitHub、TMDB、Telegram……）走的代理。注意 115 / 夸克的接口和下载也会一起走它，一般不用设；要设的话把不想绕出去的域名写进 `NO_PROXY`，接了 PanSou 的话它的主机名也写进去 |
+| `HTTPS_PROXY` / `NO_PROXY` | 不设 | 后端访问外网 https 地址（GitHub、TMDB、Telegram……）走的代理，填 HTTP 代理的地址，如 `http://192.168.1.2:7890`（clash / mihomo 这类的 HTTP 或混合端口都行，socks 不行），大小写都认，不用再设别的变量。启动日志里会写一行走的是哪个代理。注意 115 / 夸克的接口和下载也会一起走它，一般不用设；要设的话把不想绕出去的域名写进 `NO_PROXY`，接了 PanSou 的话它的主机名也写进去。http 地址（内网的 OpenList、PanSou）要不要走代理看 `HTTP_PROXY`，一般不用设 |
 | `TELEGRAM_API_BASE` | `https://api.telegram.org` | 连不上 Telegram 官方接口时指到自己的反代，如 `https://tg.example.com` |
 | `LOG_LEVEL` | `info` | 排查「播放没走 302」时设为 `debug` |
 | `JWT_SECRET` | 首次启动随机生成并持久化 | 登录令牌的签名密钥。只有在需要轮换密钥、或多个副本共享同一份登录状态时才手动指定；改动会让所有已登录会话立即失效 |

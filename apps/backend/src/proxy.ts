@@ -5,6 +5,8 @@
  *
  * 只读 DB，迁移由 API 进程负责。
  */
+// 第一条 import：在别的模块碰 axios 之前把环境变量里的代理装好（lib/outbound-proxy.ts）。日志由 API 进程说一次就够
+import "./lib/outbound-proxy.boot.js";
 import Fastify from "fastify";
 import { sqlite } from "./db/client.js";
 import { logger } from "./lib/logger.js";
