@@ -21,7 +21,9 @@ HOST_IP="${HOST_IP:-192.168.65.254}"
 # 里面不含单引号，下面直接嵌进生成的 JS 单引号串（别用 ${VAR@Q}，macOS 的 bash 3.2 不支持）
 RAW_LINK='https://cdn-qn.115.com/lab/%E4%B8%AD%E6%96%87%E5%90%8D.mkv?t=1&u=a%2Bb&sign=xY%3D%3D'
 
-PLATFORM="${PLATFORM:---platform linux/amd64}"
+# 默认跟着本机的架构走（下面两个镜像几种架构都有）。写死一种的话，本机那份镜像架构对不上时
+# docker run 会不声不响地去下载另一份。要对照别的架构：PLATFORM='--platform linux/amd64'
+PLATFORM="${PLATFORM:-}"
 # 和 deploy/docker-compose.yml 装的是同一个镜像；要换别的版本或别的镜像用 EMBY_IMAGE
 EMBY_IMAGE="${EMBY_IMAGE:-emby/embyserver:latest}"
 
