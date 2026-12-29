@@ -704,7 +704,7 @@ export default function SettingsPage() {
                       <TagInput
                         value={field.value}
                         onChange={field.onChange}
-                        placeholder="/root/webdav/115，回车落一个"
+                        placeholder="/mnt/115，回车落一个"
                       />
                     </FormControl>
                     <FormDescription className="text-xs">

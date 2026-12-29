@@ -230,7 +230,8 @@ async function emby(sub, { pull }) {
   if (sub !== "down") {
     ensureLab();
     await needDocker();
-    needImage(sub === "up" ? "amilys/embyserver:latest" : "nginx:1.27.1", pull);
+    // 镜像名和 emby-lab.sh 的默认值是同一个；设了 EMBY_IMAGE 的两边都跟着它
+    needImage(sub === "up" ? process.env.EMBY_IMAGE || "emby/embyserver:latest" : "nginx:1.27.1", pull);
   }
   execFileSync("bash", [path.join(REPO, "scripts", "emby-lab.sh"), sub], {
     cwd: REPO,

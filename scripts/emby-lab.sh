@@ -22,8 +22,8 @@ HOST_IP="${HOST_IP:-192.168.65.254}"
 RAW_LINK='https://cdn-qn.115.com/lab/%E4%B8%AD%E6%96%87%E5%90%8D.mkv?t=1&u=a%2Bb&sign=xY%3D%3D'
 
 PLATFORM="${PLATFORM:---platform linux/amd64}"
-# deploy/docker-compose.yml 装的是 emby/embyserver:latest，它出了新版就换成它跑一遍
-EMBY_IMAGE="${EMBY_IMAGE:-amilys/embyserver:latest}"
+# 和 deploy/docker-compose.yml 装的是同一个镜像；要换别的版本或别的镜像用 EMBY_IMAGE
+EMBY_IMAGE="${EMBY_IMAGE:-emby/embyserver:latest}"
 
 log() { printf '\033[36m[lab]\033[0m %s\n' "$*"; }
 

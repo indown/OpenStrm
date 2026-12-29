@@ -778,9 +778,9 @@ test("拦截路径保留上游响应头", async () => {
   });
 
 test("swapUrlPort 不碰主机名里的数字", () => {
-    // 子串替换会把 emby8096.duckdns.org 改坏，同时端口没换
-    assert.equal(swapUrlPort("http://emby8096.duckdns.org:8096", 8096, 8091),
-                 "http://emby8096.duckdns.org:8091");
+    // 子串替换会把 emby8096.example.com 改坏，同时端口没换
+    assert.equal(swapUrlPort("http://emby8096.example.com:8096", 8096, 8091),
+                 "http://emby8096.example.com:8091");
     assert.equal(swapUrlPort("http://192.168.0.80:80", 80, 8091), "http://192.168.0.80:8091");
     assert.equal(swapUrlPort("https://host:8920", 8096, 8091), "https://host:8920", "端口不匹配就别动");
     assert.equal(swapUrlPort("not-a-url", 8096, 8091), "not-a-url");

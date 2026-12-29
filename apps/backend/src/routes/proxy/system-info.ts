@@ -18,7 +18,7 @@ import { fetchUpstream, relayResponse, toEmby } from "./upstream.js";
  * 只替换 URL 里紧跟主机的那个端口。
  *
  * 不能用 `String.replace(String(port), ...)`：那是纯子串匹配，
- * `http://emby8096.duckdns.org:8096` 会被改成 `emby8091.duckdns.org:8096`——
+ * `http://emby8096.example.com:8096` 会被改成 `emby8091.example.com:8096`——
  * 主机名被改坏、端口反而没换。
  */
 export function swapUrlPort(value: unknown, fromPort: number, toPort: number): unknown {
