@@ -3,7 +3,9 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Cloud115Error, listDirEntries, type DriveEntry } from "./client.js";
+import { AxiosError, type InternalAxiosRequestConfig } from "axios";
+import { connectTimedOut } from "../../test/network-errors.js";
+import { Cloud115Error, listDirEntries, noAnswerLogLine, type DriveEntry } from "./client.js";
 
 const entry = (i: number): DriveEntry => ({ n: `f${i}`, fid: i, cid: 1, fc: 1 });
 const ctx = { accountInfo: { name: "a", cookie: "c" } };
@@ -53,4 +55,11 @@ test("Cloud115Error 的 message 带状态码、路径和响应里的说明", () 
 
   const obj = new Cloud115Error(500, { code: 1, data: null });
   assert.equal(obj.message, '115 接口返回 500: {"code":1,"data":null}');
+});
+
+test("请求没等到回话时记的那一句：等满了的才说秒数，连接没建起来的说连不上（原来一律是「115 接口 30 秒没有回应」）", () => {
+  const config = { timeout: 30_000, headers: {} } as InternalAxiosRequestConfig;
+  assert.equal(noAnswerLogLine(new AxiosError("timeout of 30000ms exceeded", "ECONNABORTED", config)), "115 请求没成：网盘接口 30 秒没有回应");
+  // 当秒就失败的：照生产机上夸克那边抓到的样子（域名解析出几个地址、每个只等一小会儿）
+  assert.equal(noAnswerLogLine(connectTimedOut()), "115 请求没成：连不上网盘接口（ETIMEDOUT）");
 });

@@ -298,7 +298,7 @@ export class Cloud115ChangeSource implements ChangeSource {
         })),
       };
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, message: networkErrorText(err) ?? messageOf(err) };
     }
   }
 }

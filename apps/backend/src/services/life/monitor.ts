@@ -837,7 +837,7 @@ async function doStart(): Promise<StartResult> {
         return { name, ...r };
       } catch (err) {
         // 门禁之外的同步代码（读账号表、写游标）炸了——磁盘满之类：按该账号启动失败记，别把别的账号一起拖死
-        const message = err instanceof Error ? err.message : String(err);
+        const message = messageOf(err);
         m.lastError = message;
         return { name, ok: false, message };
       }

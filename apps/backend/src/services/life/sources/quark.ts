@@ -271,8 +271,9 @@ export class QuarkSnapshotSource implements ChangeSource {
         if (opts.signal.aborted || isAbortError(err)) throw err;
         // cookie 失效 / 风控是账号的事，所有根都一样：原样抛出去让监控告警、退避
         if (this.provider.classifyError(err)) throw err;
-        // 这个根自己列不了（目录改名 / 服务端返回异常）：跳过它别拖累别的根，快照不动，下轮再试
-        warnings.push(`${root} 列目录失败：${err instanceof Error ? err.message : String(err)}`);
+        // 这个根自己列不了（目录改名 / 服务端返回异常 / 这一下没连上）：跳过它别拖累别的根，快照不动，下轮再试。
+        // 没连上的错误 message 可能是空的（见 lib/errors.ts 的 messageOf），直接取会剩一句「列目录失败：」
+        warnings.push(`${root} 列目录失败：${networkErrorText(err, { brief: true }) ?? messageOf(err)}`);
         continue;
       }
       const entries = scan.entries;
@@ -399,7 +400,7 @@ export class QuarkSnapshotSource implements ChangeSource {
         : `监控靠定时对比任务目录（最短 ${this.minIntervalSeconds} 秒一轮）`;
       return { ok: true, message: `cookie 有效，根目录 ${entries.length} 项；这个网盘没有事件流，${how}` };
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, message: networkErrorText(err) ?? messageOf(err) };
     }
   }
 }

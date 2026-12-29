@@ -7,6 +7,8 @@
  */
 // 第一条 import：在别的模块碰 axios 之前把环境变量里的代理装好（lib/outbound-proxy.ts）。日志由 API 进程说一次就够
 import "./lib/outbound-proxy.boot.js";
+// 域名解析出几个地址时，每个地址多等一会儿再换下一个（lib/connect-attempt.ts）：取直链连的也是网盘接口
+import "./lib/connect-attempt.boot.js";
 import Fastify from "fastify";
 import { sqlite } from "./db/client.js";
 import { logger } from "./lib/logger.js";

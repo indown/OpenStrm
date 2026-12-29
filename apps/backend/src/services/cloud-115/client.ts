@@ -5,7 +5,7 @@ import { encrypt, decrypt } from "./crypto.js";
 import { LRUCache } from "lru-cache";
 import { readAppSettings } from "../../db/repositories/settings.js";
 import { scheduleForAccount, type ThrottleChannel } from "../throttle.js";
-import { isAbortError, PermanentError } from "../../lib/errors.js";
+import { isAbortError, messageOf, networkErrorText, PermanentError } from "../../lib/errors.js";
 import { moduleLogger } from "../../lib/logger.js";
 import { RemoteDirNotFoundError } from "../drive/types.js";
 import { TreeBuilder } from "../task/tree.js";
@@ -513,6 +513,16 @@ async function exportDirResult(
     if (checkIntervalMs > 0) await sleep(checkIntervalMs, signal);
   }
 }
+
+/**
+ * 请求没等到回话时记进日志的那一句。等满了没回话的才说秒数；连接没建起来的往往当秒就失败，
+ * 说成「30 秒没有回应」会把查问题的人带偏（2026-12-28 夸克那边就这样错过一次）。
+ * 说法和别处用的是同一份（lib/errors.ts 的 networkErrorText），不在这里另写一套判断
+ */
+export function noAnswerLogLine(error: unknown): string {
+  return `115 请求没成：${networkErrorText(error, { brief: true }) ?? messageOf(error)}`;
+}
+
 export async function request115<T = unknown>(
   url: string,
   options?: {
@@ -597,7 +607,7 @@ export async function request115<T = unknown>(
       } catch {
         // url 解析不了就不记路径
       }
-      log.warn({ endpoint, method, account: accountInfo?.name, channel: limiterChannel }, `115 接口 ${DEFAULT_TIMEOUT_MS / 1000} 秒没有回应`);
+      log.warn({ endpoint, method, account: accountInfo?.name, channel: limiterChannel }, noAnswerLogLine(error));
     }
     if (!rawError && axios.isAxiosError(error) && error.response) {
       throw new Cloud115Error(error.response.status, error.response.data, error.config?.url);

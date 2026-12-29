@@ -29,8 +29,8 @@ import { lifeEvents } from "../../db/schema.js";
 import { DATA_DIR } from "../../paths.js";
 import { setDriveProviderFactory } from "../drive/registry.js";
 import type { ChangeEvent } from "../drive/types.js";
-import { AxiosError } from "axios";
 import { FakeDrive } from "../../test/fake-drive.js";
+import { connectTimedOut } from "../../test/network-errors.js";
 import { __test_flushAutoOrganize, __test_resetAutoOrganize, setAutoOrganizeDeps, startAutoOrganize } from "../organize/auto.js";
 import { __test_resetCopy, listCopies } from "../copy/service.js";
 import { events } from "../events.js";
@@ -769,8 +769,12 @@ test("监控处理过的新增 / 改名 / 删除：新旧路径所在的目录�
 
 /* ---- 启动时没起来的自己再试；单独启停一个账号（2026-12-28：夸克「网盘不可用：，请检查 cookie」，重启一下就好，但一直显示已停止） ---- */
 
-/** 域名解析出几个地址、一个都连不上：Node 抛的 AggregateError message 是空的，axios 原样带出来 */
-const unreachable = () => new AxiosError("", "ECONNREFUSED");
+/**
+ * 域名解析出几个地址、一个都连不上：Node 抛的 AggregateError message 是空的，axios 原样带出来。
+ * 照生产机上抓到的样子造（test/network-errors.ts）：码是 ETIMEDOUT，请求配置里带着 30 秒的超时。
+ * 当秒就失败的，不能说成「30 秒没有回应」
+ */
+const unreachable = connectTimedOut;
 
 test("启动那一刻网盘连不上（错误没有 message）：说清是连不上、不赖 cookie、不告警，过一会儿自己再启动，起来了错误就清掉", async () => {
   configure({ accounts: ["Q"] });
@@ -780,7 +784,7 @@ test("启动那一刻网盘连不上（错误没有 message）：说清是连不
   const r = await startLifeMonitor();
   try {
     assert.equal(r.ok, false);
-    assert.equal(r.message, "Q：网盘不可用：连不上网盘接口（ECONNREFUSED）", "原来是「网盘不可用：，请检查 cookie」");
+    assert.equal(r.message, "Q：网盘不可用：连不上网盘接口（ETIMEDOUT）", "原来是「网盘不可用：，请检查 cookie」，后来是「网盘接口 30 秒没有回应」");
     assert.deepEqual(accountHealth("Q").entries, [], "网络的事不记成账号出了问题");
     const st = getLifeMonitorStatus();
     assert.equal(st.running, false);
@@ -877,7 +881,7 @@ test("单独启动：没起来的不用等自动再试、马上试一次；还�
     assert.equal(r.ok, true, "A 起来了");
     assert.deepEqual(r.failed.map((f) => f.name), ["Q"]);
     // 默认的再试间隔很长（用例里设成一分钟）：人点了就马上试
-    assert.deepEqual(await startLifeMonitorAccount("Q"), { ok: false, message: "网盘不可用：连不上网盘接口（ECONNREFUSED）" });
+    assert.deepEqual(await startLifeMonitorAccount("Q"), { ok: false, message: "网盘不可用：连不上网盘接口（ETIMEDOUT）" });
     assert.ok(statusOf("Q")?.retryAt, "还是不行：照样排着下一次");
     dQ.failWith = null;
     const [x, y] = await Promise.all([startLifeMonitorAccount("Q"), startLifeMonitorAccount("Q")]);

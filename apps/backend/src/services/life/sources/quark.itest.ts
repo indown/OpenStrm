@@ -11,6 +11,7 @@ import type { AccountInfo, TaskDefinition } from "@openstrm/shared";
 import { deleteDriveSnapshots, readDriveSnapshot, writeDriveSnapshot } from "../../../db/repositories/life.js";
 import type { ChangeCursor, ChangeEvent, PullResult } from "../../drive/types.js";
 import { FakeDrive, type FakeDriveOptions } from "../../../test/fake-drive.js";
+import { connectTimedOut } from "../../../test/network-errors.js";
 import { __test_resetQuarkSnapshotSource, QuarkSnapshotSource, type SnapEntry, type SnapMeta } from "./quark.js";
 
 const account: AccountInfo = { accountType: "quark", name: "snap", cookie: "c" };
@@ -73,6 +74,26 @@ for (const mode of [
       const third = await pull();
       assert.deepEqual(brief(third.events), ["remove /kk/S1/e2.mkv", "move /kk/S2 -> /kk/S1/S2"], "删除在搬动前面");
       assert.equal(readDriveSnapshot<SnapEntry>("snap", "/kk")?.entries.length, 4);
+    });
+
+    test("这一轮连不上网盘（错误没有 message）：warning 里写明是连不上，快照不动，下一轮照常比出变化", async () => {
+      drive.tree.addDir("/kk/S1");
+      drive.tree.addFile("/kk/S1/e1.mkv");
+      await pull();
+      drive.tree.addFile("/kk/S1/e2.mkv");
+      // 生产机上监控起来以后，十分钟里三轮是这样：日志和状态里只有「/tv 列目录失败：」，冒号后面什么都没有
+      drive.failWith = connectTimedOut();
+      const failed = await pull();
+      assert.deepEqual(failed.events, []);
+      assert.deepEqual(failed.raw.warnings, ["/kk 列目录失败：连不上网盘接口（ETIMEDOUT）"]);
+      assert.equal(readDriveSnapshot<SnapEntry>("snap", "/kk")?.entries.length, 2, "快照没动");
+      drive.failWith = null;
+      assert.deepEqual(brief((await pull()).events), ["create /kk/S1/e2.mkv"]);
+    });
+
+    test("试拉时连不上网盘：照实说连不上，不是一句空话", async () => {
+      drive.failWith = connectTimedOut();
+      assert.deepEqual(await source.probe(1), { ok: false, message: "连不上网盘接口（ETIMEDOUT），稍后再试" });
     });
 
     test("all 模式首轮把现有条目全当新增（目录只报顶层）", async () => {
