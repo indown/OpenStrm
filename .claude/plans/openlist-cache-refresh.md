@@ -2,9 +2,9 @@
 
 ## 起因
 
-2026-11-06 用户反馈：整理改了名字，网盘上已经更新，但服务器上 rclone 挂载的路径（`~/webdav`，rclone → OpenList WebDAV → 115）要过很久才刷新；不走 302 时 Emby 回源按 strm 里的挂载路径找文件，找不到就播不了。例子：`~/webdav/115/movie/彗星来的那一夜 (2013) [tmdbid=220289]`。
+2026-11-06 用户反馈：整理改了名字，网盘上已经更新，但服务器上 rclone 挂载的路径（下面一律写成 `/mnt/webdav`，rclone → OpenList WebDAV → 115）要过很久才刷新；不走 302 时 Emby 回源按 strm 里的挂载路径找文件，找不到就播不了。例子：`/mnt/webdav/115/movie/彗星来的那一夜 (2013) [tmdbid=220289]`。
 
-ssm 上只读排查（lab 拷贝查库、`rclone lsd` 看 OpenList、`ls` 看挂载，没改任何配置），服务器时间 UTC：
+服务器上只读排查（lab 拷贝查库、`rclone lsd` 看 OpenList、`ls` 看挂载，没改任何配置），服务器时间 UTC：
 
 | 时间 | 事件 |
 |---|---|
@@ -22,7 +22,7 @@ ssm 上只读排查（lab 拷贝查库、`rclone lsd` 看 OpenList、`ls` 看挂
 - OpenList v4.2.6：115 存储「缓存过期时间」30 分钟。只有经 OpenList 自己做的改动会清缓存；freeStrm 走 115 接口改的它不知道。**主因**。drive-notes 里记过同一条坑（复制功能为此才带 refresh 列目录）。
 - rclone 1.68.1：`--dir-cache-time` 默认 5 分钟，WebDAV 没有变更推送（`--poll-interval` 无效）；到期后重新问 OpenList，拿到的还是缓存。挂载没开 `--rc`，外面也没法让它立即忘掉。
 
-用户环境：openstrm 容器里已经配好 OpenList 账号（设置页「复制到 OpenList」）和挂载根 `115 → /115`、`kuake → /kuake`；任务 strmType=local、前缀 `/root/webdav/115`、115 任务开了 302。
+用户环境：openstrm 容器里已经配好 OpenList 账号（设置页「复制到 OpenList」）和挂载根 `115 → /115`、`kuake → /kuake`；任务 strmType=local、前缀 `/mnt/webdav/115`、115 任务开了 302。
 
 ## 方案
 
@@ -72,7 +72,7 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 - 集成 `organize/run.itest.ts`：执行后登记了旧目录、新目录的父目录（排除删掉的源目录）；撤销后同样。
 - 集成 `life/monitor.itest.ts`：监控处理改名 / 删除事件后登记了新旧路径的目录。
 - 集成 `copy/remove-source.itest.ts` 或 `after.itest.ts`：删源 / 归档后登记了源目录（和归档目录）。
-- 真机（ssm 的 OpenList + 115，lab 库另开端口）：
+- 真机（服务器的 OpenList + 115，lab 库另开端口）：
   1. 转存小文件到 `/lab<日期>`，看 OpenList 多久列出来（files.landed 路）。
   2. 整理预览 → 执行：执行完几秒内 `rclone lsd webdav:/115/lab…` 应列出新目录名；挂载在一个 `--dir-cache-time` 内跟上。
   3. 撤销：同样看两层。
@@ -86,7 +86,7 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 - [x] 测试（2026-11-09，后端全量 1756 过）
 - [x] 真机（2026-11-09，转存 / 执行 / 撤销 / 转存复跑 + 评审修补后执行 / 撤销复跑）
 - [x] 评审 medium 9 条全修（2026-11-09）
-- [ ] 提交、rc、ssm 升级验证
+- [ ] 提交、rc、服务器升级验证
 
 ## 实施记录（2026-11-09）
 
@@ -109,7 +109,7 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 - `copy/remove-source.itest.ts` +1、`copy/archive-source.itest.ts` +1：删源刷源目录链；归档还刷 `归档/某剧/S01` 那条链（挂载根来自设置页）。
 - 后端全量 1756 过（4 分 51 秒；真机后补了 receive 直接登记的修复和 share.itest 一条回归，再跑 1757 过、5 分 02 秒），前端单测 20 过；三包 typecheck / lint、check-hygiene 干净。设置页文案的浏览器冒烟（lab 后端 4100 + `next dev` 3223，宽屏 1920 和 390px iframe，深色 / 浅色各一遍）：「复制到 OpenList」一节新加的那句和挂载根提示「不复制，也不刷新缓存」都正常换行、没有溢出。
 
-**真机准备（没动网盘）**：ssm 上用 python 的 sqlite backup 只读备份 `config/openstrm.db` 到本机 lab 目录（scratch，验完删），隔离：生产任务 / 追更 / 令牌 / OAuth / 审计全删，Emby / Telegram / 监控 / HDHive / 检查更新 / PanSou 置空，口令换成临时随机的，OpenList 账号地址改成 `http://127.0.0.1:5244`（ssh 隧道到 ssm 的 5244）。隧道通，用 lab 账号对 `/115/movie` 带 refresh 列目录 1.1 秒返回 27 项。
+**真机准备（没动网盘）**：服务器上用 python 的 sqlite backup 只读备份 `config/openstrm.db` 到本机 lab 目录（scratch，验完删），隔离：生产任务 / 追更 / 令牌 / OAuth / 审计全删，Emby / Telegram / 监控 / HDHive / 检查更新 / PanSou 置空，口令换成临时随机的，OpenList 账号地址改成 `http://127.0.0.1:5244`（ssh 隧道到服务器的 5244）。隧道通，用 lab 账号对 `/115/movie` 带 refresh 列目录 1.1 秒返回 27 项。
 
 ## 评审与修补（2026-11-09）
 
@@ -129,7 +129,7 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 
 ## 真机验证（2026-11-09）
 
-**环境**：ssm 上用 python 的 sqlite backup 只读备份 `config/openstrm.db`，scp 到本机 scratchpad 的 lab 目录；隔离脚本把口令换成临时随机的，生产任务 / 追更 / 令牌 / OAuth / 审计 / 任务历史全删，Emby / Telegram / 网盘监控 / HDHive / 检查更新 / PanSou 置空，OpenList 账号地址改成 `http://127.0.0.1:5244`（ssh 隧道到 ssm 的 5244，OpenList v4.2.6 挂着 115 Cloud，缓存 30 分钟）。lab 后端 `pnpm --filter @openstrm/backend dev`，`127.0.0.1:4100`。lab 任务 `lab1109`（115，originPath / targetPath 都是 `lab1109`，strmPrefix `/root/webdav/115`，302 开，不复制）。测试分享 `115cdn.com/s/swsgklr3z1r`（提取码 wbc1，末日地堡 2023）只转存 S03E01 / S03E02。两层的观察都在 ssm 上：OpenList 那层用 `rclone lsd/lsl webdav:/115/…`（另起的 rclone 进程，经 WebDAV 直接问 OpenList 的缓存），挂载那层 `ls /root/webdav/115/…`。时间都是 UTC。
+**环境**：服务器上用 python 的 sqlite backup 只读备份 `config/openstrm.db`，scp 到本机 scratchpad 的 lab 目录；隔离脚本把口令换成临时随机的，生产任务 / 追更 / 令牌 / OAuth / 审计 / 任务历史全删，Emby / Telegram / 网盘监控 / HDHive / 检查更新 / PanSou 置空，OpenList 账号地址改成 `http://127.0.0.1:5244`（ssh 隧道到服务器的 5244，OpenList v4.2.6 挂着 115 Cloud，缓存 30 分钟）。lab 后端 `pnpm --filter @openstrm/backend dev`，`127.0.0.1:4100`。lab 任务 `lab1109`（115，originPath / targetPath 都是 `lab1109`，strmPrefix `/mnt/webdav/115`，302 开，不复制）。测试分享 `115cdn.com/s/swsgklr3z1r`（提取码 wbc1，末日地堡 2023）只转存 S03E01 / S03E02。两层的观察都在服务器上：OpenList 那层用 `rclone lsd/lsl webdav:/115/…`（另起的 rclone 进程，经 WebDAV 直接问 OpenList 的缓存），挂载那层 `ls /mnt/webdav/115/…`。时间都是 UTC。
 
 写操作（转存、执行、撤销）被自动模式的权限分类器拦下，由用户在本会话里用 `!` 前缀亲自跑同一份脚本（scratchpad 里的 `receive.py` / `organize.py`）。
 
@@ -138,7 +138,7 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 | 建 `/lab1109`（Provider `write.mkdir`，根下） | 15:53:39 建成；lab 后端进程内 5 分钟的 115 目录清单缓存还没有它，转存报「无法在网盘上找到保存目录」，重启 lab 后端后才认 |
 | 转存两集（`organize: false`） | 16:03:52 → 16:03:54 成功，`generatedCount 2`，lab `data/lab1109/` 下两个 strm。**OpenList 没被刷新**：16:04:04 `rclone lsd webdav:/115/` 仍没有 `lab1109`，lab 后端日志里没有 openlist-refresh 的记录——`files.landed` 只在交给整理时才发（见下面「真机发现的问题」）。16:05:19 手动调 OpenList `fs/list /115 refresh:true` 补上，之后列 `/115/lab1109` 把两个旧名字缓存进去 |
 | 整理预览（`POST /api/organize/runs {taskId}`） | 16:05:23 建 run，16:08:50 ready（115 导出目录树等了两分半，探测编码两集各读了一次）：1 个单元 → tv 125988 末日地堡 (2023) [high]「标题和年份都对上」；4 项：mkdir `末日地堡 (2023) [tmdbid=125988]`、mkdir `…/Season 03`、两集 move 成 `Silo.S03E01.你是谁？.1080p.H.264.DDP.5.1.Atmos.mkv` / `Silo.S03E02.一切安好.…mkv`，0 冲突 |
-| 执行前把两层的旧名字缓存好 | 16:10:04 `rclone lsl webdav:/115/lab1109/` 和 `ls /root/webdav/115/lab1109` 都列出两个旧文件名 |
+| 执行前把两层的旧名字缓存好 | 16:10:04 `rclone lsl webdav:/115/lab1109/` 和 `ls /mnt/webdav/115/lab1109` 都列出两个旧文件名 |
 | 执行 | 16:13:53 → 16:14:13 done，4 项完成 0 失败；lab 日志 16:14:17 `已让 OpenList 刷新 4 个目录的缓存（账号 115）`（`/115`、`/115/lab1109`、作品目录、季目录）。**16:14:22 OpenList 经 WebDAV 已列出新结构**（`末日地堡 (2023) [tmdbid=125988]/Season 03/Silo.S03E01…`），而它那份缓存本来要到 16:35:19 才过期。挂载 16:14:22 还是旧名字，**16:15:07 翻成新目录**：离执行完成 54 秒，正好是它 16:10:04 那次列目录的 5 分钟 `--dir-cache-time` 到期。对照 11-06 的 32 分钟 |
 | 撤销 | 16:20:11 → 16:20:34 reverted，退回 4 项；lab 日志 16:20:37 `已让 OpenList 刷新 2 个目录的缓存`（`/115`、`/115/lab1109`，撤销时删掉的作品目录 / 季目录没刷）。16:20:45 OpenList 和挂载都已是两个原名（挂载 16:15:07 那次列目录的 5 分钟刚好在 16:20:07 到期，第一次 `ls` 就拿到了刷新后的 OpenList 结果）；lab `data/lab1109/` 下两个 strm 回到原名 |
 | 转存复跑（修了 receive 直接登记之后，S03E03，`organize: false`） | 16:25:24 → 16:25:26 成功，`generatedCount 1`；lab 日志 16:25:29 `已让 OpenList 刷新 2 个目录的缓存`（`/115`、`/115/lab1109`）。**16:25:34 OpenList 经 WebDAV 已列出三集**，它那份缓存本来要到 16:50:37 才过期；挂载 16:26:03 列出第三集（16:20:46 那次列目录的 5 分钟到期） |
@@ -166,8 +166,8 @@ strm 页「删除」只删本地文件，不动网盘，不接。
 
 升级说明要写的行为变化：配了 OpenList 账号和挂载根（设置页「复制到 OpenList」）的用户，整理 / 转存 / 追更 / 云下载 / 监控到的改动 / 复制后删源 / 归档之后会多几次对 OpenList `fs/list refresh` 的请求（每个改过的目录一次，OpenList 再问一次网盘）；经 OpenList 挂载回源的不用再等缓存过期。没配的不受影响。
 
-工作流：CI 和 Release 都绿（Release 四个作业：Typecheck, lint and tests / Build arm64 / Build amd64 / Merge manifest and release 全 success，17:39 UTC 完成）。GitHub Release `v2.26.0-rc.1` 是 prerelease。Docker Hub `indown/openstrm:v2.26.0-rc.1` digest `sha256:dddee7924e14a5fc2d1ab0d06da9f8b8d432de1279d73c6881af6577712acb2a`（17:38 推上），`latest` 仍是 v2.25.0 的 `sha256:c7aa598bd933…`，没动。升级说明交用户手动贴。待用户把 ssm 上的 openstrm 换到这个 tag 后用真片走一次整理看挂载。
+工作流：CI 和 Release 都绿（Release 四个作业：Typecheck, lint and tests / Build arm64 / Build amd64 / Merge manifest and release 全 success，17:39 UTC 完成）。GitHub Release `v2.26.0-rc.1` 是 prerelease。Docker Hub `indown/openstrm:v2.26.0-rc.1` digest `sha256:dddee7924e14a5fc2d1ab0d06da9f8b8d432de1279d73c6881af6577712acb2a`（17:38 推上），`latest` 仍是 v2.25.0 的 `sha256:c7aa598bd933…`，没动。升级说明交用户手动贴。待用户把服务器上的 openstrm 换到这个 tag 后用真片走一次整理看挂载。
 
-2026-11-09 晚：CD2 线随 `v2.26.0-rc.2`（855058f）发出，`latest` 仍没动；rc.1 还没做的 ssm 真片验证改在 rc.2 上做。记录在 `cd2.md`「发布」。
+2026-11-09 晚：CD2 线随 `v2.26.0-rc.2`（855058f）发出，`latest` 仍没动；rc.1 还没做的服务器真片验证改在 rc.2 上做。记录在 `cd2.md`「发布」。
 
-2026-11-11：随 **v2.26.0 正式版**（`d294614`）发布，main 快进到它，`latest` 是 `sha256:20801a6b967d…`。ssm 上的真片验证到转正时都还没做，是用户定的直接转正。记录在 `cd2.md`「发布（v2.26.0 正式版）」。
+2026-11-11：随 **v2.26.0 正式版**（`d294614`）发布，main 快进到它，`latest` 是 `sha256:20801a6b967d…`。服务器上的真片验证到转正时都还没做，是用户定的直接转正。记录在 `cd2.md`「发布（v2.26.0 正式版）」。

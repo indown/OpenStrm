@@ -136,7 +136,7 @@ strm 指向容器里一个 ffmpeg 生成的 5 秒 mp4（像 Emby 主机挂着网
 
 ### 真机（只读）验证：用户的 115 账号拷贝 + 实验 Emby（2026-10-21）
 
-临时 API（4101）+ 代理（8092）跑在 config 库的 scratch 拷贝上（Telegram / 生活事件 / 智能体关掉，Emby 指到实验容器），strm 指向 `/root/webdav/115/tv/怪物：丽兹·波顿的故事 (2026) {tmdb-299939}/Season 1/….mkv`（Emby 容器里读不到它，所以 Emby 自己探不出流，和「没给 Emby 挂网盘」的部署一样）：
+临时 API（4101）+ 代理（8092）跑在 config 库的 scratch 拷贝上（Telegram / 生活事件 / 智能体关掉，Emby 指到实验容器），strm 指向挂载路径下的一集（`/mnt/webdav/115/tv/…/Season 1/….mkv`，路径是通用写法；Emby 容器里读不到它，所以 Emby 自己探不出流，和「没给 Emby 挂网盘」的部署一样）：
 
 | 场景 | 结果 |
 | --- | --- |

@@ -11,7 +11,7 @@ CD2 的接口：没有 REST，只有 gRPC（默认 19798，明文 HTTP/2，和�
 - CD2 设置页还能生成「API 令牌」（`CreateToken` / `TokenInfo{token, rootDir, permissions, expires_in}`），和 JWT 一样放在 metadata `authorization: Bearer <token>` 里用（社区的 Python 客户端就是这么做的：`insecure_channel` + `("authorization", f"Bearer {token}")`）。
 - `GetSubFiles(ListSubFileRequest{path, forceRefresh, checkExpires?}) → stream SubFilesReply`：`forceRefresh=true` 绕过缓存重新问网盘并写回缓存，社区的「CD2 目录自动刷新」工具用的就是它。
 
-ssm 上现在没装 CD2（用户 2026-11-09 说的），所以这条线的真机要另起一个 CD2 实例。
+服务器上现在没装 CD2（用户 2026-11-09 说的），所以这条线的真机要另起一个 CD2 实例。
 
 ## 方案（阶段 1：目录缓存刷新）
 
@@ -68,7 +68,7 @@ README 302 一节那段「回源经 OpenList 挂载」后面补 CD2：填上 CD2
 - 集成 `services/mount-cache/refresh.itest.ts`：原 OpenList 那份改名搬过来，加：两个目标都配了各走各的挂载根；只配 CD2 时 OpenList 不动；一个目标炸了另一个照常。
 - 集成 `routes/cd2/check.itest.ts`：对着假 gRPC 服务，三段结果各一种失败。
 - 原来接入点的 itest（run / monitor / remove-source / archive-source / share）只改 import 和桩的名字。
-- 真机（**要用户提供 CD2 实例**，ssm 上没装）：Docker `cloudnas/clouddrive2` 起在 ssm 或本机，CD2 网页里登录 115（扫码），云盘名记下来填进挂载映射；lab 库另开端口、`cd2.url` 指过去。场景：转存 → 整理预览 / 执行 / 撤销，每步用 `GetSubFiles(path, forceRefresh=false)` 看 CD2 的缓存几秒内变不变，CD2 有本机挂载的话 `ls` 一下挂载目录。对照：不配 CD2 时 CD2 的缓存多久才变（看它的设置里目录缓存时间）。
+- 真机（**要用户提供 CD2 实例**，服务器上没装）：Docker `cloudnas/clouddrive2` 起在服务器或本机，CD2 网页里登录 115（扫码），云盘名记下来填进挂载映射；lab 库另开端口、`cd2.url` 指过去。场景：转存 → 整理预览 / 执行 / 撤销，每步用 `GetSubFiles(path, forceRefresh=false)` 看 CD2 的缓存几秒内变不变，CD2 有本机挂载的话 `ls` 一下挂载目录。对照：不配 CD2 时 CD2 的缓存多久才变（看它的设置里目录缓存时间）。
 
 ## 阶段 2：复制引擎（2026-11-09 用户定了「引擎全局一个」，开工）
 
@@ -120,7 +120,7 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 - `copy/cd2-engine.itest.ts`：对着假 gRPC 服务跑真引擎：登记 → 提交（CopyFile 收到的路径和目标）→ 盯任务（Pending → Completed）→ done；Failed 带 errors；任务消失但目标里有了 → 完成；目录不存在 → 等待计数；两个条目一批提交。
 - `routes/cd2/list.itest.ts`：列目录只给目录；不存在 404。
 - 前端：`lib/openlist-copy.test.ts`（若有）加 CD2 分支；设置页和任务弹框浏览器冒烟（引擎切换、文案、选目录）。
-- 真机：CD2 实例挂 115 + 一个「本地文件夹」（ssm 的 `/mnt/hdd` 下的 lab 目录）；转存一集 → 看队列提交到 CD2、进度、完成、目标目录里有文件、删源 / 归档照旧。
+- 真机：CD2 实例挂 115 + 一个「本地文件夹」（服务器那边硬盘上的 lab 目录）；转存一集 → 看队列提交到 CD2、进度、完成、目标目录里有文件、删源 / 归档照旧。
 
 ## 进度
 
@@ -130,7 +130,7 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 - [x] 阶段 1：设置 + 密钥掩码 + 检查接口（2026-11-09）
 - [x] 阶段 1：设置页一节 + README（2026-11-09）
 - [x] 阶段 1：测试（2026-11-09：mount-cache/refresh.test + refresh.itest、lib/protobuf.test、cd2/client.itest、routes/cd2/check.itest + list.itest）
-- [x] 阶段 1：真机（2026-11-09，ssm 上的 lab CD2 + 115 开放平台，见末节）
+- [x] 阶段 1：真机（2026-11-09，服务器上的 lab CD2 + 115 开放平台，见末节）
 - [x] 阶段 2：方案（2026-11-09，引擎全局一个）
 - [x] 阶段 2：后端引擎接口 + CD2 引擎 + 配置（2026-11-09）
 - [x] 阶段 2：界面 + README（2026-11-09）
@@ -167,7 +167,7 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 
 **界面冒烟**：全新 scratch 库起 4100（改掉默认口令）+ `next dev` 3223，加一个夸克占位账号让映射行出现；宽屏 1920 和 390px iframe、深色 / 浅色各一遍，排版正常；填地址 `http://127.0.0.1:1` + 令牌 + 映射点「检查连接和路径」→ 红 toast「✗ 地址：…connect ECONNREFUSED…；✗ 凭据：地址都没通，凭据先不验；✗ kuake（夸克） → /夸克：凭据没过，没查」；点保存 →「保存成功」，刷新后令牌显示 `••••1234`、地址和映射还在（掩码链路通）。连接被拒的文案太啰嗦（http2 的原话「The pending stream has been canceled (caused by: connect ECONNREFUSED …)」），随后在 grpc.ts 里按 ECONNREFUSED / ETIMEDOUT / EHOSTUNREACH 换成人话。冒烟环境已停、scratch 目录已删。
 
-**没做 / 待办**：真机要 CD2 实例（ssm 上没装）；阶段 2 复制引擎等用户定两件事。
+**没做 / 待办**：真机要 CD2 实例（服务器上没装）；阶段 2 复制引擎等用户定两件事。
 
 ## 实施记录（2026-11-09，阶段 2）
 
@@ -187,7 +187,7 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 
 ## 真机验证（2026-11-09，阶段 1 + 阶段 2 一起验）
 
-**环境**：ssm 上没有 CD2，用 Docker 起了一个 lab 实例：`cloudnas/clouddrive2:latest`（跑起来是 v1.1.3，cloudapi 1.1.3），容器 `cd2-lab`，只绑 `127.0.0.1:19798`，配置目录给的是 `/root/cd2-lab/config`（挂到容器的 `/Config`，但没给 `CLOUDDRIVE_HOME=/Config`，这个目录从头到尾是空的：登录状态、115 授权、API 令牌都留在容器层里，收尾删容器就一起没了），把 NAS 上的 `/mnt/hdd/cd2lab` 挂进容器当 `/local/hdd`（给「本地文件夹」存储用）；没给 fuse，不做 CD2 自己的挂载（刷新效果看 CD2 的缓存接口）。本机 `ssh -L 19798:127.0.0.1:19798` 到 ssm，用户在本机浏览器登录 CD2、扫码加 115、加本地文件夹、生成 API 令牌。lab 库：ssm 上 python `sqlite3.backup` 只读备份 `config/openstrm.db`，scp 到本机 scratchpad 的 lab-cd2，隔离同阶段 1 的 OpenList 真机（生产任务 / 追更 / 令牌 / OAuth / 审计 / 任务历史删光，Emby / Telegram / 监控 / HDHive / 检查更新 / PanSou / 智能体置空，口令换临时随机的，OpenList 账号地址改成隧道）；lab 后端 `127.0.0.1:4100`。115 上沿用 `/lab1109`（前一轮留下的三集，撤销后在顶层、原名）。第一回话：我们的 gRPC 客户端对着真 CD2 调 `GetSystemInfo` → `loggedIn false, systemReady true`。
+**环境**：服务器上没有 CD2，用 Docker 起了一个 lab 实例：`cloudnas/clouddrive2:latest`（跑起来是 v1.1.3，cloudapi 1.1.3），容器 `cd2-lab`，只绑 `127.0.0.1:19798`，配置目录给的是服务器上的一个 lab 目录（挂到容器的 `/Config`，但没给 `CLOUDDRIVE_HOME=/Config`，这个目录从头到尾是空的：登录状态、115 授权、API 令牌都留在容器层里，收尾删容器就一起没了），把 NAS 硬盘上的一个 lab 目录挂进容器当 `/local/hdd`（给「本地文件夹」存储用）；没给 fuse，不做 CD2 自己的挂载（刷新效果看 CD2 的缓存接口）。本机 `ssh -L 19798:127.0.0.1:19798` 到服务器，用户在本机浏览器登录 CD2、扫码加 115、加本地文件夹、生成 API 令牌。lab 库：服务器上 python `sqlite3.backup` 只读备份 `config/openstrm.db`，scp 到本机 scratchpad 的 lab-cd2，隔离同阶段 1 的 OpenList 真机（生产任务 / 追更 / 令牌 / OAuth / 审计 / 任务历史删光，Emby / Telegram / 监控 / HDHive / 检查更新 / PanSou / 智能体置空，口令换临时随机的，OpenList 账号地址改成隧道）；lab 后端 `127.0.0.1:4100`。115 上沿用 `/lab1109`（前一轮留下的三集，撤销后在顶层、原名）。第一回话：我们的 gRPC 客户端对着真 CD2 调 `GetSystemInfo` → `loggedIn false, systemReady true`。
 
 | 场景 | 结果 |
 |---|---|
@@ -195,13 +195,13 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 | 设置：`cd2 { url, apiToken, mounts: {115: /115open} }`，`openlistCopy { engine: cd2, dstDir: /hdd }` → `POST /api/cd2/check`（令牌按掩码传回） | 三段全绿：「连上了，CD2 已登录」「API 令牌可用」「/115open 能列出来，14 个条目」；`POST /api/cd2/list /` 两个根；lab 任务 `lab1109` 的 copyBlocked 为空 |
 | 整理执行（19:38:29 → 19:38:38 done，5 项）；执行前 19:35:08 已把 CD2 对 `/115open/lab1109` 的缓存列成三集原名 | lab 日志 19:38:41 `已让 CloudDrive2 刷新 3 个目录的缓存`（同一批 OpenList 目标因为这次没开 5244 隧道报连不上，两个目标互不影响）；19:38:49 按 CD2 现有缓存列 `/115open/lab1109` → `末日地堡 (2023) [tmdbid=125988]/`，季目录里三集都是新名字 |
 | **对照**：把 lab 里的 CD2 映射清空（刷新目标关掉），撤销（19:42:07 → 19:42:23 reverted，5 项），从 19:42:34 起每 15 秒按 CD2 现有缓存列 `/115open/lab1109` | 19:42:34 第一次列就已经是三集原名，之后 4 分钟没再变。也就是说这个实例上 CD2 对 115 开放平台**自己就会跟**（多半是它的云盘事件监听；API 令牌没有 `GetAllCloudApis` 权限，`isCloudEventListenerRunning` 没读到，回的是 PERMISSION_DENIED 7，客户端把状态码带回来了）。所以执行那一步 19:38:49 看到的新名字分不清是我们刷的还是它自己跟的；能确认的是整条链路（配置 → 换路径 → GetSubFiles forceRefresh → 日志）在真 CD2 上走通、返回的是刷新后的列表。我们的刷新对这种云盘多余但无害；对没有事件监听的云盘才有用，这个实例上验不了 |
-| 复制：映射恢复后 `POST /api/copy { taskId, paths: ["末日地堡(2023) - S03E03 - 第 3 集.mkv"], afterCopy: keep }`（3.96 GB，源在 `/lab1109` 顶层） | 19:47:33 登记，19:48:05 `已提交 CloudDrive2 复制 1 项：/115open/lab1109 → /hdd`，记录 stage copying、copyTaskId `/115open/lab1109/…mkv→/hdd`；NAS `/mnt/hdd/cd2lab/` 里 19:48 出现 `…mkv.clfstmp` + `.progress`（CD2 分两块下，19:50:18 已下 3.54 GB）。**真机发现的问题 1**：令牌只勾了读和复制，`GetCopyTasks` 回 PERMISSION_DENIED 7（`get transfer tasks permission required`），队列每轮都拿不到任务列表、会一直「复制中」——修：任务列表读不到时改按目标目录核对（CD2 复制中是 `.clfstmp` 临时名，最终名出现就是完成），说明里写清原因；`/api/cd2/check` 加一段 `copy` 探 GetCopyTasks 权限；设置页令牌提示和 README 写明要勾「读」「复制」「查看传输任务」；`cd2-engine.itest` +1、`check.itest` 补断言。改完 lab 后端热重载，记录说明变成「读不到 CloudDrive2 的复制任务列表（…permission required），改按目标目录核对，目标里还没有这一份」 |
+| 复制：映射恢复后 `POST /api/copy { taskId, paths: ["末日地堡(2023) - S03E03 - 第 3 集.mkv"], afterCopy: keep }`（3.96 GB，源在 `/lab1109` 顶层） | 19:47:33 登记，19:48:05 `已提交 CloudDrive2 复制 1 项：/115open/lab1109 → /hdd`，记录 stage copying、copyTaskId `/115open/lab1109/…mkv→/hdd`；NAS 的 lab 目录里 19:48 出现 `…mkv.clfstmp` + `.progress`（CD2 分两块下，19:50:18 已下 3.54 GB）。**真机发现的问题 1**：令牌只勾了读和复制，`GetCopyTasks` 回 PERMISSION_DENIED 7（`get transfer tasks permission required`），队列每轮都拿不到任务列表、会一直「复制中」——修：任务列表读不到时改按目标目录核对（CD2 复制中是 `.clfstmp` 临时名，最终名出现就是完成），说明里写清原因；`/api/cd2/check` 加一段 `copy` 探 GetCopyTasks 权限；设置页令牌提示和 README 写明要勾「读」「复制」「查看传输任务」；`cd2-engine.itest` +1、`check.itest` 补断言。改完 lab 后端热重载，记录说明变成「读不到 CloudDrive2 的复制任务列表（…permission required），改按目标目录核对，目标里还没有这一份」 |
 | 第一条复制的收尾（令牌还没有「查看传输任务」） | 19:50:49 NAS 里最终名 `末日地堡(2023) - S03E03 - 第 3 集.mkv`（3,956,152,537 字节）出现、`.clfstmp` 消失；队列下一轮 19:51:04 记 done，说明「复制完成（CloudDrive2 的任务列表读不到，按目标目录核对到了这一份）」；按 CD2 现有缓存列 `/hdd` 也已经有它（CD2 自己写的目录自己就刷了） |
 | 用户给令牌补上「查看传输任务」后，直接调 `GetCopyTasks` | 19:55:31 拿到 1 条：`sourcePath /115open/lab1109/…S03E03…mkv`、`destPath /hdd`、completed、total 1 / uploaded 1 / failed 0、errors 空、endTime 19:50:50 —— 字段号（3 / 4 / 5 / 7 / 9 / 10 / 15 / 18）和状态枚举对真 CD2 解对了；`POST /api/cd2/check` 第四段变绿「能看传输任务，复制进度盯得到」 |
 | 第二条复制，走正常盯任务那条路：`POST /api/copy { paths: ["末日地堡(2023) - S03E01 - 第 1 集.mkv"], afterCopy: keep }`（4.19 GB） | 19:56:14 登记 → 19:56:45 `已提交 CloudDrive2 复制 1 项：/115open/lab1109 → /hdd` → 19:57:21 记录说明「CloudDrive2 复制中 0%」（CD2 的 uploadedFiles 按整文件计，单文件只有 0 和 1，没有中间值）→ 19:59:16 NAS 里最终名出现（4,191,999,497 字节）→ 19:59:45 `复制完成：/lab1109/…S03E01…mkv → /hdd`，记录 done、说明「复制完成」，队列清空后循环停止。提交到落地两分半，CD2 下 115 开放平台直链二十多 MB/s |
 | **真机发现的问题 2**：第二条刚登记时记录说明是「等着复制到 OpenList」，引擎明明选的是 CloudDrive2 | 队列里几处状态 / 跳过原因 / 报错写死了 OpenList：登记时的「等着复制到 OpenList」、整理放行后的「…等着复制到 OpenList」、重试的「重新排队，等着复制到 OpenList」、「账号 X 没填「在 OpenList 里的挂载根」」、「「复制到 OpenList」没配置好」、云下载勾复制时的 400、转存勾复制时的 400、智能体 `copy_list` 的配置摘要（挂载映射只看 OpenList 那一节，引擎选 CD2 的会被说成「还没给任何网盘账号填挂载根」）。修：`copy/paths.ts` 加 `copyMountFieldLabel(engine)`（「在 OpenList 里的挂载根」/「在 CD2 里的路径」），`copySettingsGap` 也改用它（文案不变）；上面这些地方全部按 `copyEngineLabel` / `copyMountFieldLabel` 拼，典型文案「等着 CloudDrive2 复制」「等着 OpenList 复制」；轮询循环的日志名改成「复制队列」。「复制到 OpenList」作为设置页那一节 / 这个功能的名字（README、智能体工具说明、Telegram 提示）没改。只改文案和智能体摘要的取数，没有新测试；typecheck / lint 过，全量结果见下 |
 
-**收尾（2026-11-09 20:05 UTC 前后）**：ssm 上 `docker rm -f cd2-lab` 已删（`/root/cd2-lab/config` 是空目录，CD2 的登录状态 / 115 授权 / lab API 令牌都随容器没了，没有要撤销的令牌）；本机 lab 后端（4100）和 19798 隧道已停；scratchpad 的 lab-cd2（lab 库、临时口令、lab 登录令牌、CD2 令牌、脚本、日志）已删。留下的三样（NAS `/mnt/hdd/cd2lab/` 两集共 7.6 GB、115 `/lab1109/` 三集、ssm `/root/cd2-lab/` 空目录）用户说「删一下」，20:20 UTC 前后全删了：NAS 和空目录直接 ssh 删；115 那边重新只读备份一份生产库到本机 scratch，走项目自己的 115 Provider 逐个 `remove`（进回收站）再 `rmdirIfEmpty`，核对 `/lab1109` 已不在，scratch 备份随手删掉。115 上这一轮什么都没留。下回再起 lab CD2：`docker run -d --name cd2-lab --restart no -p 127.0.0.1:19798:19798 -e CLOUDDRIVE_HOME=/Config -v /root/cd2-lab/config:/Config -v /mnt/hdd/cd2lab:/local/hdd -e TZ=Asia/Shanghai cloudnas/clouddrive2:latest`，浏览器走 `ssh -L 19798:127.0.0.1:19798` 登录、扫码加 115、加本地文件夹、生成令牌（勾「读」「复制」「查看传输任务」）。
+**收尾（2026-11-09 20:05 UTC 前后）**：服务器上 `docker rm -f cd2-lab` 已删（配置目录是空的，CD2 的登录状态 / 115 授权 / lab API 令牌都随容器没了，没有要撤销的令牌）；本机 lab 后端（4100）和 19798 隧道已停；scratchpad 的 lab-cd2（lab 库、临时口令、lab 登录令牌、CD2 令牌、脚本、日志）已删。留下的三样（NAS 的 lab 目录里两集共 7.6 GB、115 `/lab1109/` 三集、服务器上那个空的配置目录）用户说「删一下」，20:20 UTC 前后全删了：NAS 和空目录直接 ssh 删；115 那边重新只读备份一份生产库到本机 scratch，走项目自己的 115 Provider 逐个 `remove`（进回收站）再 `rmdirIfEmpty`，核对 `/lab1109` 已不在，scratch 备份随手删掉。115 上这一轮什么都没留。下回再起 lab CD2：`docker run -d --name cd2-lab --restart no -p 127.0.0.1:19798:19798 -e CLOUDDRIVE_HOME=/Config -v <配置目录>:/Config -v <硬盘上的 lab 目录>:/local/hdd -e TZ=Asia/Shanghai cloudnas/clouddrive2:latest`，浏览器走 `ssh -L 19798:127.0.0.1:19798` 登录、扫码加 115、加本地文件夹、生成令牌（勾「读」「复制」「查看传输任务」）。
 
 **文案修补后的全量**：第一遍 1789 过 1788、挂 1 个——`copy.itest`「任务列表拿不到：这一轮一个字段都不改」是修问题 1 之前的契约（任务列表读不到就什么都不动），兜底一加它必然挂；真机前那次全量 1788 是在兜底之前跑的，兜底之后只跑过 cd2-engine / check 两个文件，这里补上。按新契约重写：状态、阶段、任务号不动、不算「列表里没找到」、说明写清是任务列表读不到、目标里有了算完成；顺手把兜底说明分成两种——目标目录能读就带核对结果（「改按目标目录核对：目标里没看到这一份」/「…少了 N 项」），目标目录也读不到（多半整个服务连不上）就说「目标目录也读不到，下轮再看」，不再一律说「目标里还没有这一份」（`cd2-engine.itest` 的断言同步改）。第二遍：typecheck / lint 过，后端全量 1789 / 1789，shared 20 / 20。
 
@@ -211,7 +211,7 @@ proto 里和复制有关的：`CopyFile(CopyFileRequest{theFilePaths[], destPath
 
 工作流：CI 和 Release 都绿（Release 四个作业 Typecheck, lint and tests / Build amd64 / Build arm64 / Merge manifest and release 全 success，20:34 UTC 完成，推送到全绿 11 分钟）。GitHub Release `v2.26.0-rc.2` 是 prerelease。Docker Hub `indown/openstrm:v2.26.0-rc.2` digest `sha256:c00716290f34e663329e974a1bd19a02e5c94b96c8018eb7708bfb60e1069f94`（amd64 + arm64，20:34 推上），`latest` 仍是 v2.25.0 的 `sha256:c7aa598bd933…`，没动。升级说明交用户手动贴（草稿给了用户：新增设置页「CloudDrive2」一节和「用哪个复制」下拉，默认仍是 OpenList、老用户不用改配置；CD2 令牌权限要读 / 复制 / 查看传输任务；复制队列文案改按引擎；没有迁移）。
 
-待办：用户把 ssm 上的 openstrm 换到这个 tag 后，用真片走一次整理看 rclone 挂载（rc.1 那条也还没验）；CD2 用户的反馈等 issue。
+待办：用户把服务器上的 openstrm 换到这个 tag 后，用真片走一次整理看 rclone 挂载（rc.1 那条也还没验）；CD2 用户的反馈等 issue。
 
 ## 阶段 3：CD2 做成账号类型——能建同步任务，连接信息搬进账户页（2026-11-10 方案）
 
@@ -455,7 +455,7 @@ OpenList 在账户页是因为它能建同步任务，复制和刷新只是复�
 - `drive/registry.ts`：`KIND_LABEL` 补 `cd2`。这时 `providerFor` 还没有 cd2 这一支（等 Provider），库里也还建不出会被用到的 cd2 账号。
 - 用例：`services/drive/credentials.test.ts`「missingCredentials：四种账号各缺什么…」；`routes/crud.itest.ts`「POST/PUT /api/account：CloudDrive2 账号要地址和一组凭据…」。两份共 36 过。三包 typecheck、涉及文件的 lint、hygiene 干净；全量还没跑。
 
-**lab 准备**：ssm 上现在没有 CD2 容器和镜像（2026-11-10 15:37 UTC 只读看的），`/mnt/hdd` 余 7.5T。起容器的脚本、端口转发、探测脚本（只读部分默认跑，`--write` 才在 `/hdd/probe` 里试建目录 / 改名 / 移动撞名 / 删除，115 上不动）都在本机 scratchpad 的 lab-cd2 目录，没进仓库。
+**lab 准备**：服务器上现在没有 CD2 容器和镜像（2026-11-10 15:37 UTC 只读看的），硬盘余量够。起容器的脚本、端口转发、探测脚本（只读部分默认跑，`--write` 才在 `/hdd/probe` 里试建目录 / 改名 / 移动撞名 / 删除，115 上不动）都在本机 scratchpad 的 lab-cd2 目录，没进仓库。
 
 **Provider + 注册 / 错误 / pathIds / 挂载层判断**（2026-11-10，探测结果还没回来，先照假服务写，探测后只需对齐客户端）
 
@@ -517,7 +517,7 @@ OpenList 在账户页是因为它能建同步任务，复制和刷新只是复�
 - 换夹具：`copy/paths.test.ts`、`copy/cd2-engine.itest.ts`、`mount-cache/refresh.itest.ts`、`routes/cd2/check.itest.ts`（重写成 8 条）。`routes/crud.itest.ts`、`telegram/notify.itest.ts` 各改一句断言的文案。
 - `listSubtree` 的口径记一笔：真正空的顶层目录不在同步视图里，只有「有子目录但没有文件」的顶层目录在（三家一个口径，`collectFilesAndTopEmptyDirs`）；方案里写的「顶层空目录在结果里」说的是后一种。
 
-## 探测记录（2026-11-10，lab CD2 = ssm 上的 `cloudnas/clouddrive2:latest`）
+## 探测记录（2026-11-10，lab CD2 = 服务器上的 `cloudnas/clouddrive2:latest`）
 
 对着「阶段 3」里五件只在 proto 上看到的事。脚本在本机 scratchpad（lab-cd2/probe.mts），令牌只在 scratchpad 的文件里，输出里的令牌和下载地址的查询参数都打了码。
 
@@ -594,7 +594,7 @@ scratch 库的后端（127.0.0.1:4100）+ `next dev`（3223）+ 测试里的假 
 
 ## 真机记录（2026-11-10）
 
-**环境**：ssm 上的 lab CD2（`cd2-lab` 容器，`cloudnas/clouddrive2:latest`，只绑 127.0.0.1:19798，这次带了 `CLOUDDRIVE_HOME=/Config`），本机 `ssh -L` 转发。用户在浏览器里登录、扫码加 115（`115open`）、加本地文件夹 `/local/hdd`（`hdd`）、生成 API 令牌（存在本机 scratchpad 的文件里）。lab 库：本机 `config/openstrm.db` 用 immutable 只读方式备份到 scratchpad，后端启动前先隔离——任务 / 追更 / 历史 / 监控事件 / 整理记录 / 缓存删光，只留 115 账号，Emby / Telegram / HDHive / PanSou / 智能体 / TMDB / 复制 / CD2 设置删掉，监控和检查更新关掉，云下载回执和各种游标删掉，口令换临时随机的；lab 后端 `127.0.0.1:4100`。
+**环境**：服务器上的 lab CD2（`cd2-lab` 容器，`cloudnas/clouddrive2:latest`，只绑 127.0.0.1:19798，这次带了 `CLOUDDRIVE_HOME=/Config`），本机 `ssh -L` 转发。用户在浏览器里登录、扫码加 115（`115open`）、加本地文件夹 `/local/hdd`（`hdd`）、生成 API 令牌（存在本机 scratchpad 的文件里）。lab 库：本机 `config/openstrm.db` 用 immutable 只读方式备份到 scratchpad，后端启动前先隔离——任务 / 追更 / 历史 / 监控事件 / 整理记录 / 缓存删光，只留 115 账号，Emby / Telegram / HDHive / PanSou / 智能体 / TMDB / 复制 / CD2 设置删掉，监控和检查更新关掉，云下载回执和各种游标删掉，口令换临时随机的；lab 后端 `127.0.0.1:4100`。
 
 | 场景 | 结果 |
 |---|---|
@@ -630,11 +630,11 @@ scratch 库的后端（127.0.0.1:4100）+ `next dev`（3223）+ 测试里的假 
 **收尾（2026-11-10，用户：「真机测试做完之后不用review，直接停掉然后把实验环境都删除」）**：
 
 - 115：`/lab1110` 先核对里面只有这次的 16 个条目，再经 CD2 `DeleteFile` 整个删掉（一次调用，非空目录也删得掉）；强制刷新列根目录回到 13 项。删掉的东西应该在 115 回收站里。
-- ssm：`docker rm -f cd2-lab`、`docker rmi cloudnas/clouddrive2:latest`、`rm -rf /root/cd2-lab`（这次带了 `CLOUDDRIVE_HOME=/Config`，CD2 的登录状态、115 授权、API 令牌都在这个目录里，随它一起没了）、`rm -rf /mnt/hdd/cd2lab`（probe / seed1110 / media，共 31 个小文件）；核对过容器、镜像、两个目录都不在，19798 没人听。
+- 服务器：`docker rm -f cd2-lab`、`docker rmi cloudnas/clouddrive2:latest`、删掉配置目录（这次带了 `CLOUDDRIVE_HOME=/Config`，CD2 的登录状态、115 授权、API 令牌都在这个目录里，随它一起没了）、删掉硬盘上的 lab 目录（probe / seed1110 / media，共 31 个小文件）；核对过容器、镜像、两个目录都不在，19798 没人听。
 - 本机：lab 后端（4100）、端口转发、监视脚本都停了；scratchpad 里的 lab 库（含 115 cookie 的拷贝和 CD2 令牌）、令牌文件、临时口令、脚本、日志、临时测试库全删了。浏览器里冒烟用的标签页早先已关、登录 token 已清。
 - 单文件测试时 `mktemp -d` 在系统临时目录里留下的 25 个一次性测试目录（里面只有测试用的 config / data，没有真实凭据）：按通配批量清被权限规则拦了两次（不让扫共享临时目录、不让用变量拼出来的路径 `rm -rf`），最后逐个核对内容、用字面量绝对路径点名删掉。那里剩下的 4 个 `tmp.*` 是 11-09 的空目录，不是这次建的，没动。下回单文件测试的临时库直接放 scratchpad。
 - 115 回收站：`/lab1110` 走的是 115 的普通删除（这个项目里所有删除都是这样），网盘上已经没有了，回收站里还留着这次的两项（`lab1110` 文件夹和探测时删的 `delete-me.txt`）。问了用户怎么处理（留着 / 用户自己清 / 我来彻底删），用户选「留在回收站」，没再动。
-- 收尾后复查（2026-11-11 又完整查了一遍）：scratchpad 0 个条目；在会话临时目录、系统临时目录、`/tmp`、仓库里按名字找 lab 库拷贝 / 令牌文件 / 临时口令 / 实验脚本，都没有；除仓库自己的 config 外没有这两天建的 openstrm 库文件；没有实验进程（之前有一行匹配到的是执行检查命令的 shell 自己，PID 已不在；换成不会匹配到自己的写法是 0 个）；3223 / 4100 / 19798 没人听；ssm 上容器、镜像、`/root/cd2-lab`、`/mnt/hdd/cd2lab` 都不在。浏览器里冒烟用的 `127.0.0.1:3223` 这个来源的本地存储也清了（剩下的那一个键是浏览器扩展留的标记，不是登录 token）。
+- 收尾后复查（2026-11-11 又完整查了一遍）：scratchpad 0 个条目；在会话临时目录、系统临时目录、`/tmp`、仓库里按名字找 lab 库拷贝 / 令牌文件 / 临时口令 / 实验脚本，都没有；除仓库自己的 config 外没有这两天建的 openstrm 库文件；没有实验进程（之前有一行匹配到的是执行检查命令的 shell 自己，PID 已不在；换成不会匹配到自己的写法是 0 个）；3223 / 4100 / 19798 没人听；服务器上容器、镜像、两个 lab 目录都不在。浏览器里冒烟用的 `127.0.0.1:3223` 这个来源的本地存储也清了（剩下的那一个键是浏览器扩展留的标记，不是登录 token）。
 - 评审没做（用户要求）。代码都还在工作区，没提交。
 
 **最后的验证（2026-11-10，真机之后又改了几处注释、假服务里移动目标不在的回法、README 那句更正）**：后端全量 1821 / 1821，后端 lint、三个包的 typecheck 过，前端 24 / 24、lint 过、`next build` 静态导出成功，`scripts/check-hygiene.sh` ok。
@@ -656,11 +656,11 @@ scratch 库的后端（127.0.0.1:4100）+ `next dev`（3223）+ 测试里的假 
 - 令牌权限按用途勾，叫法改成和 CD2 界面一致：浏览「列出文件」；同步再加「读取文件」；整理再加「创建文件夹」「重命名」「移动」「删除」；复制引擎要「复制」「获取传输任务」「创建文件夹」（最后一项是新要求：复制到还不存在的子目录要先建目录）。
 - 「检查连接」平时验地址、凭据和「获取传输任务」；按用途列缺哪项权限只有带「令牌管理」权限的令牌才看得到。
 
-待办：用户把 ssm 上的 openstrm 换到这个 tag，用自己的 CD2 走一遍（账户页那个自动迁移出来的 `cd2` 账号、建 CD2 任务、整理）；rc.1 的 rclone 挂载那条也还没用真片验；v2.26.0 转正等用户。
+待办：用户把服务器上的 openstrm 换到这个 tag，用自己的 CD2 走一遍（账户页那个自动迁移出来的 `cd2` 账号、建 CD2 任务、整理）；rc.1 的 rclone 挂载那条也还没用真片验；v2.26.0 转正等用户。
 
 ## 发布（v2.26.0 正式版，2026-11-11）
 
-用户在 rc.3 发出半小时后：「发个正式版吧」。没有等 ssm 上的真片验证（rc.1 的 rclone 挂载、rc.2 / rc.3 的 CD2 都只在 lab 上验过），是用户定的。
+用户在 rc.3 发出半小时后：「发个正式版吧」。没有等服务器上的真片验证（rc.1 的 rclone 挂载、rc.2 / rc.3 的 CD2 都只在 lab 上验过），是用户定的。
 
 工作区是干净的，没有压着的方案记录。先把三个 package.json 改成 2.26.0，在这份代码上跑了 `pnpm typecheck && pnpm lint && pnpm test`（后端 1821 / 1821，前端 24 / 24），再提交。
 

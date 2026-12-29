@@ -513,8 +513,8 @@ services:
 - 17:02 UTC Release 四个作业和 CI@v2 都绿。Docker Hub `v2.31.0-rc.1` = `2aaed310f6f0`（amd64 + arm64），`latest` 没动（`ebe810d6954d`，v2.30.0）；GitHub Release 是预发布。
 - 发后用 Docker Hub 上的镜像起了全新实例加全新 Emby（macOS）：没设密码时登录回 403；设完进引导；连得上同一份 compose 里的 `http://emby:8096`；照页面给的那一行改 compose，Emby 看到了 `/strm`；`reset-password` 换出来的密码能登。容器和镜像都删了。
 - 升级说明要写的：新建的 115 任务默认开 302（老任务不变）；改 Emby 地址要重新填 API Key；新装的没有 admin / admin，第一次打开自己设；`docker exec openstrm reset-password`；compose 不用改，宿主机是 Linux、Emby 直接装在上面的可以加 `extra_hosts`。
-- Linux 上的宿主机路径验过了（同日，用户在自己的 Ubuntu 24.04 服务器上，从正在跑的 openstrm 容器（v2.30.0）里读 `/proc/self/mountinfo`，这份内容是内核给的、跟镜像版本无关，没有另起实例）：
-  `/app/data` 的来源是 `/root/openStrm/data`，`/etc/hosts` 的来源在 `/var/lib/docker/containers/` 下，两个都是设备 `8:2`（ext4 `/dev/sda2`）。拿这两行跑 `hostDirOf`，给出 `/root/openStrm/data`，和实际目录一致。
+- Linux 上的宿主机路径验过了（同日，用户在自己的 Linux 服务器上，从正在跑的 openstrm 容器（v2.30.0）里读 `/proc/self/mountinfo`，这份内容是内核给的、跟镜像版本无关，没有另起实例）：
+  `/app/data` 的来源是宿主机上放数据的那个目录，`/etc/hosts` 的来源在 `/var/lib/docker/containers/` 下，两个在同一个设备上（ext4）。拿这两行跑 `hostDirOf`，给出的就是那个目录，和实际一致。
 - 升级和 `PUID` 也用 Docker Hub 上的两个镜像实跑过（同日，Docker 自己的卷，归属是真的；容器不给 DNS，连不到外网）：
   - v2.30.0 用过的库（改过密码、一个账号、两个任务、Emby 地址和 Key，`PUID=1000`）直接换成 rc.1：登录着的不掉，账号、任务、设置逐字比对没变，不进引导；再退回 v2.30.0 照样能登、任务都在。
   - v2.30.0 没改过默认口令的：升上来 admin / admin 照旧能登、照旧强制改。

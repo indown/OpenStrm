@@ -42,7 +42,7 @@ scripts/emby-lab.sh               一键重建验证环境（up / main / down）
 
 ### 验证方式
 
-**关键做法：拿真 Emby 和 main 的 nginx 做 A/B。** 官方 `nginx:1.27.1` 镜像自带 `ngx_http_js_module.so`，所以 main 的 emby2Alist 栈能原样跑起来。同一个 Emby（`amilys/embyserver`，amd64 模拟，中文名 strm 库）前面分别挂两套代理，通过**同一个 `/api/fs/get` 桩**解析直链，逐项比对。
+**关键做法：拿真 Emby 和 main 的 nginx 做 A/B。** 官方 `nginx:1.27.1` 镜像自带 `ngx_http_js_module.so`，所以 main 的 emby2Alist 栈能原样跑起来。同一个 Emby（容器，amd64 模拟，中文名 strm 库）前面分别挂两套代理，通过**同一个 `/api/fs/get` 桩**解析直链，逐项比对。
 
 首轮 12 项对照 **9 项有差异，全是 v2 的缺陷**。修完后：
 
