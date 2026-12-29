@@ -381,3 +381,120 @@ lab 后端日志 0 条告警和报错。网盘上什么都没动（监控只列�
 **发布（2026-12-28）**：随 v2.35.0-rc.1 发出（`472f526` feat(life)，发布提交 `0568a2a`）。发后拿镜像验过：连不上的账号是「等重试」、单独停掉 / 启动都对。发布记录在 subscribe.md 末尾「发布（v2.35.0-rc.1）」。
 
 **转正（2026-12-28）**：随 v2.35.0 正式版发布（发布提交 `f85887f`，`main` 已快进）。记录在 subscribe.md 末尾「发布（v2.35.0 正式版）」。
+
+## 夸克监控起不来的根因：Node 给每个地址只留 250 毫秒建连接（2026-12-28）
+
+### 起因
+
+v2.35.0 发出后把服务器上的 openstrm 从 v2.34.0 升上来。启动日志里夸克的监控还是没起来，上一节的「自己再试」到第 4 次（启动后 7 分半）才把它带起来：
+
+```
+23:21:45 网盘监控已启动（账号 115）；kuake 未启动：网盘不可用：网盘接口 30 秒没有回应
+23:22:12 [kuake] 自动再启动一次（第 1 次）  →  还是没起来
+23:23:12 [kuake] 自动再启动一次（第 2 次）  →  还是没起来
+23:25:12 [kuake] 自动再启动一次（第 3 次）  →  还是没起来
+23:29:13 [kuake] 自动再启动一次（第 4 次）  →  启动：来源 snapshot，模式 latest，间隔 60s
+```
+
+两处不对：每次都是当秒就失败，说的却是「30 秒没有回应」；上一节只把「一直停着」变成了「过一阵能起来」，为什么连不上没有查。
+
+### 量出来的（服务器，只读：在 openstrm 容器里用 node 发不带 cookie 的请求）
+
+| 量什么 | 结果 |
+|---|---|
+| `drive.quark.cn` 解析出来的地址 | 一个 IPv4、一个 IPv6。机器没有 IPv6 的默认路由，容器网络也没开 IPv6 |
+| 到那个 IPv4 建 TCP 连接 | 262 毫秒（ping 往返 234～238 毫秒） |
+| 到那个 IPv6 | 2 毫秒回 `ENETUNREACH` |
+| `proapi.115.com`、`webapi.115.com` | 各只有一个 IPv4，建连接 229～237 毫秒 |
+| 默认设置发 https 请求，每次新开连接 | 夸克：`node:https` 4 次失败 3 次，axios 12 次失败 4 次，都在 255 毫秒上下失败。115 两个域名 8 次全成 |
+| 失败的那个错误到 axios 手里的样子 | `isAxiosError`，`name` 是 `AggregateError`，`code` 是 `ETIMEDOUT`，`message` 是空串，`config.timeout` 30000；`cause.errors` 两条：`ETIMEDOUT/connect`、`ENETUNREACH/connect` |
+| 传 `autoSelectFamily: false` | 成 |
+| 传 `autoSelectFamilyAttemptTimeout: 2000`，或者先调 `net.setDefaultAutoSelectFamilyAttemptTimeout(2000)` | axios 12 次全成，`fetch` 6 次全成 |
+
+### 原因
+
+域名解析出不止一个地址时，Node（20 起默认开着 `autoSelectFamily`）一个一个地址试：每个只等 250 毫秒（`autoSelectFamilyAttemptTimeout`），到点就丢掉这一个换下一个，排在最后的那个不限时；全都不成抛一个 `AggregateError`，`message` 是空的。250 这个数是照 Happy Eyeballs 里「隔 250 毫秒起下一个」取的，但那边前一个接着等、几个一起赛，这里是到点就不要前一个了。
+
+服务器到夸克接口的往返延迟 236 毫秒上下，握手正好卡在 250 毫秒这条线上：排在前面的 IPv4 时成时不成，排在后面的 IPv6 根本不通，请求当场失败。115 的域名只解析出一个地址，不走这一套，所以同一台机器上 115 一直是好的。
+
+连带看清的几件事：
+
+- 不只是启动门禁。全局 agent 的空闲连接 5 秒就关，监控一分钟一轮，每一轮都要新开连接、都要过这一关；同步、转存、取直链也一样，都会偶发失败。
+- 最早那句「网盘不可用：，请检查 cookie」里空着的，就是这个 `AggregateError` 的 `message`。v2.35.0 改成空了就取错误码，码是 `ETIMEDOUT`，于是被当成 axios 的超时，套上了配置里的 30 秒。
+- 不只是这台机器、不只是夸克：到接口延迟高、域名又解析出几个地址的，都会这样。Node 那边的 issue 是 nodejs/node#54359，默认值到 24 也没改。
+
+### 方案
+
+1. 进程一启动就把每个地址的等待放宽到 2 秒（`net.setDefaultAutoSelectFamilyAttemptTimeout`），API 和 Emby 代理两个进程都做。这是 `net` 模块的默认值，axios、`fetch`、别的库都从它拿。
+   - 取 2 秒：够一次握手再加一次 SYN 重传（Linux 上头一次重传在 1 秒后），延迟高的线路往往也丢包。
+   - 代价：排在前面的地址要是发过去没人理（不回拒绝，比如半坏的 IPv6），原来 250 毫秒换下一个，现在要等满 2 秒。回了拒绝的（`ENETUNREACH`、`ECONNREFUSED`）照旧马上换。
+   - 启动 Node 时自己用 `--network-family-autoselection-attempt-timeout` 设了更大的，听他的。
+2. 报错的说法：系统给的 `ETIMEDOUT`（连接没建起来、不是 axios 的计时到点）说「连不上网盘接口（ETIMEDOUT）」，不再套 axios 的超时秒数。`isTimeoutError` 不动，115 扫码的长轮询靠它把超时当成「没变化」。
+3. 监控里直接取 `err.message` 的几处改用 `networkErrorText` / `messageOf`。夸克监控起来以后的十分钟里，服务器的日志有三条「[kuake] /tv 列目录失败：」，冒号后面是空的——同一个错误，这一处没走 `messageOf`。一起改的还有两家「试拉」的失败提示、启动时门禁之外出错的那句。
+
+### 不做
+
+- 不关 `autoSelectFamily`：关了只连解析结果里的头一个地址，IPv6 坏着又排在前面的机器会干等到 axios 超时。
+- 不给门禁加「失败了马上再连一次」：根因修掉以后用不着，而且别的请求一样会遇到。
+- 不加设置项：要调的用 Node 自己的参数。
+
+### 实施记录（2026-12-28）
+
+- `lib/connect-attempt.ts`（新）：`CONNECT_ATTEMPT_TIMEOUT_MS = 2000`、`raiseConnectAttemptTimeout()`，现有的值更大就不动。`lib/connect-attempt.boot.ts`（新）：一载入就调一次。`index.ts`、`proxy.ts` 各加一行 import，紧跟在代理那一行后面。
+- `lib/errors.ts`：`networkErrorText` 里，码是 `ETIMEDOUT`、`message` 里又没有 timeout 字样的，归到「连不上网盘接口（ETIMEDOUT）」；axios 自己计时到点的（`ECONNABORTED`，或者开了 `clarifyTimeoutError` 的 `ETIMEDOUT` + `timeout of …ms exceeded`）照旧说秒数。`isTimeoutError` 没动。
+- `services/life/sources/quark.ts`：「列目录失败：」后面和「试拉」的失败提示；`sources/cloud115.ts`：「试拉」的失败提示；`monitor.ts`：启动时门禁之外出错的那句。
+- 用例：
+  - `test/network-errors.ts`（新）`connectTimedOut()`：用 `AxiosError.from` 包一个空 `message` 的 `AggregateError`，造出来的和服务器上抓到的一样（`errors.test.ts` 里核对了 name / code / message / timeout 四项）。
+  - `lib/connect-attempt.test.ts`（新，4 条）：放宽到 2 秒；已经更大的不动；boot 文件一载入就生效；两个入口文件里都有那行 import。
+  - `lib/errors.test.ts`：多一条「连接没建起来的 ETIMEDOUT 是连不上，不套 axios 的超时秒数」；原来拿 `connect ETIMEDOUT` 断言「没有回应」的那一行换成了真正的 axios 超时。
+  - `life/monitor.itest.ts`：`unreachable()` 原来造的是 `ECONNREFUSED`（猜的），换成抓到的样子，两处断言跟着改成 `ETIMEDOUT`。
+  - `life/sources/quark.itest.ts`：多两条，两种走法各跑一遍——「这一轮连不上网盘：warning 里写明是连不上，快照不动，下一轮照常比出变化」「试拉时连不上网盘」。
+- 先红后绿：改代码之前，`errors.test.ts` 新的那条、`monitor.itest.ts` 两条、`quark.itest.ts` 四条（两条 × 两种走法）都失败，拿到的正是生产上的样子（`'/kk 列目录失败：'`、`message: ''`）。变异核对：去掉 `proxy.ts` 的 import、把函数改成什么都不做、把 `networkErrorText` 那一行去掉，对应的用例各自失败，改回来都过。
+- 没有做成自动用例的：「排在前面的地址握手超过 250 毫秒」本身。本机回环上造不出慢握手，这一条靠下面的实测。
+
+### 验证（2026-12-28）
+
+**服务器，只读**（openstrm 容器里 `docker exec … node`，不带 cookie，没有动正在跑的服务）：数字在上面「量出来的」那张表里。放宽的做法和代码里的是同一个调用（`net.setDefaultAutoSelectFamilyAttemptTimeout(2000)`），axios 12 次从成 8 次到全成。
+
+**用仓库里的模块复现**（会话临时目录里的 `.mts` 脚本，`import` 仓库的 `connect-attempt.boot.ts`；给请求传一个 `lookup`，回「真的 IPv4 + 一个不通的 IPv6」，造出和服务器上一样的情形）：
+
+| | 结果 |
+|---|---|
+| Node 默认（每个地址 250 毫秒），axios 12 次，每次新开连接 | 成 3 次；9 次 `AggregateError`、`code` ETIMEDOUT、`message` 空串，里面是 `ETIMEDOUT`、`EHOSTUNREACH` |
+| 载入仓库的 boot 文件之后（2000 毫秒），同样 12 次 | 全成，中位 1.3 秒 |
+
+**服务器上跑着的 v2.35.0 佐证了「不只是启动门禁」**：监控 23:29 起来以后，到 23:40 的十轮左右里有三轮「列目录失败：」（23:31:39、23:33:50、23:34:52），都是这个错误；下一轮自己补上了，没有丢事件。
+
+没验的：修好的版本还没有在服务器上跑过（要发版再升级）。升上去以后看三样——启动日志里夸克第一次就起来、之后没有「列目录失败」、镜像里 `dist/index.js` 和 `dist/proxy.js` 都带着那行 import。
+
+**全量**：`pnpm typecheck`、`pnpm lint`、`scripts/check-hygiene.sh` 都过；`pnpm test` 后端 2419 条（2416 过、3 跳过）、前端 140 条，exit 0（原来后端 2410 条，多的 9 条是 `connect-attempt.test.ts` 4 条、`errors.test.ts` 1 条、`quark.itest.ts` 4 条）。改过的文件扫过不可见字符，0 处。
+
+Node 自己的代码也对了一遍（本机 24.19 的 `net` 模块源码）：`internalConnectMultiple` 里只有 `current < addresses.length - 1` 时才挂那个计时器，到点 `handle.close()` 再试下一个，全试完抛 `NodeAggregateError`——上面「每个只等 250 毫秒、最后一个不限时、到点就不要前一个了」三句都对得上。
+
+### 服务器升级到 v2.35.0（2026-12-28）
+
+按 `skills/openstrm/SKILL.md`「升级」那几步做的：先拉镜像（digest 和发版时记的一样）→ 停容器 → 整个 `config` 目录拷一份备份 → compose 里的版本号从 v2.34.0 改成 v2.35.0 → 起新容器。中断 7 秒。升完核对：`/api/health` 是 2.35.0、容器 healthy、迁移 38 条、`share_follows.from_season` 在、页面和 8091 都回 200、从容器里连 PanSou 搜得到。PanSou 的镜像和远端 `latest` 是同一个 digest（上游 10 月 12 日之后没有新提交），没有动。备份留在服务器上，删不删由用户定。
+
+### 评审与修补（2026-12-28，`/code-review medium`）
+
+三条，逐条对着代码核实过。
+
+1. **115 客户端记日志还是老说法**（`cloud-115/client.ts`）：请求没等到回话时一律记「115 接口 30 秒没有回应」，连接没建起来的也这么记——正是这次在 `networkErrorText` 里改掉的那种错报。修：那一句换成 `noAnswerLogLine()`，里面用的就是 `networkErrorText`，不另写一套判断。用例 `client.test.ts`「请求没等到回话时记的那一句…」。
+2. **「连不上」判宽了**（`lib/errors.ts`）：头一版是「码是 ETIMEDOUT、message 里没有 timeout 字样」就算连不上，连接建起来之后才超时的（`read ETIMEDOUT`）也被算进去——那种请求多半已经到了网盘那头，转存、删除可能已经生效，不能说成连不上。修：加 `isConnectTimeout()`，只认 connect 那一步的（`cause.syscall` 是 connect，或者 `cause` 是带 `errors` 的 AggregateError，或者 message 以 `connect ETIMEDOUT` 开头）；别的 `ETIMEDOUT` 照旧说「没有回应」。顺手改的一处：秒数只在 axios 自己计时到点时才报，系统给的超时等了多久不是配置里那个数。用例在 `errors.test.ts` 同一条里补了 `read ETIMEDOUT` 和四种错误各自算不算。
+3. **放宽以后，前一个地址不回话的网络里要多等**：这是方案里写了的代价，评审点了三处预算只有 3 秒的调用。核实：
+   - `setup/play.ts` 问的是 `127.0.0.1`（或 `BACKEND_HOST` 那个地址），写 IP 的只有一个地址，不走这一套，不受影响。
+   - `emby/check.ts`、`pansou/search.ts` 的「自动查找」（各 3 秒，候选里有主机名）会受影响。本机量的（一个发过去没人理的地址排在前面，后面是本机的服务，3 秒预算）：
+
+     | 每个地址等多久 | 服务 0 毫秒回 | 500 毫秒 | 900 毫秒 | 1.5 秒 | 2.5 秒 |
+     |---|---|---|---|---|---|
+     | 250 毫秒（Node 默认） | 0.28 秒找到 | 0.76 秒 | 1.16 秒 | 1.76 秒 | 2.76 秒 |
+     | 1 秒 | 1.01 秒 | 1.51 秒 | 1.91 秒 | 2.51 秒 | 没找到 |
+     | 2 秒（现在的） | 2.01 秒 | 2.51 秒 | 2.91 秒 | 没找到 | 没找到 |
+
+   - 另一头的数（服务器到夸克那个 IPv4 建 200 次连接）：最小 223、中位 243、九成 268、最大 279 毫秒；超过 250 毫秒的 80 次（40%），超过 300 毫秒的 0 次，没有碰到重传。
+   - 定的：**留 2 秒，不改那两处的预算**。理由：要同时满足「前一个地址不回话」和「服务回话慢过 0.9 秒」才找不到，找不到也只是自动查找落空、手填地址再点检查（预算 8 秒 / 5 秒）照样行；反过来 1 秒接不住丢包——只有一个地址连得上的域名（服务器连夸克就是）丢一个 SYN，这次请求当场失败，高峰期会回到「偶尔列目录失败、偶尔取不到直链」。把两处预算加到 5 秒也不划算：候选里有发过去没人理的地址时（用公网域名访问、端口没放行的），每点一次自动查找都要多等 2 秒。
+   - 这一条是取舍，报给用户定：要改成 1 秒，或者要加那两处的预算，都是一两行的事。
+
+修完重跑：`pnpm typecheck`、`pnpm lint`、`scripts/check-hygiene.sh` 都过；`pnpm test` 后端 2420 条（2417 过、3 跳过）、前端 140 条，exit 0。变异核对：把 `isConnectTimeout` 那一行换回头一版的判断，`errors.test.ts` 里 `read ETIMEDOUT` 那句失败；把 `noAnswerLogLine` 换回写死的那句，`client.test.ts` 新的那条失败；改回来都过。
+
+评审之后服务器上又看了一次（v2.35.0 跑了 42 分钟）：夸克监控起来后的 35 轮里 9 轮「列目录失败」，没有别的告警。

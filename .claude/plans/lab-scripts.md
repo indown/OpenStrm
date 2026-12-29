@@ -168,3 +168,4 @@
 - **假世界里两个账号的 cookie 一样**（都是 `lab`），网盘监控会当成同一个网盘只带一个。要两个都监控的，预加载里给其中一个换个 cookie。假网盘默认也不支持监控（`changes` 没开），要自己挂一个 `FakeChanges`。
 - **`NODE_USE_ENV_PROXY=1` 别设在跑 `scripts/lab.mjs` 的那个终端上**：它对 lab 脚本自己也生效，脚本等后端起来的那些健康检查全绕到代理上去了。只想给后端设的话，目前只能这样带着走；看代理日志时把 `127.0.0.1:4100` 那些滤掉。
 - 假世界现在有三条一集一条的分享（`swlabfanhe06` / `07` / `08`，繁花第 6～8 集）：订「繁花 第 1 季」（一律先问）会找到一包加三条单集，订阅的补集在界面和假 Telegram 上都走得通。
+- **`emby up` 默认起的是官方镜像**（2026-12-28 改的）：`emby/embyserver:latest`，和 `deploy/docker-compose.yml` 装的是同一个；`emby-lab.sh` 和 `scripts/lab/services.mjs` 里查镜像在不在的那一句用同一个名字。要换版本或换镜像设 `EMBY_IMAGE`，两边都跟着它。本机没有这个镜像时照旧要加 `--pull`。改完只过了 `bash -n` 和 `node --check`，没有实际起过一次。
