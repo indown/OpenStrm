@@ -5,10 +5,12 @@
  *   CONFIG_DIR=... DATA_DIR=... pnpm test:file src/lib/outbound-proxy.itest.ts
  */
 import assert from "node:assert/strict";
+import dns from "node:dns";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 import axios from "axios";
+import { createReachableLookup } from "./connect-attempt.js";
 import { installOutboundProxy } from "./outbound-proxy.js";
 
 /** 代理收到的每个请求的首行 */
@@ -106,5 +108,27 @@ test("代理地址里带用户名密码的：CONNECT 时带上 Proxy-Authorizati
     assert.equal(auth, `Basic ${Buffer.from("user:pass").toString("base64")}`);
   } finally {
     c.done();
+  }
+});
+
+test("axios 的域名解析换成 connect-attempt.ts 的那个以后照样走代理：目标的域名交给代理，不在本机解析", async () => {
+  const asked: string[] = [];
+  const lookup = createReachableLookup({
+    resolve: (hostname, options, callback) => {
+      asked.push(hostname);
+      dns.lookup(hostname, options, callback);
+    },
+  });
+  const c = axios.create({ timeout: 5000 });
+  const installed = installOutboundProxy({ HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl }, c.defaults);
+  c.defaults.lookup = lookup as typeof c.defaults.lookup;
+  try {
+    const r = await c.get("http://pansou.invalid:8888/api/search?kw=x", { validateStatus: () => true });
+    assert.deepEqual([r.status, r.data], [200, "via proxy"]);
+    await assert.rejects(c.get("https://tmdb.invalid/3/authentication"));
+    assert.deepEqual(seen, ["GET http://pansou.invalid:8888/api/search?kw=x", "CONNECT tmdb.invalid:443"]);
+    assert.deepEqual(asked, [], ".invalid 解析不出来：到了代理手上，说明没有先在本机解析目标");
+  } finally {
+    installed.uninstall();
   }
 });
